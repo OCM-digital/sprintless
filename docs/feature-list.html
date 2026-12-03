@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sprintless – feature list</title>
+<style>
+  :root {
+    --bg: #fbfaf7; --fg: #1d1f21; --muted: #666b70; --line: #e2dfd8;
+    --card: #ffffff; --build: #0b6b57; --build-bg: #e0f2ec;
+    --reuse: #6a4a00; --reuse-bg: #f7ecd0;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16181a; --fg: #e8e6e1; --muted: #9a9fa5; --line: #2c3034;
+      --card: #1d2023; --build: #7fd6bf; --build-bg: #12382f;
+      --reuse: #e8c877; --reuse-bg: #3a2e10;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 860px; margin: 0 auto; padding: 40px 16px 80px; }
+  h1 { font-size: 2.2rem; margin: 0 0 4px; letter-spacing: -0.02em; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  h2 { font-size: 1.2rem; margin: 40px 0 10px; }
+  p { margin: 0 0 12px; }
+  section.group {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 10px; padding: 16px 18px; margin-top: 14px;
+  }
+  section.group h3 { margin: 0 0 8px; font-size: 1.05rem; }
+  ul { margin: 0; padding-left: 20px; }
+  li { margin: 7px 0; }
+  .tag {
+    display: inline-block; font-size: 0.72rem; font-weight: 600;
+    padding: 1px 8px; border-radius: 999px; margin-left: 6px;
+    white-space: nowrap; vertical-align: 1px;
+  }
+  .b { color: var(--build); background: var(--build-bg); }
+  .r { color: var(--reuse); background: var(--reuse-bg); }
+  .legend { color: var(--muted); font-size: 0.9rem; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  .wrap { overflow-x: auto; }
+  code { font-size: 0.9em; background: var(--line); padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>Sprintless</h1>
+<p class="sub"><strong>Gates, not sprints.</strong></p>
+<p class="sub">Feature list, draft 3 · 3 December 2026</p>
+
+<p>Sprintless is one place to run your software projects from idea to production: a website on your own server plus a tool on your local machine. It connects the tools you already use and adds what is missing between them: it runs tests, controls gates and shows why something moved forward or was stopped.</p>
+<p>The premise: agile ceremonies are too slow for AI-speed development. When code is written in minutes, the pipeline, not the sprint, is what keeps quality up.</p>
+
+<h2>Principles</h2>
+<ul>
+  <li><strong>One place to work.</strong> The website and your local machine. You should not need to open GitHub to understand what is happening.</li>
+  <li><strong>Your own machines first.</strong> Tests run on your server or your PC. GitHub's paid runners are an option, never a requirement.</li>
+  <li><strong>Connector, not owner.</strong> Tasks, code, deployments and secrets stay in the system you chose. Sprintless owns only runs, gates, the pipeline layout and the overview. Anything it caches can be thrown away and rebuilt.</li>
+  <li><strong>Visual first.</strong> Pipelines, gates and test placement are set up by dragging in the website, not by writing configuration.</li>
+  <li><strong>Opinionated on purpose.</strong> Every project has a Makefile with a fixed set of targets: <code>make setup</code>, <code>make up</code>, <code>make test-&lt;suite&gt;</code>, <code>make migrate</code>, <code>make seed</code>, <code>make package</code>. Sprintless only ever calls those. What happens inside them, with or without Docker, is the project's choice.</li>
+  <li><strong>Simple.</strong> One server to install. No Kubernetes.</li>
+  <li><strong>Language-independent.</strong> Sprintless runs Makefile targets and does not care what they are written in.</li>
+  <li><strong>Open source.</strong> MIT licence. Nothing about a particular company in the code.</li>
+</ul>
+
+<h2>Parts</h2>
+<div class="wrap">
+<table>
+  <tr><th>Part</th><th>Where</th><th>Job</th></tr>
+  <tr><td>Server + website</td><td>Your server</td><td>Overview, gates, run queue, users</td></tr>
+  <tr><td>Runner</td><td>Server and local PC (same program)</td><td>Executes tests, builds, deploys and agent tasks</td></tr>
+  <tr><td>CLI</td><td>Local PC</td><td><code>sprintless new</code>, <code>sprintless test</code>, <code>sprintless pr</code>, <code>sprintless status</code></td></tr>
+  <tr><td>GitHub app</td><td>GitHub</td><td>Receives events and reports results back as checks</td></tr>
+</table>
+</div>
+
+<h2>Features</h2>
+<p class="legend">
+  <span class="tag b" style="margin-left:0">Build</span> is new code in Sprintless.
+  <span class="tag r">Reuse</span> is an existing tool that Sprintless simply calls.
+</p>
+
+<section class="group">
+  <h3>1. Projects and templates</h3>
+  <ul>
+    <li>Create a project with a name and an optional template; the GitHub repo is created automatically <span class="tag b">Build</span></li>
+    <li>Templates are ordinary GitHub template repos <span class="tag r">Reuse: GitHub</span></li>
+    <li>Choose the pipeline at creation: local → test → staging → prod, or local → test → prod <span class="tag b">Build</span></li>
+    <li>The Makefile in the repo defines what can be run; the pipeline layout itself lives on the server and is edited in the website <span class="tag b">Build</span></li>
+    <li>Every change to a pipeline is recorded with who and when, and can be undone <span class="tag b">Build</span></li>
+  </ul>
+</section>
+
+<section class="group">
+  <h3>2. Environments and deploy</h3>
+  <ul>
+    <li>Any environment can be spun up from scratch with <code>make setup</code> and <code>make up</code> <span class="tag r">Reuse: Make</span></li>
+    <li>Each run gets a fresh checkout and its own port and database settings, so runs on the same machine do not collide <span class="tag b">Build</span></li>
+    <li>Required tool versions are pinned in the repo, so every machine installs the same ones <span class="tag r">Reuse: mise</span></li>
+    <li>Environments get their own domain and certificate automatically <span class="tag r">Reuse: Coolify</span></li>
+    <li>Installs on a single rented server, for example at Hetzner, next to Coolify <span class="tag b">Build</span></li>
+    <li>Deploy to an environment by choosing it visually in the website, or automatically once a gate passes <span class="tag b">Build</span></li>
+    <li>Prod can live on a different server from test and staging, including at a customer <span class="tag b">Build</span></li>
+    <li>Overview of which version is in which environment <span class="tag b">Build</span></li>
+  </ul>
+</section>
+
+<section class="group">
+  <h3>3. Movable tests</h3>
+  <ul>
+    <li>Test suites are Makefile targets named <code>test-&lt;suite&gt;</code>, discovered automatically <span class="tag b">Build</span></li>
+    <li>Each suite has a location: <code>local</code>, <code>server</code> or <code>github</code>. Move a test by dragging it to another place in the pipeline <span class="tag b">Build</span></li>
+    <li>Local suites are run by <code>sprintless pr</code> before the pull request is created, and the result travels with it <span class="tag b">Build</span></li>
+    <li>Server suites are run by the runner and reported to GitHub as checks <span class="tag b">Build</span></li>
+    <li>User tests through the application's UI, with video and screenshots on failure <span class="tag r">Reuse: Playwright</span></li>
+    <li>Tests can be required before a pull request, before merge, or before rollout to a given environment <span class="tag b">Build</span></li>
+  </ul>
+</section>
+
+<section class="group">
+  <h3>4. Gates</h3>
+  <ul>
+    <li>Every transition (PR → merge, test → staging, staging → prod) has a gate, defined in the website by dropping requirements onto it <span class="tag b">Build</span></li>
+    <li>A gate can combine requirements: these tests must have passed and a named user must approve <span class="tag b">Build</span></li>
+    <li>Clear view of why a pull request or release was stopped: which requirement, which test, with log and screenshot <span class="tag b">Build</span></li>
+    <li>Manual approval for rollout to prod <span class="tag b">Build</span></li>
+    <li>Merging is blocked in GitHub until the Sprintless gate is green <span class="tag r">Reuse: GitHub branch protection</span></li>
+  </ul>
+</section>
+
+<section class="group">
+  <h3>5. Overview</h3>
+  <ul>
+    <li>All projects on one page: environments, open pull requests, latest runs <span class="tag b">Build</span></li>
+    <li>Live view of what is running right now on the server and the local machine <span class="tag b">Build</span></li>
+    <li>Timeline per release from commit to prod <span class="tag b">Build</span></li>
+    <li>Developer view for the project you are working in: file changes, agent findings, test results <span class="tag b">Build</span></li>
+  </ul>
+</section>
+
+<section class="group">
+  <h3>6. AI agents</h3>
+  <ul>
+    <li>Define agents with a role, model and provider, local or external <span class="tag b">Build</span></li>
+    <li>Triggers: file changed, pull request opened, test failed, task created <span class="tag b">Build</span></li>
+    <li>Local models continuously watch changed files and report breaches of your standards <span class="tag r">Reuse: Ollama</span></li>
+    <li>Automatic pull request review, which can be a requirement in a gate <span class="tag b">Build</span></li>
+    <li>Agents can create and take tasks <span class="tag b">Build</span></li>
+    <li>Claude and Claude Code are used unchanged, both as an agent and as your own tool <span class="tag r">Reuse: Claude Code</span></li>
+  </ul>
+</section>
+
+<section class="group">
+  <h3>7. Database and test data</h3>
+  <ul>
+    <li>Database changes live as migration files in the repo and run automatically on every deploy <span class="tag r">Reuse: dbmate or similar</span></li>
+    <li>A gate can reject a release if migrations are missing or fail against a copy <span class="tag b">Build</span></li>
+    <li>Test data as seed scripts, in the project or in a shared test data repo <span class="tag b">Build</span></li>
+  </ul>
+</section>
+
+<section class="group">
+  <h3>8. Secrets</h3>
+  <ul>
+    <li>Secrets per environment, encrypted, with a separate key for each environment <span class="tag r">Reuse: SOPS + age</span></li>
+    <li>Edit secrets from the website or CLI without seeing other environments' values <span class="tag b">Build</span></li>
+    <li>Secrets are injected at deploy and test time and never shown in logs <span class="tag b">Build</span></li>
+  </ul>
+</section>
+
+<section class="group">
+  <h3>9. Users and access</h3>
+  <ul>
+    <li>Sign in with GitHub; access to code follows GitHub <span class="tag r">Reuse: GitHub</span></li>
+    <li>Access per user and environment: who may deploy, see logs, see secrets and see data <span class="tag b">Build</span></li>
+    <li>Log of who approved and rolled out what <span class="tag b">Build</span></li>
+  </ul>
+</section>
+
+<section class="group">
+  <h3>10. Packaging and releases</h3>
+  <ul>
+    <li>Build installers or release packages as a pipeline step <span class="tag b">Build</span></li>
+    <li>Publish as a GitHub Release with attached files <span class="tag r">Reuse: GitHub Releases</span></li>
+    <li>Release notes generated from the pull requests and tasks a release contains <span class="tag b">Build</span></li>
+  </ul>
+</section>
+
+<section class="group">
+  <h3>11. Tasks</h3>
+  <ul>
+    <li>Tasks across all projects in one overview <span class="tag b">Build</span></li>
+    <li>Tasks are linked to pull requests and releases, so you can see how far a task has got <span class="tag b">Build</span></li>
+    <li>The tasks themselves live in the system you choose; Sprintless never owns them <span class="tag r">Reuse: GitHub Issues, Linear</span></li>
+  </ul>
+</section>
+
+<h2>Out of scope for the first version</h2>
+<ul>
+  <li>Customer access to tasks (handled elsewhere)</li>
+  <li>More than one connector per slot (tasks, deploy, secrets, models); the interface is open so others can add them</li>
+  <li>Kubernetes and scaling across many servers</li>
+  <li>Code hosts other than GitHub</li>
+</ul>
+
+</main>
+</body>
+</html>

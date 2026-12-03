@@ -23,3 +23,7 @@ make package    # build a single binary into dist/
 - `internal/model` holds the pipeline and the rule for passing a gate.
 - `internal/server` serves the API and the website.
 - `web` is the website in plain HTML, CSS and JavaScript, built into the binary.
+
+## Plans
+
+The intended features are listed in [docs/feature-list.html](docs/feature-list.html).
