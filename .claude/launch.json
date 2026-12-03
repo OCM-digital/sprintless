@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "sprintless",
+      "runtimeExecutable": "mise",
+      "runtimeArgs": ["exec", "--", "go", "run", "./cmd/sprintless", "server"],
+      "port": 7700
+    }
+  ]
+}

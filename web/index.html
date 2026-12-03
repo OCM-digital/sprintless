@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sprintless</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"></span>
+    <strong>Sprintless</strong>
+    <span class="tagline">Gates, not sprints.</span>
+  </div>
+  <nav id="projects" class="projects" aria-label="Projects"></nav>
+  <span class="demo" title="Nothing here is connected to a real repository yet">Demo data</span>
+</header>
+
+<main>
+  <section>
+    <div class="section-head">
+      <h1 id="project-name"></h1>
+      <span id="project-repo" class="muted"></span>
+    </div>
+    <p class="hint">Drag a test to another gate to change when it must pass. Use Local, Server or GitHub to change where it runs.</p>
+    <div id="pipeline" class="pipeline"></div>
+    <div class="tray-wrap">
+      <h2>Not in the pipeline</h2>
+      <div id="tray" class="tray"></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head"><h2>In flight</h2></div>
+    <div id="items" class="items"></div>
+  </section>
+</main>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
