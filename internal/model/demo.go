@@ -17,10 +17,16 @@ func NewDemoStore() *Store {
 		return Step{ID: id, Kind: StepEnvironment, Name: name, Version: version, URL: url}
 	}
 	// Opening a pull request and merging happen on GitHub by nature.
-	openPR := Step{ID: "do-open-pr", Kind: StepAction, Name: "Open pull request", RunsOn: RunnerGitHub, Fixed: true, From: "local"}
+	openPR := Step{ID: "do-open-pr", Kind: StepAction, Name: "Open pull request", RunsOn: RunnerGitHub, Fixed: true, From: "local", Developer: true}
 	merge := Step{ID: "do-merge", Kind: StepAction, Name: "Merge", RunsOn: RunnerGitHub, Fixed: true}
 	deploy := func(id, name, to string) Step {
-		return Step{ID: id, Kind: StepAction, Name: name, RunsOn: RunnerSprintless, To: to, Detail: "Coolify, then make migrate"}
+		return Step{ID: id, Kind: StepAction, Name: name, RunsOn: RunnerSprintless, To: to, Detail: "Coolify, migrate"}
+	}
+	// Every open pull request gets its own temporary copy of the app. The
+	// Sprintless server hosts it, so the action cannot move to another runner.
+	deployPreview := Step{ID: "deploy-preview", Kind: StepAction, Name: "Deploy preview", RunsOn: RunnerSprintless, Fixed: true, To: "preview", Detail: "make up, migrate, seed"}
+	preview := func(url string) Step {
+		return Step{ID: "preview", Kind: StepEnvironment, Name: "Preview", URL: url, Detail: "Per pull request · Sprintless server"}
 	}
 	gate := func(id, name string, reqs ...Requirement) Step {
 		return Step{ID: id, Kind: StepGate, Name: name, Requirements: reqs}
@@ -47,6 +53,8 @@ func NewDemoStore() *Store {
 				Requirement{ID: "file-review", Kind: KindReview, Name: "File review", Detail: "qwen-coder, local"},
 			)),
 			openPR,
+			deployPreview,
+			preview("pr-214.webshop.example"),
 			gate("merge", "Before merge",
 				suite("integration", RunnerSprintless, "4 min"),
 				suite("e2e-smoke", RunnerSprintless, "6 min"),
@@ -99,6 +107,22 @@ func NewDemoStore() *Store {
 		},
 	}
 
+	webshop.Epics = []Epic{
+		{ID: "gift-cards", Title: "Gift cards", Ref: "#190", Features: []Feature{
+			{ID: "f-198", Title: "Buy a gift card", Ref: "#198", Status: "done"},
+			{ID: "f-201", Title: "Pay with a gift card at checkout", Ref: "#201", Status: "doing", ItemID: "pr-214"},
+			{ID: "f-202", Title: "Gift card balance page", Ref: "#202", Status: "todo"},
+		}},
+		{ID: "search", Title: "Faster search", Ref: "#205", Features: []Feature{
+			{ID: "f-207", Title: "Faster product search", Ref: "#207", Status: "doing", ItemID: "pr-215"},
+			{ID: "f-208", Title: "Search suggestions", Ref: "#208", Status: "todo"},
+		}},
+		{ID: "wishlist", Title: "Wishlist", Ref: "#210", Features: []Feature{
+			{ID: "f-211", Title: "Wishlist page", Ref: "#211", Status: "doing", ItemID: "wishlist"},
+			{ID: "f-212", Title: "Share a wishlist", Ref: "#212", Status: "todo"},
+		}},
+	}
+
 	invoices := &Project{
 		ID: "invoices", Name: "Invoice tool", Repo: "acme/invoice-tool",
 		Runners: runners,
@@ -108,6 +132,8 @@ func NewDemoStore() *Store {
 				suite("unit", RunnerDeveloper, "15 s"),
 			)),
 			openPR,
+			deployPreview,
+			preview("pr-31.invoices.example"),
 			gate("merge", "Before merge",
 				suite("e2e", RunnerSprintless, "5 min"),
 			),
@@ -129,6 +155,13 @@ func NewDemoStore() *Store {
 			}},
 			{ID: "v0.9.1", Kind: "release", Title: "Release v0.9.1", Ref: "v0.9.1", Gate: "to-prod", Results: map[string]Result{}},
 		},
+	}
+
+	invoices.Epics = []Epic{
+		{ID: "credit-notes", Title: "Credit notes", Ref: "#25", Features: []Feature{
+			{ID: "f-27", Title: "Support credit notes", Ref: "#27", Status: "doing", ItemID: "pr-31"},
+			{ID: "f-28", Title: "Credit note as PDF", Ref: "#28", Status: "todo"},
+		}},
 	}
 
 	return &Store{projects: []*Project{webshop, invoices}}

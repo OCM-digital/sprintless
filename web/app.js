@@ -4,6 +4,7 @@
 const state = {
   projects: [],
   projectId: null,
+  tab: "pipeline", // which view is open
   itemId: null, // the item whose results are shown on the pipeline
   drag: null, // what is being dragged: {id, kind}, kind being a requirement kind or "action"
 };
@@ -12,6 +13,8 @@ const KIND_MARK = { suite: "T", approval: "A", review: "AI" };
 const KIND_TITLE = { suite: "Test suite", approval: "Approval by a person", review: "Review by an AI agent" };
 const ITEM_KIND = { branch: "Branch", pr: "Pull request", release: "Release" };
 const STATE_LABEL = { blocked: "Blocked", running: "Running", waiting: "Waiting", ready: "Ready to move on", done: "Live" };
+const TABS = { pipeline: "Pipeline", requirements: "Requirements" };
+const FEATURE_STATUS = { todo: ["waiting", "To do"], doing: ["running", "In progress"], done: ["passed", "Done"] };
 const STATUS_LABEL = { passed: "Passed", failed: "Failed", running: "Running", waiting: "Waiting" };
 
 // h builds a DOM element: h("div", {class: "x", onclick: fn}, child, ...).
@@ -206,12 +209,13 @@ function flowState(p, action) {
 
 const FLOW_TITLE = { blocked: "The gate before this is stopping something", ready: "Something is ready to go through", idle: "" };
 
-function environmentEl(step, column, source) {
+function environmentEl(step, column) {
   return h(
     "div",
-    // Local spans from the start, so it stands over the developer's gate too.
-    { class: `env${source ? " source" : ""}`, style: source ? `grid-column: 2 / ${column + 1}; grid-row: ${ENV_ROW}` : at(column, ENV_ROW) },
+    // A note means there are several of it, so it is drawn as a stack.
+    { class: `env${step.detail ? " many" : ""}`, style: at(column, ENV_ROW) },
     h("span", { class: "env-name" }, step.name),
+    step.detail && h("span", { class: "env-url" }, step.detail),
     step.version && h("span", { class: "env-version" }, step.version),
     step.url && h("span", { class: "env-url" }, step.url)
   );
@@ -322,12 +326,14 @@ function gateEls(gate, column, p) {
     (drag) => change("POST", "/move", { requirementId: drag.id, gateId: gate.id })
   );
 
-  const cells = p.runners.map((runner, i) => {
+  // The gate reaches down to the last runner it can use, and no further.
+  const last = p.runners.findLastIndex((runner) => canRun(gate, runner));
+  const cells = p.runners.slice(0, last + 1).map((runner, i) => {
     const usable = canRun(gate, runner);
     const cell = h(
       "div",
       {
-        class: `cell${usable ? "" : " off"}`,
+        class: `cell${usable ? "" : " off"}${i === last ? " last" : ""}`,
         style: at(column, i + FIRST_RUNNER_ROW),
         "data-gate": gate.id,
         "data-runner": runner.id,
@@ -346,7 +352,7 @@ function gateEls(gate, column, p) {
     return cell;
   });
 
-  const frame = h("div", { class: `gate-frame${focused ? " focus" : ""}`, style: `grid-column: ${column}; grid-row: ${HEAD_ROW} / -1` });
+  const frame = h("div", { class: `gate-frame${focused ? " focus" : ""}`, style: `grid-column: ${column}; grid-row: ${HEAD_ROW} / ${last + FIRST_RUNNER_ROW + 1}` });
   return [frame, head, ...cells];
 }
 
@@ -375,11 +381,24 @@ function renderPipeline(p) {
   // Gates and actions are the columns. An environment has no column of its
   // own: it stands over the action that takes code from it or delivers to it.
   const columns = p.steps.filter((s) => s.kind !== "environment");
+
+  // Fixed widths, so nothing changes size between projects. An environment
+  // is wider than its action and reaches out over the gates beside it. Only
+  // where two actions with environments stand next to each other is a gap
+  // put between them, so their environments do not overlap.
+  const hasEnv = (step) => step && step.kind === "action" && Boolean(step.from || step.to);
+  const tracks = [];
+  const columnOf = columns.map((step, i) => {
+    if (hasEnv(step) && hasEnv(columns[i - 1])) tracks.push("110px");
+    tracks.push(step.kind === "gate" ? "264px" : "150px");
+    return tracks.length + 1;
+  });
+
   columns.forEach((step, i) => {
-    const column = i + 2;
+    const column = columnOf[i];
     const els = step.kind === "gate" ? gateEls(step, column, p) : actionEls(step, column, p);
     const env = p.steps.find((s) => s.kind === "environment" && (s.id === step.to || s.id === step.from));
-    if (env) els.push(environmentEl(env, column, env.id === step.from));
+    if (env) els.push(environmentEl(env, column));
     // The scroll bar draws a small copy of every step from these.
     for (const el of els) {
       if (el.matches(".gate-frame, .action, .env")) {
@@ -390,8 +409,26 @@ function renderPipeline(p) {
     parts.push(...els);
   });
 
-  const tracks = columns.map((s) => (s.kind === "gate" ? "minmax(max-content, 1fr)" : "max-content")).join(" ");
-  pipeline.style.gridTemplateColumns = `max-content ${tracks}`;
+  // A runner that a stretch of steps cannot use is closed in one piece.
+  p.runners.forEach((runner, i) => {
+    let start = null;
+    columns.forEach((step, c) => {
+      if (!canRun(step, runner) && start === null) start = c;
+      const ends = start !== null && (c === columns.length - 1 || canRun(columns[c + 1], runner));
+      if (ends) {
+        // It begins where the step before it ends, covering any gap, and a
+        // stretch that reaches the last step runs on to the edge.
+        const from = start === 0 ? 2 : columnOf[start - 1] + 1;
+        const to = c === columns.length - 1 ? -1 : columnOf[c] + 1;
+        parts.push(h("div", { class: "closed", style: `grid-column: ${from} / ${to}; grid-row: ${i + FIRST_RUNNER_ROW}` }));
+        start = null;
+      }
+    });
+  });
+
+  // The last track takes whatever room is left, and at least what the last
+  // environment needs to reach past its action.
+  pipeline.style.gridTemplateColumns = `190px ${tracks.join(" ")} minmax(64px, 1fr)`;
   pipeline.style.gridTemplateRows = `auto 34px auto repeat(${p.runners.length}, minmax(64px, auto))`;
   pipeline.replaceChildren(...parts, ...front);
   pipeline.scrollLeft = scroll;
@@ -462,6 +499,51 @@ function itemEl(item, p) {
   );
 }
 
+// ---- Requirements ----
+
+function epicEl(epic, p) {
+  const done = epic.features.filter((f) => f.status === "done").length;
+  return h(
+    "div",
+    { class: "epic" },
+    h(
+      "div",
+      { class: "epic-head" },
+      h("span", { class: "step-label" }, "Epic"),
+      h("span", { class: "epic-title" }, epic.title),
+      h("span", { class: "item-ref" }, epic.ref),
+      h("span", { class: "epic-progress" }, `${done} of ${epic.features.length} done`)
+    ),
+    epic.features.map((f) => {
+      const item = p.items.find((i) => i.id === f.itemId);
+      const [kind, label] = FEATURE_STATUS[f.status];
+      return h(
+        "div",
+        { class: "feature" },
+        h("span", {}, h("span", { class: "feature-title" }, f.title), h("span", { class: "item-ref" }, f.ref)),
+        // Where the feature is in the pipeline, if anything is carrying it.
+        item
+          ? h(
+              "button",
+              {
+                class: "chip",
+                title: `${item.title}: ${STATE_LABEL[item.state]}. Show in the pipeline`,
+                onclick: () => {
+                  state.tab = "pipeline";
+                  state.itemId = item.id;
+                  render();
+                },
+              },
+              h("span", { class: `dot ${item.state}` }),
+              `${item.ref} · ${whereText(item, p)}`
+            )
+          : h("span", {}),
+        pill(kind, label)
+      );
+    })
+  );
+}
+
 function select(id) {
   state.itemId = state.itemId === id ? null : id;
   render();
@@ -488,6 +570,26 @@ function render() {
   );
   document.getElementById("project-name").textContent = p.name;
   document.getElementById("project-repo").textContent = p.repo;
+  document.getElementById("tabs").replaceChildren(
+    ...Object.entries(TABS).map(([id, label]) =>
+      h(
+        "button",
+        {
+          "aria-current": String(id === state.tab),
+          onclick: () => {
+            state.tab = id;
+            render();
+          },
+        },
+        label
+      )
+    )
+  );
+  for (const id of Object.keys(TABS)) document.getElementById(`view-${id}`).hidden = id !== state.tab;
+  if (state.tab === "requirements") {
+    document.getElementById("epics").replaceChildren(...p.epics.map((e) => epicEl(e, p)));
+    return;
+  }
   renderPipeline(p);
   document.getElementById("items").replaceChildren(...p.items.map((i) => itemEl(i, p)));
 }

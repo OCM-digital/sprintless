@@ -70,7 +70,7 @@ type Step struct {
 	Fixed        bool          `json:"fixed,omitempty"`        // actions: can only happen where it is
 	From         string        `json:"from,omitempty"`         // actions: the environment the code comes from
 	To           string        `json:"to,omitempty"`           // actions: the environment it delivers to
-	Detail       string        `json:"detail,omitempty"`       // actions: how it is done
+	Detail       string        `json:"detail,omitempty"`       // actions: how it is done; environments: a note
 }
 
 // Runner is a place that does work: it runs tests and carries out actions.
@@ -116,6 +116,24 @@ type ItemView struct {
 	Checks []Check `json:"checks"`
 }
 
+// Epic is a large piece of work, split into features. Both live in the task
+// system (GitHub issues and sub-issues); Sprintless only shows them.
+type Epic struct {
+	ID       string    `json:"id"`
+	Title    string    `json:"title"`
+	Ref      string    `json:"ref"`
+	Features []Feature `json:"features"`
+}
+
+// Feature is one deliverable part of an epic.
+type Feature struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Ref    string `json:"ref"`
+	Status string `json:"status"`           // todo, doing or done
+	ItemID string `json:"itemId,omitempty"` // the branch, pull request or release carrying it
+}
+
 // Project is one repository and its pipeline.
 type Project struct {
 	ID         string
@@ -125,6 +143,7 @@ type Project struct {
 	Steps      []Step
 	Unassigned []Requirement // suites that exist but are in no gate
 	Items      []Item
+	Epics      []Epic
 }
 
 // ProjectView is what the website receives.
@@ -136,6 +155,7 @@ type ProjectView struct {
 	Steps      []Step        `json:"steps"`
 	Unassigned []Requirement `json:"unassigned"`
 	Items      []ItemView    `json:"items"`
+	Epics      []Epic        `json:"epics"`
 }
 
 // Evaluate decides whether the gate an item is waiting at lets it through.
@@ -183,6 +203,10 @@ func (p *Project) view() ProjectView {
 		ID: p.ID, Name: p.Name, Repo: p.Repo,
 		Runners: p.Runners, Steps: p.Steps, Unassigned: p.Unassigned,
 		Items: make([]ItemView, 0, len(p.Items)),
+		Epics: p.Epics,
+	}
+	if v.Epics == nil {
+		v.Epics = []Epic{}
 	}
 	if v.Unassigned == nil {
 		v.Unassigned = []Requirement{}

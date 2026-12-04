@@ -43,6 +43,21 @@ func webshop(t *testing.T, s *Store) ProjectView {
 	return s.Projects()[0]
 }
 
+func TestDemoFeaturesPointAtRealItems(t *testing.T) {
+	for _, p := range NewDemoStore().Projects() {
+		if len(p.Epics) == 0 {
+			t.Errorf("%s has no epics", p.ID)
+		}
+		for _, e := range p.Epics {
+			for _, f := range e.Features {
+				if f.ItemID != "" {
+					item(t, p, f.ItemID)
+				}
+			}
+		}
+	}
+}
+
 func TestEvaluateStates(t *testing.T) {
 	v := webshop(t, NewDemoStore())
 	want := map[string]string{

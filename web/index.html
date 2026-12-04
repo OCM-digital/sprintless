@@ -18,26 +18,35 @@
 </header>
 
 <main>
-  <section>
-    <div class="section-head">
-      <h1 id="project-name"></h1>
-      <span id="project-repo" class="muted"></span>
-    </div>
-    <p class="hint">Environments on top, the runners that do the work below. Drag a test or an action to the runner that should carry it out; arrows show where code comes from and where a deploy delivers it.</p>
-    <div class="pipeline-wrap">
-      <div id="pipeline" class="pipeline"></div>
-      <div id="minimap" class="minimap" hidden></div>
-    </div>
-    <div class="tray-wrap">
-      <h2>Not in the pipeline</h2>
-      <div id="tray" class="tray"></div>
-    </div>
-  </section>
+  <div class="section-head project-head">
+    <h1 id="project-name"></h1>
+    <span id="project-repo" class="muted"></span>
+    <nav id="tabs" class="tabs" aria-label="Views"></nav>
+  </div>
 
-  <section>
-    <div class="section-head"><h2>In flight</h2></div>
-    <div id="items" class="items"></div>
-  </section>
+  <div id="view-pipeline">
+    <section>
+      <p class="hint">Drag a test or an action to the runner that should do it.</p>
+      <div class="pipeline-wrap">
+        <div id="pipeline" class="pipeline"></div>
+        <div id="minimap" class="minimap" hidden></div>
+      </div>
+      <div class="tray-wrap">
+        <h2>Not in the pipeline</h2>
+        <div id="tray" class="tray"></div>
+      </div>
+    </section>
+
+    <section>
+      <div class="section-head"><h2>In flight</h2></div>
+      <div id="items" class="items"></div>
+    </section>
+  </div>
+
+  <div id="view-requirements" hidden>
+    <p class="hint">Epics and their features, read from GitHub issues and sub-issues.</p>
+    <div id="epics" class="epics"></div>
+  </div>
 </main>
 
 <div id="toast" class="toast" role="status" hidden></div>
