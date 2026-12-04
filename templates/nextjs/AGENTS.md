@@ -1,3 +1,37 @@
+# Working in this project
+
+This is a Sprintless project. People and AI agents work in it the same way.
+
+## The commands
+
+Use the Makefile, not the tools behind it. A developer's machine, the
+Sprintless server and GitHub all run the same targets.
+
+- `make setup` installs the pinned tools and the packages.
+- `make up` runs the website with its backend on http://localhost:3000.
+- `make test-unit`, `make test-types` and `make test-e2e` run the tests.
+- `make package` builds what gets deployed.
+
+## Changes
+
+- Work happens on the branch of a change, never on `main`. A change is
+  started in Sprintless (the website, or `sprintless` in a terminal), which
+  creates the branch and checks it out.
+- Commit often. Every commit is pushed to the change's branch and the checks
+  for local development run on it.
+- Do not open, merge or close pull requests by hand. The developer opens one
+  from Sprintless when the checks have passed, and it is merged when its gate
+  is met.
+
+## Tests
+
+- A test suite is a Makefile target called `test-<name>`. To add one, add the
+  target; Sprintless finds it once the change is merged.
+- Logic goes in `lib/` with its unit test next to it. What a visitor sees is
+  tested in `e2e/`.
+- Which tests a gate requires is decided in Sprintless, not in this
+  repository. Do not skip or delete a test to get a change through.
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 ## This is NOT the Next.js you know

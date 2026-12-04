@@ -67,9 +67,12 @@ h2 { font-size: 1rem; }
   background: var(--surface);
 }
 .brand { display: flex; align-items: center; gap: 9px; }
-.mark {
-  width: 18px; height: 18px; border-radius: 4px;
-  background: linear-gradient(90deg, var(--ink) 0 4px, transparent 4px 7px, var(--ink) 7px 11px, transparent 11px 14px, var(--ink) 14px 18px);
+.logo-mark { height: 22px; width: auto; display: block; }
+/* The name is drawn from its shape in the text colour, so it reads on light and dark. */
+.wordmark {
+  height: 21px; aspect-ratio: 454 / 96; margin-top: 2px; background: var(--ink);
+  -webkit-mask: url(/wordmark.png) center / contain no-repeat;
+  mask: url(/wordmark.png) center / contain no-repeat;
 }
 .tagline { color: var(--muted); font-size: 0.9rem; }
 /* Development mode: pick who you are and which roles you have */

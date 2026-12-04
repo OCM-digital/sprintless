@@ -3,7 +3,7 @@ package web
 
 import "embed"
 
-// Files is the website: plain HTML, CSS and JavaScript with no build step.
+// Files is the website: plain HTML, CSS and JavaScript with no build step, and the logo.
 //
-//go:embed index.html style.css app.js
+//go:embed index.html style.css app.js mark.png wordmark.png favicon.png
 var Files embed.FS

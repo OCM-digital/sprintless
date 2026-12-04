@@ -129,6 +129,9 @@ func TestAPI(t *testing.T) {
 	if rec := do(t, h, "GET", "/style.css", ""); rec.Code != 200 || strings.Contains(rec.Body.String(), "<title>") {
 		t.Errorf("style.css: status %d, or the page was served in its place", rec.Code)
 	}
+	if rec := do(t, h, "GET", "/mark.png", ""); rec.Code != 200 || rec.Header().Get("Content-Type") != "image/png" {
+		t.Errorf("mark.png: status %d, type %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
 	if rec := do(t, h, "GET", "/api/nope", ""); rec.Code != 404 {
 		t.Errorf("unknown API address: status %d, want 404", rec.Code)
 	}

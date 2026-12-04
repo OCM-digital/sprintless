@@ -37,3 +37,4 @@ in Sprintless, not here.
 - `lib/` holds the logic, with its unit tests next to it.
 - `e2e/` holds the browser tests.
 - `mise.toml` pins the Node version.
+- `AGENTS.md` tells AI agents how to work here; `CLAUDE.md` points Claude Code to it.

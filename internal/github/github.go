@@ -132,13 +132,15 @@ func (c *Client) Read() (people []string, repos []model.Snapshot, err error) {
 		Name          string `json:"name"`
 		FullName      string `json:"full_name"`
 		Archived      bool   `json:"archived"`
+		IsTemplate    bool   `json:"is_template"`
 		DefaultBranch string `json:"default_branch"`
 	}
 	if err := c.call("GET", "/orgs/"+c.Org+"/repos?per_page=100&sort=full_name", nil, &list); err != nil {
 		return nil, nil, err
 	}
 	for _, r := range list {
-		if r.Archived {
+		// A template is what projects are started from, not a project itself.
+		if r.Archived || r.IsTemplate {
 			continue
 		}
 		c.mu.Lock()
