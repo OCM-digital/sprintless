@@ -45,17 +45,29 @@ func New(store *model.Store) http.Handler {
 		reply(w)(store.Place(r.PathValue("project"), r.PathValue("action"), body.RunsOn))
 	})
 
-	// Start a change: a name and the features it covers.
+	mux.HandleFunc("GET /api/people", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, store.People())
+	})
+
+	// Start a change: a name, a description and the features it covers.
 	mux.HandleFunc("POST /api/projects/{project}/changes", func(w http.ResponseWriter, r *http.Request) {
+		var body model.Change
+		if !readJSON(w, r, &body) {
+			return
+		}
+		reply(w)(store.Start(r.PathValue("project"), body))
+	})
+
+	// Switch a developer's machine to another of their changes.
+	mux.HandleFunc("POST /api/projects/{project}/checkouts", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Name     string   `json:"name"`
-			Owner    string   `json:"owner"`
-			Features []string `json:"features"`
+			Machine string `json:"machine"`
+			ItemID  string `json:"itemId"`
 		}
 		if !readJSON(w, r, &body) {
 			return
 		}
-		reply(w)(store.Start(r.PathValue("project"), body.Name, body.Owner, body.Features))
+		reply(w)(store.Checkout(r.PathValue("project"), body.Machine, body.ItemID))
 	})
 
 	// A person approves an item at the gate it is waiting at.

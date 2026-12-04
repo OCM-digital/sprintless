@@ -280,6 +280,10 @@ main {
 .gate-item-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gate-item-meta { color: var(--muted); font-size: 0.78rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gate-item-ref { font-family: var(--mono); }
+.sync { font-size: 0.74rem; font-weight: 650; }
+.sync::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 5px; vertical-align: 1px; }
+.sync.clean { color: var(--passed); }
+.sync.dirty { color: var(--waiting); }
 
 /* Local development: one box in front of the pipeline, across both bands */
 .local {
@@ -295,6 +299,20 @@ main {
   background: var(--accent); color: var(--accent-ink); font-size: 0.85rem; font-weight: 600;
 }
 .local .gate-items { margin-top: 0; }
+.machine {
+  font: inherit; font-weight: 650; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 7px; padding: 2px 6px; margin: 2px 0; max-width: 100%;
+}
+/* One of your changes, and whether this machine is on it */
+.change-row { display: flex; align-items: center; gap: 6px; }
+.change-row .gate-item { flex: 1; min-width: 0; }
+.change-row.here .gate-item { border-color: var(--ink); }
+.checked-out { font-size: 0.72rem; font-weight: 700; color: var(--passed); white-space: nowrap; }
+.switch {
+  border: 1px solid var(--line); background: var(--surface); border-radius: 7px;
+  padding: 2px 8px; font-size: 0.78rem; white-space: nowrap;
+}
+.switch:hover { border-color: var(--ink); }
 .local-empty { color: var(--muted); font-size: 0.85rem; padding: 4px 2px; }
 .local-checks { display: flex; flex-direction: column; gap: 6px; min-height: 48px; border-radius: 6px; }
 .gate-item.travelling { position: relative; z-index: 2; border-color: var(--ink); box-shadow: 0 4px 14px rgb(0 0 0 / 0.25); }
@@ -417,12 +435,30 @@ main {
 }
 .dialog input:focus { outline: 2px solid var(--drop); outline-offset: -1px; }
 .dialog small { display: block; color: var(--muted); font-size: 0.8rem; margin-top: 4px; }
-.dialog fieldset { border: 0; padding: 0; margin: 0 0 14px; }
-.dialog legend { font-size: 0.85rem; font-weight: 600; margin-bottom: 6px; padding: 0; }
-.dialog label.check { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; cursor: pointer; }
-.dialog label.check input { width: auto; flex: none; }
-.dialog label.check span { display: inline; font-size: 0.9rem; font-weight: 400; margin: 0; }
-.dialog label.check small { display: inline; margin-left: 6px; }
+.dialog.wide { width: min(720px, calc(100vw - 32px)); }
+.dialog textarea {
+  width: 100%; font: inherit; color: inherit; resize: vertical;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px;
+}
+.dialog textarea:focus { outline: 2px solid var(--drop); outline-offset: -1px; }
+.form-label { font-size: 0.85rem; font-weight: 600; margin-bottom: 4px; }
+/* The tasks assigned to you, and the box of those this change covers */
+.task-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
+.task-box {
+  min-height: 132px; padding: 6px; display: flex; flex-direction: column; gap: 5px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+}
+.task-box.chosen { border: 1.5px dashed var(--muted); background: var(--sunken); }
+.task-box > small { margin: 6px 4px; }
+.task {
+  display: grid; grid-template-columns: auto 1fr; gap: 0 8px; text-align: left;
+  border: 1px solid var(--line); background: var(--surface); border-radius: 7px; padding: 5px 8px; cursor: grab;
+}
+.task:hover { border-color: var(--ink); }
+.task .item-ref { margin: 0; }
+.task-title { font-weight: 600; font-size: 0.9rem; }
+.task small { grid-column: 2; margin: 0; }
+@media (max-width: 560px) { .task-columns { grid-template-columns: 1fr; } }
 .form-note { color: var(--muted); font-size: 0.85rem; margin: 0 0 14px; }
 .form-error { color: var(--failed); font-size: 0.88rem; margin: 0 0 14px; }
 .form-buttons { display: flex; justify-content: flex-end; gap: 8px; }

@@ -23,7 +23,9 @@ const state = {
   tab: "pipeline", // which view is open, from the address: /webshop/requirements
   // Development mode: there is no login yet, so who you are and which roles
   // you have are picked in the top bar.
+  people: [], // everyone, with their machines
   user: load("sprintless.user", null),
+  machines: load("sprintless.machines", {}), // the machine each person is sitting at
   roles: new Set(load("sprintless.roles", ["admin"])),
   itemId: null, // the item whose results are shown on the pipeline
   drag: null, // what is being dragged: {id, kind}, kind being a requirement kind or "action"
@@ -52,7 +54,7 @@ function h(tag, attrs, ...children) {
     if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
     else el.setAttribute(key, value === true ? "" : value);
   }
-  for (const child of children.flat()) {
+  for (const child of children.flat(Infinity)) {
     if (child == null || child === false) continue;
     el.append(child);
   }
@@ -91,6 +93,9 @@ async function change(method, path, body) {
 }
 
 const project = () => state.projects.find((p) => p.id === state.projectId);
+// A developer can have several machines; machine() is the one they are at.
+const myMachines = () => state.people.find((x) => x.name === state.user)?.machines ?? [];
+const machine = () => (myMachines().includes(state.machines[state.user]) ? state.machines[state.user] : myMachines()[0]);
 const selectedItem = () => project().items.find((i) => i.id === state.itemId);
 
 const gates = (p) => p.steps.filter((s) => s.kind === "gate");
@@ -321,7 +326,7 @@ function itemEl(i) {
       class: "gate-item",
       "data-item": i.id,
       "aria-pressed": String(i.id === state.itemId),
-      title: `${STATE_LABEL[i.state]}${i.features.length ? `\n${i.features.map((f) => `${f.ref} ${f.title}`).join("\n")}` : ""}`,
+      title: `${STATE_LABEL[i.state]}${i.about ? `\n${i.about}` : ""}${i.features.length ? `\n${i.features.map((f) => `${f.ref} ${f.title}`).join("\n")}` : ""}`,
       onclick: () => select(i.id),
     },
     h("span", { class: `dot ${i.state}` }),
@@ -335,7 +340,12 @@ function itemEl(i) {
         h("span", { class: "gate-item-ref" }, i.ref),
         i.owner && ` · ${i.owner}`,
         i.features.length > 0 && ` · ${i.features.map((f) => f.ref).join(" ")}`
-      )
+      ),
+      // A local change is clean when the machine has nothing the branch on GitHub lacks.
+      i.kind === "branch" &&
+        (i.unsynced
+          ? h("span", { class: "sync dirty", title: "The machine has work the branch on GitHub does not" }, `Not clean · ${i.unsynced}`)
+          : h("span", { class: "sync clean", title: "The machine matches the branch on GitHub" }, "Clean"))
     )
   );
 }
@@ -344,7 +354,7 @@ function itemEl(i) {
 // where the software lives and who does the work are the same place: the
 // developer's machine. It holds the changes being worked on and the checks
 // they must pass before a pull request is opened.
-function localEl(p, gate, machine, env) {
+function localEl(p, gate, runner, env) {
   const item = selectedItem();
   const focused = item && item.gateId === gate.id;
   const checks = focused ? Object.fromEntries(item.checks.map((c) => [c.requirementId, c])) : {};
@@ -356,25 +366,74 @@ function localEl(p, gate, machine, env) {
   );
   makeDropTarget(
     list,
-    (drag) => drag.kind !== "action" && canPlace(gate, machine, drag.kind),
-    (drag) => change("POST", "/move", { requirementId: drag.id, gateId: gate.id, runsOn: machine.id })
+    (drag) => drag.kind !== "action" && canPlace(gate, runner, drag.kind),
+    (drag) => change("POST", "/move", { requirementId: drag.id, gateId: gate.id, runsOn: runner.id })
   );
+  // Only a developer has a machine of their own here. Everyone else sees
+  // what is being worked on, by whom.
+  const developer = can.start();
+  const mine = changes.filter((i) => i.owner === state.user);
+  const here = p.checkouts[machine()]; // the change checked out on this machine
   const el = h(
     "div",
     { class: `local${focused ? " focus" : ""}`, style: `grid-column: 2; grid-row: ${ENV_ROW} / -1` },
-    h(
-      "div",
-      { class: "local-head" },
-      h("div", {}, h("div", { class: "step-label" }, "Local development"), h("div", { class: "gate-name" }, machine.name), env?.url && h("div", { class: "env-url" }, env.url)),
-      can.start() && h("button", { class: "new-change", onclick: openChangeForm }, "+ New change")
-    ),
-    h("div", { class: "step-label" }, "Working on"),
-    h("div", { class: "gate-items" }, changes.length ? changes.map(itemEl) : h("div", { class: "local-empty" }, "Nothing yet. Start a change.")),
-    h("div", { class: "step-label" }, "Checks before a pull request"),
-    list
+    developer
+      ? [
+          h(
+            "div",
+            { class: "local-head" },
+            h(
+              "div",
+              {},
+              h("div", { class: "step-label" }, "Local development"),
+              h(
+                "select",
+                {
+                  class: "machine",
+                  "aria-label": "Your machine",
+                  onchange: (e) => {
+                    state.machines[state.user] = e.target.value;
+                    save("sprintless.machines", state.machines);
+                    render();
+                  },
+                },
+                myMachines().map((m) => h("option", { value: m, selected: m === machine() }, m))
+              ),
+              env?.url && h("div", { class: "env-url" }, env.url)
+            ),
+            h("button", { class: "new-change", onclick: openChangeForm }, "+ New change")
+          ),
+          h("div", { class: "step-label" }, "Your changes"),
+          h(
+            "div",
+            { class: "gate-items" },
+            mine.length
+              ? mine.map((i) =>
+                  h(
+                    "div",
+                    { class: `change-row${i.id === here ? " here" : ""}` },
+                    itemEl(i),
+                    i.id === here
+                      ? h("span", { class: "checked-out", title: `Checked out on ${machine()}` }, "Working on")
+                      : h(
+                          "button",
+                          { class: "switch", title: `Check it out on ${machine()}`, onclick: () => change("POST", "/checkouts", { machine: machine(), itemId: i.id }) },
+                          "Switch to"
+                        )
+                  )
+                )
+              : h("div", { class: "local-empty" }, "Nothing yet. Start a change.")
+          ),
+        ]
+      : [
+          h("div", { class: "local-head" }, h("div", {}, h("div", { class: "step-label" }, "In development"), h("div", { class: "gate-name" }, "Changes being worked on"))),
+          h("div", { class: "gate-items" }, changes.length ? changes.map(itemEl) : h("div", { class: "local-empty" }, "Nobody is working on a change right now.")),
+        ],
+    // The checks are shown to those who run them and those who set them up.
+    (developer || can.pipeline()) && [h("div", { class: "step-label" }, "Checks before a pull request"), list]
   );
   el.dataset.step = "local";
-  el.dataset.name = "Local";
+  el.dataset.name = developer ? "Local" : "In development";
   return el;
 }
 
@@ -509,7 +568,7 @@ function renderPipeline(whole) {
   const hasEnv = (step) => step && step.kind === "action" && Boolean(step.to);
   const tracks = [];
   if (localGate) {
-    tracks.push("300px");
+    tracks.push("340px");
     const from = p.steps.find((s) => s.kind === "action" && s.from);
     parts.push(localEl(p, localGate, machine, p.steps.find((s) => s.kind === "environment" && s.id === from?.from)));
   }
@@ -578,7 +637,7 @@ function epicEl(epic, p) {
       return h(
         "div",
         { class: "feature" },
-        h("span", {}, h("span", { class: "feature-title" }, f.title), h("span", { class: "item-ref" }, f.ref)),
+        h("span", {}, h("span", { class: "feature-title" }, f.title), h("span", { class: "item-ref" }, f.ref), f.assignee && h("span", { class: "muted" }, ` · ${f.assignee}`)),
         // Where the feature is in the pipeline, if anything is carrying it.
         item
           ? h(
@@ -632,7 +691,7 @@ const visible = () => state.projects.filter((p) => p.members.includes(state.user
 // ---- Development mode ----
 
 function renderDevbar() {
-  const users = [...new Set(state.projects.flatMap((p) => p.members))].sort();
+  const users = state.people.map((x) => x.name);
   document.getElementById("devbar").replaceChildren(
     h("span", { class: "devbar-label", title: "There is no login yet, so you pick who you are and which roles you have" }, "Development mode"),
     h(
@@ -707,8 +766,8 @@ function render() {
 
 async function start() {
   try {
-    state.projects = await api("GET", "/api/projects");
-    const users = state.projects.flatMap((p) => p.members).sort();
+    [state.projects, state.people] = await Promise.all([api("GET", "/api/projects"), api("GET", "/api/people")]);
+    const users = state.people.map((x) => x.name);
     if (!users.includes(state.user)) state.user = users[0] ?? null;
     readAddress();
     // The bare address leads to the first project you have access to.
@@ -800,23 +859,72 @@ function openForm(kind) {
       h("button", { type: "submit", class: "primary" }, "Add")
     )
   );
+  dialog.classList.remove("wide");
   dialog.replaceChildren(el);
   dialog.showModal();
 }
 
-// openChangeForm starts a change: a name, and the features it covers.
+// openChangeForm starts a change. The developer sees the tasks assigned to
+// them, moves the ones this change covers into its box, and gives it a name
+// and a description. It becomes a branch on the machine they are at.
 function openChangeForm() {
   const dialog = document.getElementById("dialog");
-  const free = project().epics.flatMap((e) => e.features.filter((f) => !f.itemId && f.status !== "done").map((f) => ({ ...f, epic: e.title })));
+  const tasks = project().epics.flatMap((e) =>
+    e.features.filter((f) => f.assignee === state.user && !f.itemId && f.status !== "done").map((f) => ({ ...f, epic: e.title }))
+  );
+  const included = new Set();
   const error = h("p", { class: "form-error", role: "alert", hidden: true });
+
+  const assigned = h("div", { class: "task-box" });
+  const chosen = h("div", { class: "task-box chosen" });
+  const move = (id, into) => {
+    if (into) included.add(id);
+    else included.delete(id);
+    draw();
+  };
+  const task = (f) =>
+    h(
+      "button",
+      {
+        type: "button",
+        class: "task",
+        draggable: "true",
+        title: included.has(f.id) ? "Take it out of the change" : "Include it in the change",
+        onclick: () => move(f.id, !included.has(f.id)),
+        ondragstart: (e) => e.dataTransfer.setData("text/plain", f.id),
+      },
+      h("span", { class: "item-ref" }, f.ref),
+      h("span", { class: "task-title" }, f.title),
+      h("small", {}, f.epic)
+    );
+  function draw() {
+    const out = tasks.filter((f) => !included.has(f.id));
+    const inside = tasks.filter((f) => included.has(f.id));
+    assigned.replaceChildren(...(out.length ? out.map(task) : [h("small", {}, tasks.length ? "All of them are in the change." : "No tasks are assigned to you.")]));
+    chosen.replaceChildren(...(inside.length ? inside.map(task) : [h("small", {}, "Click a task, or drag it here.")]));
+  }
+  for (const [box, into] of [
+    [assigned, false],
+    [chosen, true],
+  ]) {
+    box.addEventListener("dragover", (e) => e.preventDefault());
+    box.addEventListener("drop", (e) => {
+      e.preventDefault();
+      const id = e.dataTransfer.getData("text/plain");
+      if (tasks.some((f) => f.id === id)) move(id, into);
+    });
+  }
+  draw();
+
   const el = h(
     "form",
     {
       onsubmit: async (e) => {
         e.preventDefault();
         const data = new FormData(el);
+        const body = { name: data.get("name"), about: data.get("about"), owner: state.user, machine: machine(), features: [...included] };
         try {
-          const updated = await api("POST", `/api/projects/${state.projectId}/changes`, { name: data.get("name"), owner: state.user, features: data.getAll("features") });
+          const updated = await api("POST", `/api/projects/${state.projectId}/changes`, body);
           state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
           dialog.close();
           render();
@@ -828,27 +936,19 @@ function openChangeForm() {
     },
     h("h2", {}, "New change"),
     h(
+      "div",
+      { class: "task-columns" },
+      h("div", {}, h("div", { class: "form-label" }, "Assigned to you"), assigned),
+      h("div", {}, h("div", { class: "form-label" }, "In this change"), chosen)
+    ),
+    h(
       "label",
       {},
       h("span", {}, "Name"),
       h("input", { name: "name", placeholder: "Gift card balance", required: true, autocomplete: "off" }),
-      h("small", {}, "It keeps this name all the way to production. The branch is named after it.")
+      h("small", {}, `It keeps this name all the way to production, and becomes a branch on ${machine()}.`)
     ),
-    h(
-      "fieldset",
-      {},
-      h("legend", {}, "What it covers"),
-      free.length
-        ? free.map((f) =>
-            h(
-              "label",
-              { class: "check" },
-              h("input", { type: "checkbox", name: "features", value: f.id }),
-              h("span", {}, h("span", { class: "item-ref" }, f.ref), ` ${f.title}`, h("small", {}, f.epic))
-            )
-          )
-        : h("small", {}, "Every feature is already part of a change.")
-    ),
+    h("label", {}, h("span", {}, "Description"), h("textarea", { name: "about", rows: "3", placeholder: "What this change does, in a sentence or two." })),
     error,
     h(
       "div",
@@ -857,6 +957,7 @@ function openChangeForm() {
       h("button", { type: "submit", class: "primary" }, "Start")
     )
   );
+  dialog.classList.add("wide");
   dialog.replaceChildren(el);
   dialog.showModal();
 }

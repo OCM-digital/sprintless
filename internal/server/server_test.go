@@ -25,7 +25,7 @@ func TestAPI(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &projects); err != nil || rec.Code != 200 {
 		t.Fatalf("GET projects: %d %v", rec.Code, err)
 	}
-	if len(projects) != 2 || len(projects[0].Items) != 5 {
+	if len(projects) != 2 || len(projects[0].Items) != 6 {
 		t.Fatalf("unexpected demo data: %d projects", len(projects))
 	}
 
@@ -47,9 +47,16 @@ func TestAPI(t *testing.T) {
 	if rec.Code != 200 {
 		t.Errorf("approve: %d %s", rec.Code, rec.Body)
 	}
-	rec = do(t, h, "POST", "/api/projects/webshop/changes", `{"name":"Search suggestions","features":["f-208"]}`)
+	rec = do(t, h, "POST", "/api/projects/webshop/changes", `{"name":"Gift card balance","owner":"Anna","machine":"anna-thinkpad","features":["f-202"]}`)
 	if rec.Code != 200 {
 		t.Errorf("start change: %d %s", rec.Code, rec.Body)
+	}
+	rec = do(t, h, "POST", "/api/projects/webshop/checkouts", `{"machine":"anna-thinkpad","itemId":"wishlist"}`)
+	if rec.Code != 200 {
+		t.Errorf("checkout: %d %s", rec.Code, rec.Body)
+	}
+	if rec = do(t, h, "GET", "/api/people", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), "anna-thinkpad") {
+		t.Errorf("people: %d %s", rec.Code, rec.Body)
 	}
 	rec = do(t, h, "POST", "/api/projects/webshop/requirements", `{"kind":"suite","name":"checkout","duration":"5 min"}`)
 	if rec.Code != 200 {
@@ -71,7 +78,7 @@ func TestAPI(t *testing.T) {
 		"bad test name":    {"POST", "/api/projects/webshop/requirements", `{"kind":"suite","name":"Check Out"}`, 400},
 		"deleted twice":    {"DELETE", "/api/projects/webshop/requirements/checkout", "", 404},
 		"review on github": {"POST", "/api/projects/webshop/move", `{"requirementId":"pr-review","gateId":"merge","runsOn":"github"}`, 400},
-		"nameless change":  {"POST", "/api/projects/webshop/changes", `{"name":" "}`, 400},
+		"nameless change":  {"POST", "/api/projects/webshop/changes", `{"name":" ","owner":"Anna","machine":"anna-thinkpad"}`, 400},
 		"bad json":         {"POST", "/api/projects/webshop/move", `{`, 400},
 	} {
 		if rec := do(t, h, c.method, c.path, c.body); rec.Code != c.want {

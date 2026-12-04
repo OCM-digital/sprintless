@@ -131,40 +131,89 @@ func TestApprove(t *testing.T) {
 
 func TestStartChange(t *testing.T) {
 	s := NewDemoStore()
-	v, err := s.Start("webshop", "  Gift card balance!  ", "Anna", []string{"f-202", "f-208"})
+	anna := func(name string, features ...string) Change {
+		return Change{Name: name, Owner: "Anna", Machine: "anna-workstation", Features: features}
+	}
+	c := anna("  Gift card balance!  ", "f-202", "f-212")
+	c.About = " Show what is left on a card. "
+	v, err := s.Start("webshop", c)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := v.Items[len(v.Items)-1]
-	if got.Title != "Gift card balance!" || got.Ref != "gift-card-balance" || got.Kind != "branch" || got.Gate != "open-pr" || got.Owner != "Anna" {
+	if got.Title != "Gift card balance!" || got.Ref != "gift-card-balance" || got.Kind != "branch" || got.Gate != "open-pr" ||
+		got.Owner != "Anna" || got.About != "Show what is left on a card." {
 		t.Errorf("new change = %+v", got.Item)
 	}
 	if len(got.Features) != 2 || got.Features[0].Status != "doing" {
 		t.Errorf("features of the new change = %+v", got.Features)
+	}
+	// It is checked out where it was started; her other machine is untouched.
+	if v.Checkouts["anna-workstation"] != got.ID || v.Checkouts["anna-thinkpad"] != "wishlist" {
+		t.Errorf("checkouts = %v", v.Checkouts)
 	}
 	// The demo's own changes know their features too.
 	if f := item(t, v, "pr-214").Features; len(f) != 1 || f[0].ID != "f-201" {
 		t.Errorf("features of pr-214 = %+v", f)
 	}
 
+	someoneElses := anna("Other")
+	someoneElses.Machine = "mikkel-laptop"
 	for name, c := range map[string]struct {
-		change   string
-		features []string
-		want     error
+		change Change
+		want   error
 	}{
-		"no name":                   {" !! ", nil, ErrInvalid},
-		"branch already exists":     {"Gift Card Balance", nil, ErrInvalid},
-		"unknown feature":           {"Other", []string{"nope"}, ErrNotFound},
-		"feature in another change": {"Other", []string{"f-212", "f-202"}, ErrInvalid},
-		"feature that is done":      {"Other", []string{"f-198"}, ErrInvalid},
+		"no name":                     {anna(" !! "), ErrInvalid},
+		"branch already exists":       {anna("Gift Card Balance"), ErrInvalid},
+		"unknown feature":             {anna("Other", "nope"), ErrNotFound},
+		"feature in another change":   {anna("Other", "f-213", "f-202"), ErrInvalid},
+		"feature that is done":        {anna("Other", "f-198"), ErrInvalid},
+		"feature assigned to another": {anna("Other", "f-182"), ErrInvalid},
+		"somebody else's machine":     {someoneElses, ErrInvalid},
 	} {
-		if _, err := s.Start("webshop", c.change, "Anna", c.features); !errors.Is(err, c.want) {
+		if _, err := s.Start("webshop", c.change); !errors.Is(err, c.want) {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
-	// A refused start took no features: f-212 is still free.
-	if _, err := s.Start("webshop", "Share a wishlist", "Anna", []string{"f-212"}); err != nil {
-		t.Errorf("f-212 was taken by a refused start: %v", err)
+	// A refused start took no features: f-213 is still free.
+	if _, err := s.Start("webshop", anna("Wishlist reminder", "f-213")); err != nil {
+		t.Errorf("f-213 was taken by a refused start: %v", err)
+	}
+}
+
+func TestCheckout(t *testing.T) {
+	s := NewDemoStore()
+	v, err := s.Checkout("webshop", "anna-thinkpad", "suggestions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Checkouts["anna-thinkpad"] != "suggestions" {
+		t.Errorf("checkouts = %v", v.Checkouts)
+	}
+	for name, c := range map[string]struct {
+		machine, item string
+		want          error
+	}{
+		"somebody else's machine": {"mikkel-laptop", "wishlist", ErrInvalid},
+		"a pull request":          {"jonas-framework", "pr-214", ErrInvalid},
+		"unknown change":          {"anna-thinkpad", "nope", ErrNotFound},
+	} {
+		if _, err := s.Checkout("webshop", c.machine, c.item); !errors.Is(err, c.want) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	// A change that becomes a pull request is no longer checked out anywhere.
+	for _, check := range []string{"unit", "lint"} {
+		if _, err := s.Move("webshop", check, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, err = s.Move("webshop", "file-review", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := item(t, v, "suggestions"); got.Kind != "pr" || len(v.Checkouts) != 0 {
+		t.Errorf("suggestions = %+v, checkouts = %v; want a pull request checked out nowhere", got.Item, v.Checkouts)
 	}
 }
 

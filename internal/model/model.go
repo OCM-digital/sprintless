@@ -23,6 +23,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -103,13 +104,17 @@ type Result struct {
 
 // Item is a change on its way through the pipeline.
 type Item struct {
-	ID      string            `json:"id"`
-	Kind    string            `json:"kind"`  // the shape it has now: branch, pr or release
-	Title   string            `json:"title"` // the name the developer gave the change
-	Ref     string            `json:"ref"`   // branch name, pull request number or version
-	Owner   string            `json:"owner,omitempty"`
-	Gate    string            `json:"gateId"`
-	Results map[string]Result `json:"-"` // keyed by requirement ID
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`  // the shape it has now: branch, pr or release
+	Title string `json:"title"` // the name the developer gave the change
+	Ref   string `json:"ref"`   // branch name, pull request number or version
+	Owner string `json:"owner,omitempty"`
+	About string `json:"about,omitempty"` // the developer's description of the change
+	// What the developer's machine has that the branch on GitHub does not,
+	// as the sprintless tool on the machine reports it. Empty means clean.
+	Unsynced string            `json:"unsynced,omitempty"`
+	Gate     string            `json:"gateId"`
+	Results  map[string]Result `json:"-"` // keyed by requirement ID
 }
 
 // Check is a requirement together with its result for one item.
@@ -142,11 +147,12 @@ type Epic struct {
 
 // Feature is one deliverable part of an epic.
 type Feature struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Ref    string `json:"ref"`
-	Status string `json:"status"`           // todo, doing or done
-	ItemID string `json:"itemId,omitempty"` // the branch, pull request or release carrying it
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Ref      string `json:"ref"`
+	Status   string `json:"status"` // todo, doing or done
+	Assignee string `json:"assignee,omitempty"`
+	ItemID   string `json:"itemId,omitempty"` // the branch, pull request or release carrying it
 }
 
 // Project is one repository and its pipeline.
@@ -160,19 +166,21 @@ type Project struct {
 	Unassigned []Requirement // requirements that exist but are in no gate
 	Items      []Item
 	Epics      []Epic
+	Checkouts  map[string]string // which change is checked out on which developer machine
 }
 
 // ProjectView is what the website receives.
 type ProjectView struct {
-	ID         string        `json:"id"`
-	Name       string        `json:"name"`
-	Repo       string        `json:"repo"`
-	Members    []string      `json:"members"`
-	Runners    []Runner      `json:"runners"`
-	Steps      []Step        `json:"steps"`
-	Unassigned []Requirement `json:"unassigned"`
-	Items      []ItemView    `json:"items"`
-	Epics      []Epic        `json:"epics"`
+	ID         string            `json:"id"`
+	Name       string            `json:"name"`
+	Repo       string            `json:"repo"`
+	Members    []string          `json:"members"`
+	Runners    []Runner          `json:"runners"`
+	Steps      []Step            `json:"steps"`
+	Unassigned []Requirement     `json:"unassigned"`
+	Items      []ItemView        `json:"items"`
+	Epics      []Epic            `json:"epics"`
+	Checkouts  map[string]string `json:"checkouts"`
 }
 
 // Evaluate decides whether the gate an item is waiting at lets it through.
@@ -220,7 +228,10 @@ func (p *Project) view() ProjectView {
 		ID: p.ID, Name: p.Name, Repo: p.Repo,
 		Members: p.Members, Runners: p.Runners, Steps: p.Steps, Unassigned: p.Unassigned,
 		Items: make([]ItemView, 0, len(p.Items)),
-		Epics: p.Epics,
+		Epics: p.Epics, Checkouts: p.Checkouts,
+	}
+	if v.Checkouts == nil {
+		v.Checkouts = map[string]string{}
 	}
 	if v.Epics == nil {
 		v.Epics = []Epic{}
@@ -327,6 +338,8 @@ func (p *Project) advance() {
 func (p *Project) pass(it *Item) {
 	at := slices.IndexFunc(p.Steps, func(s Step) bool { return s.Kind == StepGate && s.ID == it.Gate })
 	it.Gate, it.Results = "", map[string]Result{}
+	// It has left the developer's machine.
+	maps.DeleteFunc(p.Checkouts, func(_, id string) bool { return id == it.ID })
 	for _, s := range p.Steps[at+1:] {
 		switch {
 		case s.Kind == StepGate:
@@ -387,7 +400,26 @@ var (
 type Store struct {
 	mu       sync.Mutex
 	projects []*Project
+	people   []Person
 	nextID   int
+}
+
+// Person is someone who uses Sprintless. A developer can have several machines.
+type Person struct {
+	Name     string   `json:"name"`
+	Machines []string `json:"machines"`
+}
+
+// People returns everyone, with their machines.
+func (s *Store) People() []Person {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.people)
+}
+
+// owns reports whether the machine is one of the person's.
+func (s *Store) owns(person, machine string) bool {
+	return slices.ContainsFunc(s.people, func(p Person) bool { return p.Name == person && slices.Contains(p.Machines, machine) })
 }
 
 func (s *Store) project(id string) (*Project, error) {
@@ -447,16 +479,26 @@ func (s *Store) Move(projectID, reqID, gateID, runsOn string) (ProjectView, erro
 // What is left of a name when it is made into a branch name.
 var notBranchSafe = regexp.MustCompile(`[^a-z0-9]+`)
 
-// Start begins a change: a branch named after it, owned by the developer who
-// started it, covering the given features and waiting at the local checks.
-func (s *Store) Start(projectID, name, owner string, featureIDs []string) (ProjectView, error) {
+// Change is what a developer fills in to start a change.
+type Change struct {
+	Name     string   `json:"name"`
+	About    string   `json:"about"`
+	Owner    string   `json:"owner"`
+	Machine  string   `json:"machine"`  // where it is started, and checked out
+	Features []string `json:"features"` // feature IDs, all assigned to the owner
+}
+
+// Start begins a change: a branch named after it, checked out on the machine
+// it was started on, covering features assigned to its owner and waiting at
+// the local checks.
+func (s *Store) Start(projectID string, c Change) (ProjectView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, err := s.project(projectID)
 	if err != nil {
 		return ProjectView{}, err
 	}
-	name = strings.TrimSpace(name)
+	name := strings.TrimSpace(c.Name)
 	branch := strings.Trim(notBranchSafe.ReplaceAllString(strings.ToLower(name), "-"), "-")
 	if branch == "" {
 		return ProjectView{}, fmt.Errorf("A change needs a name: %w", ErrInvalid)
@@ -464,32 +506,68 @@ func (s *Store) Start(projectID, name, owner string, featureIDs []string) (Proje
 	if slices.ContainsFunc(p.Items, func(it Item) bool { return it.Ref == branch }) {
 		return ProjectView{}, fmt.Errorf("There is already a change on the branch %q: %w", branch, ErrInvalid)
 	}
+	if !s.owns(c.Owner, c.Machine) {
+		return ProjectView{}, fmt.Errorf("%q is not one of %s's machines: %w", c.Machine, c.Owner, ErrInvalid)
+	}
 	local := slices.IndexFunc(p.Steps, func(st Step) bool { return st.Kind == StepGate && st.Local })
 	if local < 0 {
 		return ProjectView{}, fmt.Errorf("This pipeline has no local checks to start at: %w", ErrInvalid)
 	}
 	// Check every feature before taking any, so a refusal changes nothing.
 	var features []*Feature
-	for _, id := range featureIDs {
+	for _, id := range c.Features {
 		f := p.feature(id)
-		if f == nil {
+		switch {
+		case f == nil:
 			return ProjectView{}, fmt.Errorf("feature %q: %w", id, ErrNotFound)
-		}
-		if f.ItemID != "" || f.Status == "done" {
+		case f.ItemID != "" || f.Status == "done":
 			return ProjectView{}, fmt.Errorf("%s %q is already done or part of another change: %w", f.Ref, f.Title, ErrInvalid)
+		case f.Assignee != c.Owner:
+			return ProjectView{}, fmt.Errorf("%s %q is not assigned to %s: %w", f.Ref, f.Title, c.Owner, ErrInvalid)
 		}
 		features = append(features, f)
 	}
 	s.nextID++
 	it := Item{
 		ID: fmt.Sprintf("change-%d", s.nextID), Kind: "branch", Title: name, Ref: branch,
-		Owner: strings.TrimSpace(owner), Gate: p.Steps[local].ID, Results: map[string]Result{},
+		Owner: c.Owner, About: strings.TrimSpace(c.About), Gate: p.Steps[local].ID, Results: map[string]Result{},
 	}
 	for _, f := range features {
 		f.ItemID, f.Status = it.ID, "doing"
 	}
 	p.Items = append(p.Items, it)
+	p.checkOut(c.Machine, it.ID)
 	p.advance()
+	return p.view(), nil
+}
+
+func (p *Project) checkOut(machine, itemID string) {
+	if p.Checkouts == nil {
+		p.Checkouts = map[string]string{}
+	}
+	p.Checkouts[machine] = itemID
+}
+
+// Checkout switches a developer's machine to another of their changes.
+func (s *Store) Checkout(projectID, machine, itemID string) (ProjectView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.project(projectID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	i := slices.IndexFunc(p.Items, func(it Item) bool { return it.ID == itemID })
+	if i < 0 {
+		return ProjectView{}, fmt.Errorf("change %q: %w", itemID, ErrNotFound)
+	}
+	it := p.Items[i]
+	if g := p.gate(it.Gate); g == nil || !g.Local {
+		return ProjectView{}, fmt.Errorf("%q is no longer a local change: %w", it.Title, ErrInvalid)
+	}
+	if !s.owns(it.Owner, machine) {
+		return ProjectView{}, fmt.Errorf("%q is %s's change, and %q is not one of their machines: %w", it.Title, it.Owner, machine, ErrInvalid)
+	}
+	p.checkOut(machine, itemID)
 	return p.view(), nil
 }
 

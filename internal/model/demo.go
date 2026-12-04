@@ -82,11 +82,15 @@ func NewDemoStore() *Store {
 			suite("accessibility", "", "3 min"),
 		},
 		Items: []Item{
-			{ID: "wishlist", Kind: "branch", Title: "Wishlist page", Ref: "wishlist-page", Owner: "Anna", Gate: "open-pr", Results: map[string]Result{
+			{ID: "wishlist", Kind: "branch", Title: "Wishlist page", Ref: "wishlist-page", Owner: "Anna", About: "Customers can save products for later.", Unsynced: "2 files changed, 1 commit not pushed", Gate: "open-pr", Results: map[string]Result{
 				"unit":        {Status: StatusPassed, Summary: "412 tests passed"},
 				"lint":        {Status: StatusPassed},
 				"file-review": {Status: StatusRunning, Summary: "Reviewing 3 changed files"},
 			}},
+			{ID: "suggestions", Kind: "branch", Title: "Search suggestions", Ref: "search-suggestions", Owner: "Anna", Gate: "open-pr",
+				About: "Suggest products while the customer types.", Results: map[string]Result{
+					"unit": {Status: StatusRunning, Summary: "Running"},
+				}},
 			{ID: "pr-214", Kind: "pr", Title: "Gift card checkout", Ref: "#214", Owner: "Jonas", Gate: "merge", Results: map[string]Result{
 				"integration": {Status: StatusPassed, Summary: "88 tests passed"},
 				"e2e-smoke": {Status: StatusFailed, Summary: "2 of 31 tests failed",
@@ -112,20 +116,23 @@ func NewDemoStore() *Store {
 		{ID: "checkout", Title: "Checkout", Ref: "#170", Features: []Feature{
 			{ID: "f-175", Title: "Export order history", Ref: "#175", Status: "doing", ItemID: "v2.7.3"},
 			{ID: "f-180", Title: "Checkout on one page", Ref: "#180", Status: "doing", ItemID: "v2.8.0"},
-			{ID: "f-182", Title: "Remember the delivery address", Ref: "#182", Status: "todo"},
+			{ID: "f-182", Title: "Remember the delivery address", Ref: "#182", Status: "todo", Assignee: "Mikkel"},
+			{ID: "f-183", Title: "Check out as a guest", Ref: "#183", Status: "todo", Assignee: "Mikkel"},
 		}},
 		{ID: "gift-cards", Title: "Gift cards", Ref: "#190", Features: []Feature{
 			{ID: "f-198", Title: "Buy a gift card", Ref: "#198", Status: "done"},
 			{ID: "f-201", Title: "Pay with a gift card at checkout", Ref: "#201", Status: "doing", ItemID: "pr-214"},
-			{ID: "f-202", Title: "Gift card balance page", Ref: "#202", Status: "todo"},
+			{ID: "f-202", Title: "Gift card balance page", Ref: "#202", Status: "todo", Assignee: "Anna"},
+			{ID: "f-203", Title: "Send a gift card by email", Ref: "#203", Status: "todo", Assignee: "Jonas"},
 		}},
 		{ID: "search", Title: "Faster search", Ref: "#205", Features: []Feature{
 			{ID: "f-207", Title: "Faster product search", Ref: "#207", Status: "doing", ItemID: "pr-215"},
-			{ID: "f-208", Title: "Search suggestions", Ref: "#208", Status: "todo"},
+			{ID: "f-208", Title: "Search suggestions", Ref: "#208", Status: "doing", ItemID: "suggestions", Assignee: "Anna"},
 		}},
 		{ID: "wishlist", Title: "Wishlist", Ref: "#210", Features: []Feature{
-			{ID: "f-211", Title: "Wishlist page", Ref: "#211", Status: "doing", ItemID: "wishlist"},
-			{ID: "f-212", Title: "Share a wishlist", Ref: "#212", Status: "todo"},
+			{ID: "f-211", Title: "Wishlist page", Ref: "#211", Status: "doing", ItemID: "wishlist", Assignee: "Anna"},
+			{ID: "f-212", Title: "Share a wishlist", Ref: "#212", Status: "todo", Assignee: "Anna"},
+			{ID: "f-213", Title: "Remind me about my wishlist", Ref: "#213", Status: "todo", Assignee: "Anna"},
 		}},
 	}
 
@@ -167,10 +174,20 @@ func NewDemoStore() *Store {
 	invoices.Epics = []Epic{
 		{ID: "credit-notes", Title: "Credit notes", Ref: "#25", Features: []Feature{
 			{ID: "f-27", Title: "Support credit notes", Ref: "#27", Status: "doing", ItemID: "pr-31"},
-			{ID: "f-28", Title: "Credit note as PDF", Ref: "#28", Status: "todo"},
+			{ID: "f-28", Title: "Credit note as PDF", Ref: "#28", Status: "todo", Assignee: "Sara"},
 			{ID: "f-22", Title: "Reminder emails for unpaid invoices", Ref: "#22", Status: "doing", ItemID: "v0.9.1"},
 		}},
 	}
 
-	return &Store{projects: []*Project{webshop, invoices}}
+	webshop.Checkouts = map[string]string{"anna-thinkpad": "wishlist"}
+
+	return &Store{
+		projects: []*Project{webshop, invoices},
+		people: []Person{
+			{Name: "Anna", Machines: []string{"anna-thinkpad", "anna-workstation"}},
+			{Name: "Jonas", Machines: []string{"jonas-framework"}},
+			{Name: "Mikkel", Machines: []string{"mikkel-laptop", "mikkel-tower"}},
+			{Name: "Sara", Machines: []string{"sara-xps"}},
+		},
+	}
 }
