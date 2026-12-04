@@ -141,6 +141,7 @@ section + section { margin-top: 36px; }
 [hidden] { display: none !important; }
 /* The divide between where the software lives and who does the work. */
 .divide { background: var(--bg); border-block: 1px solid var(--line); }
+.divide-cap { position: sticky; left: 0; z-index: 3; background: var(--bg); border-block: 1px solid var(--line); }
 .runner-stripe { border-top: 1px solid var(--line); }
 .band, .runner {
   position: sticky; left: 0; z-index: 3;

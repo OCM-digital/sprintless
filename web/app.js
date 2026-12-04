@@ -364,6 +364,8 @@ function renderPipeline(p) {
   const front = [
     h("div", { class: "band", style: at(1, ENV_ROW) }, "Where it lives"),
     h("div", { class: "band", style: at(1, HEAD_ROW) }, "Who does the work"),
+    // Keeps arrows from showing through the divide when they slide under the names.
+    h("div", { class: "divide-cap", style: at(1, DIVIDE_ROW) }),
   ];
   p.runners.forEach((runner, i) => {
     const row = i + FIRST_RUNNER_ROW;
