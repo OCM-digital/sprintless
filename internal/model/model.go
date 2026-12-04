@@ -93,6 +93,7 @@ type Step struct {
 	To           string        `json:"to,omitempty"`           // actions: the environment it delivers to
 	Detail       string        `json:"detail,omitempty"`       // actions: how it is done; environments: a note
 	Builds       bool          `json:"builds,omitempty"`       // actions: makes a build and gives it the next version
+	Merges       bool          `json:"merges,omitempty"`       // actions: merges the pull request on GitHub
 }
 
 // Runner is a place that does work: it runs tests and carries out actions.
@@ -106,9 +107,9 @@ type Runner struct {
 
 // Result is the outcome of one requirement for one item.
 type Result struct {
-	Status  string
-	Summary string
-	Log     string
+	Status  string `json:"status"`
+	Summary string `json:"summary,omitempty"`
+	Log     string `json:"log,omitempty"`
 }
 
 // Item is a change on its way through the pipeline.
@@ -117,13 +118,21 @@ type Item struct {
 	Kind  string `json:"kind"`  // the shape it has now: branch, pr or release
 	Title string `json:"title"` // the name the developer gave the change
 	Ref   string `json:"ref"`   // branch name, pull request number or version
-	Owner string `json:"owner,omitempty"`
-	About string `json:"about,omitempty"` // the developer's description of the change
+	// The branch the change is developed on. It keeps it when Ref moves on.
+	Branch string `json:"branch,omitempty"`
+	Owner  string `json:"owner,omitempty"`
+	About  string `json:"about,omitempty"` // the developer's description of the change
 	// What the developer's machine has that the branch on GitHub does not,
 	// as the sprintless tool on the machine reports it. Empty means clean.
-	Unsynced string            `json:"unsynced,omitempty"`
-	Gate     string            `json:"gateId"`
-	Results  map[string]Result `json:"-"` // keyed by requirement ID
+	Unsynced string `json:"unsynced,omitempty"`
+	// A draft is there to be looked at, not merged: it gets its preview and
+	// its checks, but no gate lets it through until it is marked ready. A draft
+	// is a Sprintless thing. GitHub only gets a pull request when it is ready.
+	Draft bool `json:"draft,omitempty"`
+	// Why GitHub would not do what the pipeline asked, when it would not.
+	Problem string            `json:"problem,omitempty"`
+	Gate    string            `json:"gateId"`
+	Results map[string]Result `json:"results,omitempty"` // keyed by requirement ID
 }
 
 // Check is a requirement together with its result for one item.
@@ -176,6 +185,16 @@ type Project struct {
 	Items      []Item
 	Epics      []Epic
 	Checkouts  map[string]string // which change is checked out on which developer machine
+
+	forge Forge // GitHub, when the project is a real repository
+}
+
+// Forge is what the pipeline asks of GitHub.
+type Forge interface {
+	// OpenPullRequest opens a pull request for a pushed branch and returns its number.
+	OpenPullRequest(repo, branch, title, body string) (int, error)
+	// Merge merges a pull request.
+	Merge(repo string, number int) error
 }
 
 // ProjectView is what the website receives.
@@ -226,6 +245,8 @@ func Evaluate(p *Project, it Item) ItemView {
 		v.State = StateRunning
 	case waiting:
 		v.State = StateWaiting
+	case it.Draft:
+		v.State = StateWaiting // everything is met, but it is not meant to be merged yet
 	default:
 		v.State = StateReady
 	}
@@ -334,12 +355,75 @@ func (p *Project) canPlace(g *Step, runnerID, kind string) bool {
 }
 
 // advance lets every item through the gates it has met, as far as it gets.
+// Local development is the exception: a change leaves it when its developer
+// opens a pull request, not by itself.
 func (p *Project) advance() {
 	for i := range p.Items {
-		for Evaluate(p, p.Items[i]).State == StateReady {
-			p.pass(&p.Items[i])
+		it := &p.Items[i]
+		for Evaluate(p, *it).State == StateReady && !p.gate(it.Gate).Local {
+			// When GitHub will not merge, the change stays where it is and says why.
+			if err := p.merge(it); err != nil {
+				it.Problem = err.Error()
+				break
+			}
+			it.Problem = ""
+			p.pass(it)
 		}
 	}
+}
+
+// merge asks GitHub to merge an item's pull request, if merging is what
+// happens behind the gate it is at.
+func (p *Project) merge(it *Item) error {
+	if p.forge == nil || it.Kind != "pr" {
+		return nil
+	}
+	at := slices.IndexFunc(p.Steps, func(s Step) bool { return s.Kind == StepGate && s.ID == it.Gate })
+	for _, s := range p.Steps[at+1:] {
+		if s.Kind == StepGate {
+			break
+		}
+		if s.Merges {
+			var n int
+			if _, err := fmt.Sscanf(it.Ref, "#%d", &n); err != nil {
+				return fmt.Errorf("%q has no pull request on GitHub", it.Title)
+			}
+			return p.forge.Merge(p.Repo, n)
+		}
+	}
+	return nil
+}
+
+// number gives a change its pull request: a real one on GitHub when the
+// project is a real repository, the next number otherwise.
+func (p *Project) number(it *Item) error {
+	if p.forge == nil {
+		it.Ref = p.nextPullRequest()
+		return nil
+	}
+	body := it.About
+	for _, e := range p.Epics {
+		for _, f := range e.Features {
+			if f.ItemID == it.ID {
+				body += "\n\nCloses " + f.Ref
+			}
+		}
+	}
+	n, err := p.forge.OpenPullRequest(p.Repo, it.Branch, it.Title, strings.TrimSpace(body))
+	if err != nil {
+		return err
+	}
+	it.Ref = fmt.Sprintf("#%d", n)
+	return nil
+}
+
+func (p *Project) item(id string) (*Item, error) {
+	for i := range p.Items {
+		if p.Items[i].ID == id {
+			return &p.Items[i], nil
+		}
+	}
+	return nil, fmt.Errorf("change %q: %w", id, ErrNotFound)
 }
 
 // pass takes an item through the gate it is at: the actions behind the gate
@@ -356,7 +440,7 @@ func (p *Project) pass(it *Item) {
 			return
 		case s.Kind != StepAction:
 		case s.From != "": // the branch leaves its environment as a pull request
-			it.Kind, it.Ref = "pr", p.nextPullRequest()
+			it.Kind = "pr"
 		case s.Builds:
 			it.Kind, it.Ref = "release", p.nextVersion()
 		case s.To != "" && it.Kind == "release":
@@ -411,6 +495,12 @@ type Store struct {
 	projects []*Project
 	people   []Person
 	nextID   int
+	// Demo is true when the projects are made up and have no repository on GitHub.
+	Demo bool
+	// Forge is GitHub, when the projects are real repositories.
+	Forge Forge
+	// Path is the file everything is kept in between runs. Empty keeps nothing.
+	Path string
 }
 
 // Person is someone who uses Sprintless. A developer can have several machines.
@@ -426,6 +516,31 @@ func (s *Store) People() []Person {
 	return slices.Clone(s.people)
 }
 
+// AddMachine records that a machine is one of the person's. The sprintless
+// tool does this when it is connected on a new machine.
+func (s *Store) AddMachine(person, machine string) ([]Person, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.save()
+	machine = strings.TrimSpace(machine)
+	if machine == "" {
+		return nil, fmt.Errorf("A machine needs a name: %w", ErrInvalid)
+	}
+	for i, p := range s.people {
+		if p.Name != person {
+			if slices.Contains(p.Machines, machine) {
+				return nil, fmt.Errorf("%q is already %s's machine: %w", machine, p.Name, ErrInvalid)
+			}
+			continue
+		}
+		if !slices.Contains(p.Machines, machine) {
+			s.people[i].Machines = append(slices.Clone(p.Machines), machine)
+		}
+		return slices.Clone(s.people), nil
+	}
+	return nil, fmt.Errorf("person %q: %w", person, ErrNotFound)
+}
+
 // owns reports whether the machine is one of the person's.
 func (s *Store) owns(person, machine string) bool {
 	return slices.ContainsFunc(s.people, func(p Person) bool { return p.Name == person && slices.Contains(p.Machines, machine) })
@@ -434,6 +549,7 @@ func (s *Store) owns(person, machine string) bool {
 func (s *Store) project(id string) (*Project, error) {
 	for _, p := range s.projects {
 		if p.ID == id {
+			p.forge = s.Forge
 			return p, nil
 		}
 	}
@@ -456,6 +572,7 @@ func (s *Store) Projects() []ProjectView {
 func (s *Store) Move(projectID, reqID, gateID, runsOn string) (ProjectView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.save()
 	p, err := s.project(projectID)
 	if err != nil {
 		return ProjectView{}, err
@@ -506,6 +623,7 @@ type Change struct {
 func (s *Store) Start(projectID string, c Change) (ProjectView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.save()
 	p, err := s.project(projectID)
 	if err != nil {
 		return ProjectView{}, err
@@ -541,7 +659,7 @@ func (s *Store) Start(projectID string, c Change) (ProjectView, error) {
 	}
 	s.nextID++
 	it := Item{
-		ID: fmt.Sprintf("change-%d", s.nextID), Kind: "branch", Title: name, Ref: branch,
+		ID: fmt.Sprintf("change-%d", s.nextID), Kind: "branch", Title: name, Ref: branch, Branch: branch,
 		Owner: c.Owner, About: strings.TrimSpace(c.About), Gate: p.Steps[local].ID, Results: map[string]Result{},
 	}
 	for _, f := range features {
@@ -564,6 +682,7 @@ func (p *Project) checkOut(machine, itemID string) {
 func (s *Store) Checkout(projectID, machine, itemID string) (ProjectView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.save()
 	p, err := s.project(projectID)
 	if err != nil {
 		return ProjectView{}, err
@@ -614,6 +733,7 @@ func (p *Project) unmerged(reqID string) *Item {
 func (s *Store) Approve(projectID, itemID, reqID string) (ProjectView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.save()
 	p, err := s.project(projectID)
 	if err != nil {
 		return ProjectView{}, err
@@ -639,6 +759,7 @@ func (s *Store) Approve(projectID, itemID, reqID string) (ProjectView, error) {
 func (s *Store) Place(projectID, actionID, runsOn string) (ProjectView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.save()
 	p, err := s.project(projectID)
 	if err != nil {
 		return ProjectView{}, err
@@ -668,6 +789,7 @@ var suiteName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 func (s *Store) Add(projectID string, r Requirement) (ProjectView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.save()
 	p, err := s.project(projectID)
 	if err != nil {
 		return ProjectView{}, err
@@ -702,6 +824,7 @@ func (s *Store) Add(projectID string, r Requirement) (ProjectView, error) {
 func (s *Store) Delete(projectID, reqID string) (ProjectView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.save()
 	p, err := s.project(projectID)
 	if err != nil {
 		return ProjectView{}, err
@@ -710,5 +833,120 @@ func (s *Store) Delete(projectID, reqID string) (ProjectView, error) {
 		return ProjectView{}, fmt.Errorf("requirement %q: %w", reqID, ErrNotFound)
 	}
 	p.advance()
+	return p.view(), nil
+}
+
+// OpenPullRequest takes a change out of local development: its branch becomes
+// a pull request and waits at the next gate. As a draft it can be looked at
+// and tested there, but it is not merged until it is marked ready.
+func (s *Store) OpenPullRequest(projectID, itemID string, draft bool) (ProjectView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.save()
+	p, err := s.project(projectID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	it, err := p.item(itemID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	g := p.gate(it.Gate)
+	if g == nil || !g.Local {
+		return ProjectView{}, fmt.Errorf("%q already has a pull request: %w", it.Title, ErrInvalid)
+	}
+	if v := Evaluate(p, *it); v.State != StateReady {
+		var missing []string
+		for _, c := range v.Checks {
+			if c.Status != StatusPassed {
+				missing = append(missing, c.Name)
+			}
+		}
+		return ProjectView{}, fmt.Errorf("%q has not passed the checks before a pull request yet: %s: %w", it.Title, strings.Join(missing, ", "), ErrInvalid)
+	}
+	// A draft stays a Sprintless thing; anything else becomes a pull request on GitHub.
+	if !draft {
+		if err := p.number(it); err != nil {
+			return ProjectView{}, err
+		}
+	}
+	// Opening it pushes the branch, so the machine has nothing GitHub lacks.
+	it.Draft, it.Unsynced = draft, ""
+	p.pass(it)
+	p.advance()
+	return p.view(), nil
+}
+
+// Ready marks a draft pull request as ready to be merged.
+func (s *Store) Ready(projectID, itemID string) (ProjectView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.save()
+	p, err := s.project(projectID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	it, err := p.item(itemID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	if !it.Draft {
+		return ProjectView{}, fmt.Errorf("%q is not a draft: %w", it.Title, ErrInvalid)
+	}
+	if err := p.number(it); err != nil {
+		return ProjectView{}, err
+	}
+	it.Draft = false
+	p.advance()
+	return p.view(), nil
+}
+
+// Report records the outcome of one requirement for a change, as the runner
+// doing the work reports it. Only what the change's gate asks for is taken.
+func (s *Store) Report(projectID, itemID, reqID string, res Result) (ProjectView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.save()
+	p, err := s.project(projectID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	it, err := p.item(itemID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	g := p.gate(it.Gate)
+	if g == nil || !slices.ContainsFunc(g.Requirements, func(r Requirement) bool { return r.ID == reqID }) {
+		return ProjectView{}, fmt.Errorf("%q is not waiting for %q: %w", it.Title, reqID, ErrInvalid)
+	}
+	if !slices.Contains([]string{StatusPassed, StatusFailed, StatusRunning, StatusWaiting}, res.Status) {
+		return ProjectView{}, fmt.Errorf("status %q: %w", res.Status, ErrInvalid)
+	}
+	if it.Results == nil {
+		it.Results = map[string]Result{}
+	}
+	it.Results[reqID] = res
+	p.advance()
+	return p.view(), nil
+}
+
+// Sync records what a developer's machine has that the branch on GitHub does
+// not. An empty text means the machine is clean.
+func (s *Store) Sync(projectID, itemID, unsynced string) (ProjectView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.save()
+	p, err := s.project(projectID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	it, err := p.item(itemID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	if it.Kind != "branch" {
+		return ProjectView{}, fmt.Errorf("%q is no longer a local change: %w", it.Title, ErrInvalid)
+	}
+	it.Unsynced = strings.TrimSpace(unsynced)
 	return p.view(), nil
 }

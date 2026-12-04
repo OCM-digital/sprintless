@@ -67,6 +67,37 @@ func TestAPI(t *testing.T) {
 		t.Errorf("delete: %d %s", rec.Code, rec.Body)
 	}
 
+	rec = do(t, h, "POST", "/api/projects/webshop/items/suggestions/results", `{"requirementId":"unit","status":"passed","summary":"Passed in 2 s"}`)
+	if rec.Code != 200 {
+		t.Errorf("report: %d %s", rec.Code, rec.Body)
+	}
+	rec = do(t, h, "POST", "/api/projects/webshop/items/suggestions/sync", `{"unsynced":"1 file changed"}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "1 file changed") {
+		t.Errorf("sync: %d %s", rec.Code, rec.Body)
+	}
+	rec = do(t, h, "POST", "/api/projects/webshop/items/wishlist/pull-request", `{"draft":true}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"draft":true`) {
+		t.Errorf("open pull request: %d %s", rec.Code, rec.Body)
+	}
+	rec = do(t, h, "POST", "/api/projects/webshop/items/wishlist/ready", "")
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), `"draft":true`) {
+		t.Errorf("ready: %d %s", rec.Code, rec.Body)
+	}
+	rec = do(t, h, "POST", "/api/people/Anna/machines", `{"machine":"anna-new"}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "anna-new") {
+		t.Errorf("add machine: %d %s", rec.Code, rec.Body)
+	}
+	if rec = do(t, h, "GET", "/api/info", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"demo":true`) {
+		t.Errorf("info: %d %s", rec.Code, rec.Body)
+	}
+	// The install script knows the address it was fetched from.
+	if rec = do(t, h, "GET", "/install.sh", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), `server="http://example.com"`) || strings.Contains(rec.Body.String(), "{{") {
+		t.Errorf("install.sh: %d %s", rec.Code, rec.Body)
+	}
+	if rec = do(t, h, "GET", "/download/sprintless", ""); rec.Code != 200 || rec.Body.Len() < 1000 {
+		t.Errorf("download: %d, %d bytes", rec.Code, rec.Body.Len())
+	}
+
 	for name, c := range map[string]struct {
 		method, path, body string
 		want               int
@@ -79,6 +110,9 @@ func TestAPI(t *testing.T) {
 		"deleted twice":    {"DELETE", "/api/projects/webshop/requirements/checkout", "", 404},
 		"review on github": {"POST", "/api/projects/webshop/move", `{"requirementId":"pr-review","gateId":"merge","runsOn":"github"}`, 400},
 		"nameless change":  {"POST", "/api/projects/webshop/changes", `{"name":" ","owner":"Anna","machine":"anna-thinkpad"}`, 400},
+		"not ready yet":    {"POST", "/api/projects/webshop/items/suggestions/pull-request", `{}`, 400},
+		"not a draft":      {"POST", "/api/projects/webshop/items/pr-215/ready", "", 400},
+		"unknown person":   {"POST", "/api/people/Nobody/machines", `{"machine":"x"}`, 404},
 		"bad json":         {"POST", "/api/projects/webshop/move", `{`, 400},
 	} {
 		if rec := do(t, h, c.method, c.path, c.body); rec.Code != c.want {

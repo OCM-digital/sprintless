@@ -1,0 +1,236 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/OCM-digital/sprintless/internal/model"
+)
+
+// Agent keeps this machine and the server in step with each other.
+type Agent struct {
+	Config Config
+	Client *Client
+	Log    func(string) // told what the agent does, one line at a time
+
+	known bool              // whether the server has been told about this machine
+	demo  *bool             // whether the server's projects are made up, once known
+	seen  map[string]string // per project: the change the server last had this machine on
+	ran   map[string]string // per change: the commit its checks were last run on
+}
+
+func (a *Agent) say(format string, args ...any) {
+	if a.Log != nil {
+		a.Log(fmt.Sprintf(format, args...))
+	}
+}
+
+// Workspace returns the folder a project has on this machine.
+func (a *Agent) Workspace(projectID string) Workspace {
+	return Workspace{Dir: filepath.Join(a.Config.Root, projectID)}
+}
+
+// Run looks at the server and the folders every other second until ctx ends.
+func (a *Agent) Run(ctx context.Context) {
+	failing := false
+	for {
+		// A server that was started again may have forgotten this machine.
+		if !a.known {
+			a.known = a.Client.AddMachine(a.Config.User, a.Config.Machine) == nil
+		}
+		if err := a.Tick(ctx); err != nil {
+			if !failing {
+				a.say("%v", err)
+			}
+			failing, a.known = true, false
+		} else {
+			failing = false
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+// Tick brings every project the developer has access to up to date once.
+func (a *Agent) Tick(ctx context.Context) error {
+	projects, err := a.Client.Projects()
+	if err != nil {
+		return err
+	}
+	var first error
+	for _, p := range projects {
+		if !slices.Contains(p.Members, a.Config.User) {
+			continue
+		}
+		if err := a.project(ctx, p); err != nil && first == nil {
+			first = fmt.Errorf("%s: %w", p.Name, err)
+		}
+	}
+	return first
+}
+
+// Local returns the developer's changes that are still in local development.
+func Local(p model.ProjectView, user string) []model.ItemView {
+	var out []model.ItemView
+	for _, it := range p.Items {
+		if it.Owner == user && it.Kind == "branch" {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func find(items []model.ItemView, match func(model.ItemView) bool) *model.ItemView {
+	if i := slices.IndexFunc(items, match); i >= 0 {
+		return &items[i]
+	}
+	return nil
+}
+
+func (a *Agent) project(ctx context.Context, p model.ProjectView) error {
+	if a.seen == nil {
+		a.seen, a.ran = map[string]string{}, map[string]string{}
+	}
+	ws := a.Workspace(p.ID)
+	mine := Local(p, a.Config.User)
+	wantID := p.Checkouts[a.Config.Machine]
+	want := find(mine, func(it model.ItemView) bool { return it.ID == wantID })
+	// A project gets its folder when the first change is worked on here.
+	if !ws.Exists() {
+		if want == nil {
+			return nil
+		}
+		if err := a.makeFolder(ctx, p, ws); err != nil {
+			return err
+		}
+	}
+	branch, err := ws.Branch()
+	if err != nil {
+		return err
+	}
+	onBranch := find(mine, func(it model.ItemView) bool { return it.Ref == branch })
+	seen, known := a.seen[p.ID]
+	a.seen[p.ID] = wantID
+
+	switch {
+	case want != nil && want.Ref == branch:
+		// The server and the folder agree.
+	case want != nil && (wantID != seen || !known) && !(onBranch != nil && !known):
+		// The developer picked another change, on the website or in the terminal.
+		err := ws.Switch(want.Ref)
+		if errors.Is(err, ErrNotClean) && onBranch != nil {
+			a.say("%s: commit your work before switching to %q. Staying on %q.", p.Name, want.Title, onBranch.Title)
+			if _, err := a.Client.Checkout(p.ID, a.Config.Machine, onBranch.ID); err != nil {
+				return err
+			}
+			a.seen[p.ID] = onBranch.ID
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("could not switch to %q: %w", want.Title, err)
+		}
+		a.say("%s: switched to %q on the branch %s", p.Name, want.Title, want.Ref)
+		onBranch = want
+	case onBranch != nil:
+		// The developer switched branch by hand; tell the server.
+		if _, err := a.Client.Checkout(p.ID, a.Config.Machine, onBranch.ID); err != nil {
+			return err
+		}
+		a.seen[p.ID] = onBranch.ID
+	}
+	if onBranch == nil {
+		return nil
+	}
+
+	// Every commit goes to GitHub as it is made, on the change's own branch.
+	// So "not clean" only ever means work that is not committed.
+	if ws.Unpushed() > 0 {
+		if err := ws.Push(branch); err != nil {
+			return err
+		}
+		a.say("%s: pushed %s to GitHub", p.Name, branch)
+	}
+	if unsynced := ws.Unsynced(); unsynced != onBranch.Unsynced {
+		if _, err := a.Client.Sync(p.ID, onBranch.ID, unsynced); err != nil {
+			return err
+		}
+	}
+	return a.check(ctx, p, ws, *onBranch)
+}
+
+func (a *Agent) makeFolder(ctx context.Context, p model.ProjectView, ws Workspace) error {
+	if a.demo == nil {
+		demo, err := a.Client.Demo()
+		if err != nil {
+			return err
+		}
+		a.demo = &demo
+	}
+	if !*a.demo {
+		a.say("%s: fetching %s from GitHub into %s and setting it up", p.Name, p.Repo, ws.Dir)
+		if err := ws.Clone(p.Repo); err != nil {
+			return err
+		}
+		if err := ws.Setup(ctx); err != nil {
+			a.say("%s: %v", p.Name, err)
+		}
+		return nil
+	}
+	var suites []string
+	for _, s := range p.Steps {
+		for _, r := range s.Requirements {
+			if r.Kind == model.KindSuite {
+				suites = append(suites, r.Name)
+			}
+		}
+	}
+	a.say("%s: made-up project, so %s starts as an empty repository", p.Name, ws.Dir)
+	return ws.InitDemo(p.Name, suites)
+}
+
+// check runs the tests local development asks for on this machine. They run
+// when a change has not been tested yet and again after every new commit.
+func (a *Agent) check(ctx context.Context, p model.ProjectView, ws Workspace, it model.ItemView) error {
+	developer := slices.IndexFunc(p.Runners, func(r model.Runner) bool { return r.Developer })
+	if developer < 0 {
+		return nil
+	}
+	var suites []model.Check
+	untested := false
+	for _, c := range it.Checks {
+		if c.Kind == model.KindSuite && c.RunsOn == p.Runners[developer].ID {
+			suites = append(suites, c)
+			untested = untested || c.Status == model.StatusWaiting
+		}
+	}
+	head := ws.Head()
+	last, tested := a.ran[it.ID]
+	a.ran[it.ID] = head
+	if !untested && (!tested || last == head) {
+		return nil
+	}
+	for _, c := range suites {
+		if _, err := a.Client.Report(p.ID, it.ID, c.RequirementID, model.StatusRunning, "Running on "+a.Config.Machine, ""); err != nil {
+			return err
+		}
+		runCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+		passed, summary, log := ws.RunSuite(runCtx, c.Name)
+		cancel()
+		status := model.StatusFailed
+		if passed {
+			status = model.StatusPassed
+		}
+		a.say("%s: test-%s on %q: %s", p.Name, c.Name, it.Title, summary)
+		if _, err := a.Client.Report(p.ID, it.ID, c.RequirementID, status, summary, log); err != nil {
+			return err
+		}
+	}
+	return nil
+}

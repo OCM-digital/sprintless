@@ -18,7 +18,7 @@ func NewDemoStore() *Store {
 	}
 	// Opening a pull request and merging happen on GitHub by nature.
 	openPR := Step{ID: "do-open-pr", Kind: StepAction, Name: "Open pull request", RunsOn: RunnerGitHub, Fixed: true, From: "local", Developer: true}
-	merge := Step{ID: "do-merge", Kind: StepAction, Name: "Merge", RunsOn: RunnerGitHub, Fixed: true, Builds: true, Detail: "Build, next version"}
+	merge := Step{ID: "do-merge", Kind: StepAction, Name: "Merge", RunsOn: RunnerGitHub, Fixed: true, Builds: true, Merges: true, Detail: "Build, next version"}
 	deploy := func(id, name, to string) Step {
 		return Step{ID: id, Kind: StepAction, Name: name, RunsOn: RunnerSprintless, To: to, Detail: "Coolify, migrate"}
 	}
@@ -85,12 +85,12 @@ func NewDemoStore() *Store {
 			{ID: "search", Kind: KindSuite, Name: "search", Duration: "1 min", Detail: "Search results and their order", AddedBy: "pr-215"},
 		},
 		Items: []Item{
-			{ID: "wishlist", Kind: "branch", Title: "Wishlist page", Ref: "wishlist-page", Owner: "Anna", About: "Customers can save products for later.", Unsynced: "2 files changed, 1 commit not pushed", Gate: "open-pr", Results: map[string]Result{
+			{ID: "wishlist", Kind: "branch", Title: "Wishlist page", Ref: "wishlist-page", Branch: "wishlist-page", Owner: "Anna", About: "Customers can save products for later.", Unsynced: "2 files changed, 1 commit not pushed", Gate: "open-pr", Results: map[string]Result{
 				"unit":        {Status: StatusPassed, Summary: "412 tests passed"},
 				"lint":        {Status: StatusPassed},
-				"file-review": {Status: StatusRunning, Summary: "Reviewing 3 changed files"},
+				"file-review": {Status: StatusPassed, Summary: "No findings in 3 changed files"},
 			}},
-			{ID: "suggestions", Kind: "branch", Title: "Search suggestions", Ref: "search-suggestions", Owner: "Anna", Gate: "open-pr",
+			{ID: "suggestions", Kind: "branch", Title: "Search suggestions", Ref: "search-suggestions", Branch: "search-suggestions", Owner: "Anna", Gate: "open-pr",
 				About: "Suggest products while the customer types.", Results: map[string]Result{
 					"unit": {Status: StatusRunning, Summary: "Running"},
 				}},
@@ -185,6 +185,7 @@ func NewDemoStore() *Store {
 	webshop.Checkouts = map[string]string{"anna-thinkpad": "wishlist"}
 
 	return &Store{
+		Demo:     true,
 		projects: []*Project{webshop, invoices},
 		people: []Person{
 			{Name: "Anna", Machines: []string{"anna-thinkpad", "anna-workstation"}},

@@ -348,9 +348,11 @@ function itemEl(i) {
         "span",
         { class: "gate-item-meta" },
         h("span", { class: "gate-item-ref" }, i.ref),
+        i.draft && h("span", { class: "draft-mark", title: "A draft only exists in Sprintless. It is tested and gets a preview, and becomes a pull request on GitHub when it is marked ready" }, "Draft"),
         i.owner && ` · ${i.owner}`,
         i.features.length > 0 && ` · ${i.features.map((f) => f.ref).join(" ")}`
       ),
+      i.problem && h("span", { class: "sync problem", title: i.problem }, i.problem),
       // Tests this change adds to the Makefile. They exist only on its branch until it is merged.
       i.kind !== "release" &&
         project()
@@ -376,10 +378,19 @@ function itemEl(i) {
 // developer's machine. It holds the changes being worked on and the checks
 // they must pass before a pull request is opened.
 function localEl(p, gate, runner, env) {
-  const item = selectedItem();
-  const focused = item && item.gateId === gate.id;
-  const checks = focused ? Object.fromEntries(item.checks.map((c) => [c.requirementId, c])) : {};
+  const selected = selectedItem();
+  const focused = selected && selected.gateId === gate.id;
   const changes = p.items.filter((i) => i.gateId === gate.id);
+  // Only a developer has a machine of their own here. Everyone else sees
+  // what is being worked on, by whom.
+  const developer = can.start();
+  const mine = changes.filter((i) => i.owner === state.user);
+  const here = p.checkouts[machine()]; // the change checked out on this machine
+  const working = developer ? mine.find((i) => i.id === here) : null;
+  // The checks show how the selected change is doing; with none selected,
+  // the one being worked on.
+  const item = focused ? selected : working;
+  const checks = item ? Object.fromEntries(item.checks.map((c) => [c.requirementId, c])) : {};
   const list = h(
     "div",
     { class: "local-checks" },
@@ -390,11 +401,7 @@ function localEl(p, gate, runner, env) {
     (drag) => can.local() && drag.kind !== "action" && canPlace(gate, runner, drag.kind),
     (drag) => change("POST", "/move", { requirementId: drag.id, gateId: gate.id, runsOn: runner.id })
   );
-  // Only a developer has a machine of their own here. Everyone else sees
-  // what is being worked on, by whom.
-  const developer = can.start();
-  const mine = changes.filter((i) => i.owner === state.user);
-  const here = p.checkouts[machine()]; // the change checked out on this machine
+  const missing = working ? working.checks.filter((c) => c.status !== "passed").map((c) => c.name) : [];
   const el = h(
     "div",
     { class: `local${focused ? " focus" : ""}`, style: `grid-column: 2; grid-row: ${ENV_ROW} / -1` },
@@ -451,7 +458,24 @@ function localEl(p, gate, runner, env) {
           h("div", { class: "gate-items" }, changes.length ? changes.map(itemEl) : h("div", { class: "local-empty" }, "Nobody is working on a change right now.")),
         ],
     // The checks are shown to those who run them and those who set them up.
-    can.local() && [h("div", { class: "step-label" }, "Checks before a pull request"), list]
+    can.local() && [h("div", { class: "step-label" }, "Checks before a pull request"), list],
+    developer && [
+      h(
+        "button",
+        {
+          class: "open-pr",
+          disabled: !working || missing.length > 0,
+          title: !working
+            ? `No change is checked out on ${machine()}`
+            : missing.length
+              ? `Not passed yet: ${missing.join(", ")}`
+              : `Open a pull request for ${working.title}`,
+          onclick: () => openPullRequestForm(working),
+        },
+        "Open pull request"
+      ),
+      h("button", { class: "get-cli", onclick: openInstall }, "Get sprintless on your machine"),
+    ]
   );
   el.dataset.step = "local";
   el.dataset.name = developer ? "Local" : "In development";
@@ -490,7 +514,16 @@ function gateEls(gate, column, p) {
     h(
       "div",
       { class: "gate-items" },
-      waiting.map(itemEl)
+      waiting.map((i) =>
+        i.draft && (i.owner === state.user ? can.start() : has("admin"))
+          ? h(
+              "div",
+              { class: "change-row" },
+              itemEl(i),
+              h("button", { class: "switch", title: "Let it be merged when the gate is met", onclick: () => change("POST", `/items/${i.id}/ready`) }, "Mark ready")
+            )
+          : itemEl(i)
+      )
     )
   );
 
@@ -793,6 +826,8 @@ function render() {
 async function start() {
   try {
     [state.projects, state.people] = await Promise.all([api("GET", "/api/projects"), api("GET", "/api/people")]);
+    // On a real GitHub organization nothing is made up.
+    api("GET", "/api/info").then((info) => (document.querySelector(".demo").hidden = !info.demo));
     const users = state.people.map((x) => x.name);
     if (!users.includes(state.user)) state.user = users[0] ?? null;
     readAddress();
@@ -980,6 +1015,99 @@ function openChangeForm() {
   dialog.replaceChildren(el);
   dialog.showModal();
 }
+
+// openPullRequestForm asks the one thing there is to decide when a change
+// leaves the machine: may it be merged, or is it only there to be looked at.
+function openPullRequestForm(item) {
+  const dialog = document.getElementById("dialog");
+  const error = h("p", { class: "form-error", role: "alert", hidden: true });
+  const choice = (value, title, text, checked) =>
+    h("label", { class: "choice" }, h("input", { type: "radio", name: "draft", value, checked }), h("span", {}, title), h("small", {}, text));
+  const el = h(
+    "form",
+    {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        try {
+          const updated = await api("POST", `/api/projects/${state.projectId}/items/${item.id}/pull-request`, { draft: new FormData(el).get("draft") === "yes" });
+          state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
+          dialog.close();
+          render();
+        } catch (err) {
+          error.textContent = err.message;
+          error.hidden = false;
+        }
+      },
+    },
+    h("h2", {}, "Open pull request"),
+    h("p", { class: "form-note" }, h("b", {}, item.title), ` · ${item.ref}`, item.features.length > 0 && ` · closes ${item.features.map((f) => f.ref).join(" ")}`),
+    choice("no", "Ready to merge", "It is merged by itself as soon as everything in the next gate is met.", true),
+    choice("yes", "Draft", "It stays in Sprintless: it gets a preview and is tested, and becomes a pull request on GitHub when you mark it ready."),
+    item.unsynced && h("p", { class: "form-note" }, `${machine()} is not clean: ${item.unsynced}. Only what is committed goes into the pull request.`),
+    error,
+    h(
+      "div",
+      { class: "form-buttons" },
+      h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"),
+      h("button", { type: "submit", class: "primary" }, "Open pull request")
+    )
+  );
+  dialog.classList.remove("wide");
+  dialog.replaceChildren(el);
+  dialog.showModal();
+}
+
+// openInstall shows the one line that puts the sprintless tool on a machine.
+function openInstall() {
+  const dialog = document.getElementById("dialog");
+  const command = `curl -fsSL ${location.origin}/install.sh | sh`;
+  const copy = h(
+    "button",
+    {
+      type: "button",
+      class: "primary",
+      onclick: async () => {
+        await navigator.clipboard.writeText(command);
+        copy.textContent = "Copied";
+      },
+    },
+    "Copy"
+  );
+  dialog.classList.remove("wide");
+  dialog.replaceChildren(
+    h(
+      "div",
+      {},
+      h("h2", {}, "Get sprintless on your machine"),
+      h("p", { class: "form-note" }, "Run this in a terminal on the machine you develop on. Linux only."),
+      h("pre", { class: "command" }, command),
+      h(
+        "p",
+        { class: "form-note" },
+        "It installs the sprintless tool and its agent. The agent keeps the project folders, switches branches, runs the checks and tells this server how it goes. Run ",
+        h("code", {}, "sprintless"),
+        " to start changes and open pull requests from the terminal."
+      ),
+      h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Close"), copy)
+    )
+  );
+  dialog.showModal();
+}
+
+// The tool on the developers' machines reports while you look, so ask the
+// server now and then and redraw when something is different.
+setInterval(async () => {
+  const busy = () => state.drag || document.hidden || document.getElementById("dialog").open;
+  if (busy() || !state.projects.length) return;
+  try {
+    const [projects, people] = await Promise.all([api("GET", "/api/projects"), api("GET", "/api/people")]);
+    if (busy() || JSON.stringify([projects, people]) === JSON.stringify([state.projects, state.people])) return;
+    [state.projects, state.people] = [projects, people];
+    render();
+  } catch {
+    // The next round will tell.
+  }
+}, 3000);
 
 for (const button of document.querySelectorAll("[data-add]")) {
   button.addEventListener("click", () => openForm(button.dataset.add));

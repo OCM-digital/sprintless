@@ -61,11 +61,12 @@ func TestDemoFeaturesPointAtRealItems(t *testing.T) {
 func TestEvaluateStates(t *testing.T) {
 	v := webshop(t, NewDemoStore())
 	want := map[string]string{
-		"wishlist": StateRunning, // an agent is still reviewing
-		"pr-214":   StateBlocked, // a suite failed
-		"pr-215":   StateRunning,
-		"v2.8.0":   StateBlocked,
-		"v2.7.3":   StateWaiting, // tests passed, approval missing
+		"wishlist":    StateReady, // waits for its developer to open a pull request
+		"suggestions": StateRunning,
+		"pr-214":      StateBlocked, // a suite failed
+		"pr-215":      StateRunning,
+		"v2.8.0":      StateBlocked,
+		"v2.7.3":      StateWaiting, // tests passed, approval missing
 	}
 	for id, state := range want {
 		if got := item(t, v, id).State; got != state {
@@ -208,7 +209,13 @@ func TestCheckout(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	v, err = s.Move("webshop", "file-review", "", "")
+	if _, err = s.Move("webshop", "file-review", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.OpenPullRequest("webshop", "wishlist", false); err != nil {
+		t.Fatal(err)
+	}
+	v, err = s.OpenPullRequest("webshop", "suggestions", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,15 +224,100 @@ func TestCheckout(t *testing.T) {
 	}
 }
 
-// A branch that passes the developer's gate becomes a pull request.
-func TestBranchBecomesPullRequest(t *testing.T) {
+// A change stays in local development until its developer opens a pull
+// request, and that takes passing the local checks first.
+func TestOpenPullRequest(t *testing.T) {
 	s := NewDemoStore()
-	v, err := s.Move("webshop", "file-review", "", "")
+	if got := item(t, webshop(t, s), "wishlist"); got.Kind != "branch" || got.State != StateReady {
+		t.Fatalf("wishlist = %+v (%s), want a branch that is ready and still local", got.Item, got.State)
+	}
+	if _, err := s.OpenPullRequest("webshop", "suggestions", false); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a change whose checks are running: err = %v, want ErrInvalid", err)
+	}
+	v, err := s.OpenPullRequest("webshop", "wishlist", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := item(t, v, "wishlist"); got.Kind != "pr" || got.Ref != "#216" || got.Gate != "merge" {
-		t.Errorf("wishlist = %+v, want pull request #216 at merge", got.Item)
+	if got := item(t, v, "wishlist"); got.Kind != "pr" || got.Ref != "#216" || got.Gate != "merge" || got.Unsynced != "" || got.Draft {
+		t.Errorf("wishlist = %+v, want pull request #216 at merge, pushed", got.Item)
+	}
+	if _, err := s.OpenPullRequest("webshop", "wishlist", false); !errors.Is(err, ErrInvalid) {
+		t.Errorf("opening it twice: err = %v, want ErrInvalid", err)
+	}
+	if _, err := s.OpenPullRequest("webshop", "nope", false); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown change: err = %v, want ErrNotFound", err)
+	}
+}
+
+// A draft is tested like any pull request, but no gate lets it through until
+// it is marked ready.
+func TestDraftIsNotMerged(t *testing.T) {
+	s := NewDemoStore()
+	if _, err := s.OpenPullRequest("webshop", "wishlist", true); err != nil {
+		t.Fatal(err)
+	}
+	var v ProjectView
+	var err error
+	for _, check := range []string{"integration", "e2e-smoke", "pr-review"} {
+		if v, err = s.Report("webshop", "wishlist", check, Result{Status: StatusPassed}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A draft has no pull request number yet: it is only known to Sprintless.
+	if got := item(t, v, "wishlist"); got.Kind != "pr" || got.Ref != "wishlist-page" || got.Gate != "merge" || got.State != StateWaiting || !got.Draft {
+		t.Fatalf("wishlist = %+v (%s), want a draft waiting at merge", got.Item, got.State)
+	}
+	if _, err := s.Ready("webshop", "pr-215"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("marking a pull request that is no draft: err = %v, want ErrInvalid", err)
+	}
+	if v, err = s.Ready("webshop", "wishlist"); err != nil {
+		t.Fatal(err)
+	}
+	if got := item(t, v, "wishlist"); got.Kind != "release" || got.Draft {
+		t.Errorf("wishlist = %+v, want it merged once it is ready", got.Item)
+	}
+}
+
+// The tool on the developer's machine reports results and whether the machine
+// is clean. Passing the local checks does not open a pull request by itself.
+func TestReportAndSync(t *testing.T) {
+	s := NewDemoStore()
+	v, err := s.Report("webshop", "suggestions", "unit", Result{Status: StatusPassed, Summary: "Passed in 2 s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []string{"lint", "file-review"} {
+		if v, err = s.Report("webshop", "suggestions", check, Result{Status: StatusPassed}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := item(t, v, "suggestions"); got.Kind != "branch" || got.State != StateReady {
+		t.Errorf("suggestions = %+v (%s), want it ready and still a branch", got.Item, got.State)
+	}
+	if _, err := s.Report("webshop", "suggestions", "e2e-full", Result{Status: StatusPassed}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a check its gate does not ask for: err = %v, want ErrInvalid", err)
+	}
+	if _, err := s.Report("webshop", "suggestions", "unit", Result{Status: "fine"}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("an unknown status: err = %v, want ErrInvalid", err)
+	}
+	if v, err = s.Sync("webshop", "suggestions", " 1 file changed "); err != nil || item(t, v, "suggestions").Unsynced != "1 file changed" {
+		t.Errorf("sync: %v, %+v", err, item(t, v, "suggestions").Item)
+	}
+	if _, err := s.Sync("webshop", "pr-215", "1 file changed"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a pull request has no machine to be clean on: err = %v, want ErrInvalid", err)
+	}
+}
+
+func TestAddMachine(t *testing.T) {
+	s := NewDemoStore()
+	if _, err := s.AddMachine("Anna", "anna-new"); err != nil || !s.owns("Anna", "anna-new") {
+		t.Errorf("add: %v", err)
+	}
+	if _, err := s.AddMachine("Jonas", "anna-new"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("somebody else's machine: err = %v, want ErrInvalid", err)
+	}
+	if _, err := s.AddMachine("Nobody", "x"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown person: err = %v, want ErrNotFound", err)
 	}
 }
 

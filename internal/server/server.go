@@ -2,15 +2,24 @@
 package server
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/http"
+	"os"
+	"runtime"
 	"strings"
 
 	"github.com/OCM-digital/sprintless/internal/model"
 	"github.com/OCM-digital/sprintless/web"
 )
+
+//go:embed install.sh
+var installScript string
+
+// What `uname -m` prints for the processors Go calls by another name.
+var unameMachine = map[string]string{"amd64": "x86_64", "arm64": "aarch64"}
 
 // New returns the HTTP handler for the website and the API.
 func New(store *model.Store) http.Handler {
@@ -101,6 +110,94 @@ func New(store *model.Store) http.Handler {
 		reply(w)(store.Delete(r.PathValue("project"), r.PathValue("requirement")))
 	})
 
+	// What the sprintless tool needs to know about the server it talks to.
+	mux.HandleFunc("GET /api/info", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]bool{"demo": store.Demo})
+	})
+
+	// The sprintless tool tells which machine it was connected on.
+	mux.HandleFunc("POST /api/people/{person}/machines", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Machine string `json:"machine"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+		people, err := store.AddMachine(r.PathValue("person"), body.Machine)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, people)
+	})
+
+	// The developer opens a pull request for a change, as a draft or ready to merge.
+	mux.HandleFunc("POST /api/projects/{project}/items/{item}/pull-request", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Draft bool `json:"draft"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+		reply(w)(store.OpenPullRequest(r.PathValue("project"), r.PathValue("item"), body.Draft))
+	})
+
+	// A draft pull request is marked ready to merge.
+	mux.HandleFunc("POST /api/projects/{project}/items/{item}/ready", func(w http.ResponseWriter, r *http.Request) {
+		reply(w)(store.Ready(r.PathValue("project"), r.PathValue("item")))
+	})
+
+	// A runner reports how one requirement went for a change.
+	mux.HandleFunc("POST /api/projects/{project}/items/{item}/results", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			RequirementID string `json:"requirementId"`
+			Status        string `json:"status"`
+			Summary       string `json:"summary"`
+			Log           string `json:"log"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+		reply(w)(store.Report(r.PathValue("project"), r.PathValue("item"), body.RequirementID,
+			model.Result{Status: body.Status, Summary: body.Summary, Log: body.Log}))
+	})
+
+	// A developer's machine reports what it has that the branch on GitHub lacks.
+	mux.HandleFunc("POST /api/projects/{project}/items/{item}/sync", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Unsynced string `json:"unsynced"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+		reply(w)(store.Sync(r.PathValue("project"), r.PathValue("item"), body.Unsynced))
+	})
+
+	// Installing the tool on a developer's machine is one line:
+	// curl -fsSL https://this-server/install.sh | sh
+	// The tool is this same binary, so the server hands out itself.
+	mux.HandleFunc("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {
+		scheme := "http"
+		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+			scheme = "https"
+		}
+		machine := unameMachine[runtime.GOARCH]
+		if machine == "" {
+			machine = runtime.GOARCH
+		}
+		w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+		strings.NewReplacer("{{SERVER}}", scheme+"://"+r.Host, "{{MACHINE}}", machine).WriteString(w, installScript)
+	})
+	mux.HandleFunc("GET /download/sprintless", func(w http.ResponseWriter, r *http.Request) {
+		path, err := os.Executable()
+		if err != nil {
+			http.Error(w, "the server cannot find its own program", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		http.ServeFile(w, r, path)
+	})
+
 	// The website is one page. A project has its own address, such as
 	// /webshop/requirements, which the page itself reads; so anything that is
 	// not a file of the website gets the page.
@@ -130,17 +227,24 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 // reply writes a store result: the updated project, or the error.
 func reply(w http.ResponseWriter) func(model.ProjectView, error) {
 	return func(v model.ProjectView, err error) {
-		switch {
-		case err == nil:
-			writeJSON(w, http.StatusOK, v)
-		// The message is shown to the user, without the error's kind on the end.
-		case errors.Is(err, model.ErrNotFound):
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": strings.TrimSuffix(err.Error(), ": "+model.ErrNotFound.Error())})
-		case errors.Is(err, model.ErrInvalid):
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": strings.TrimSuffix(err.Error(), ": "+model.ErrInvalid.Error())})
-		default:
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		if err != nil {
+			writeError(w, err)
+			return
 		}
+		writeJSON(w, http.StatusOK, v)
+	}
+}
+
+// writeError writes an error. The message is shown to the user, without the
+// error's kind on the end.
+func writeError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, model.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": strings.TrimSuffix(err.Error(), ": "+model.ErrNotFound.Error())})
+	case errors.Is(err, model.ErrInvalid):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": strings.TrimSuffix(err.Error(), ": "+model.ErrInvalid.Error())})
+	default:
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 	}
 }
 

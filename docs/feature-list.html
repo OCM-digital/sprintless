@@ -54,7 +54,7 @@
 
 <h1>Sprintless</h1>
 <p class="sub"><strong>Gates, not sprints.</strong></p>
-<p class="sub">Feature list, draft 3 · 3 December 2026</p>
+<p class="sub">Feature list, draft 3 · 4 December 2026</p>
 
 <p>Sprintless is one place to run your software projects from idea to production: a website on your own server plus a tool on your local machine. It connects the tools you already use and adds what is missing between them: it runs tests, controls gates and shows why something moved forward or was stopped.</p>
 <p>The premise: agile ceremonies are too slow for AI-speed development. When code is written in minutes, the pipeline, not the sprint, is what keeps quality up.</p>
@@ -77,7 +77,8 @@
   <tr><th>Part</th><th>Where</th><th>Job</th></tr>
   <tr><td>Server + website</td><td>Your server</td><td>Overview, gates, run queue, users</td></tr>
   <tr><td>Runner</td><td>Server and local PC (same program)</td><td>Executes tests, builds, deploys and agent tasks</td></tr>
-  <tr><td>CLI</td><td>Local PC</td><td><code>sprintless new</code>, <code>sprintless test</code>, <code>sprintless pr</code>, <code>sprintless status</code></td></tr>
+  <tr><td>CLI</td><td>Local PC</td><td><code>sprintless</code> opens a terminal view of local development on the machine you sit at: start a change from your GitHub tasks, switch between changes, run the checks, open a pull request and mark a draft ready. Installed with one line from the server: <code>curl -fsSL https://your-server/install.sh | sh</code></td></tr>
+  <tr><td>Agent</td><td>Local PC (same program)</td><td>Installed with the CLI and runs in the background. Keeps one folder per project, switches it to the change picked on the website or in the terminal, runs the local checks after every commit and tells the server how they went and whether the machine is clean</td></tr>
   <tr><td>GitHub app</td><td>GitHub</td><td>Receives events and reports results back as checks</td></tr>
 </table>
 </div>
@@ -111,6 +112,8 @@
     <li>A change is what moves through the pipeline: a developer starts it with a name and the features it covers, and it keeps that name as a branch, a pull request and a version <span class="tag b">Build</span></li>
     <li>The <code>sprintless</code> tool on each developer machine reports which change is checked out and whether it is clean, meaning the machine matches the branch on GitHub <span class="tag b">Build</span></li>
     <li>Tests are never typed into Sprintless. A developer adds a <code>test-&lt;name&gt;</code> target to the Makefile on a change; it shows on that change, and after the merge it appears for everyone, in no gate until someone places it <span class="tag b">Build</span></li>
+    <li>A change leaves local development when its developer presses “Open pull request”, on the website or in the terminal, and only once the local checks have passed <span class="tag b">Build</span></li>
+    <li>A pull request is opened as ready to merge or as a draft. A draft only exists in Sprintless: the branch is pushed, it gets its preview and is tested, and it becomes a pull request on GitHub when it is marked ready. So drafts work on every GitHub plan <span class="tag b">Build</span></li>
     <li>Developers choose which checks run before a pull request; the gates after that belong to DevOps <span class="tag b">Build</span></li>
     <li><code>main</code> is protected: nothing gets in except through a pull request that passed the gate before merge <span class="tag r">Reuse: GitHub branch protection</span></li>
     <li>What waits at a gate goes through by itself once everything the gate asks for is met, and the website shows it move on to the next gate <span class="tag b">Build</span></li>
@@ -127,7 +130,7 @@
     <li>Test suites are Makefile targets named <code>test-&lt;suite&gt;</code>, discovered automatically <span class="tag b">Build</span></li>
     <li>The pipeline separates environments (where the software runs), actions (open pull request, merge, deploy) and gates (what must be true before an action) <span class="tag b">Build</span></li>
     <li>Environments are where the software lives; the work is done by runners, drawn as layers under them: GitHub, the Sprintless server and the developer's machine. Drag a test or an action to the runner that should carry it out, and arrows show which environment each deploy delivers to. The developer's machine can only be used by steps the developer is present at <span class="tag b">Build</span></li>
-    <li>Local suites are run by <code>sprintless pr</code> before the pull request is created, and the result travels with it <span class="tag b">Build</span></li>
+    <li>Local suites are run by the agent on the developer's machine after every commit, and the result travels with the change <span class="tag b">Build</span></li>
     <li>Server suites are run by the runner and reported to GitHub as checks <span class="tag b">Build</span></li>
     <li>User tests through the application's UI, with video and screenshots on failure <span class="tag r">Reuse: Playwright</span></li>
     <li>Tests can be required before a pull request, before merge, or before rollout to a given environment <span class="tag b">Build</span></li>

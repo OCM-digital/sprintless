@@ -289,6 +289,7 @@ main {
 .sync::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 5px; vertical-align: 1px; }
 .sync.clean { color: var(--passed); }
 .sync.dirty { color: var(--waiting); }
+.sync.problem { color: var(--failed); white-space: normal; }
 
 /* Local development: one box in front of the pipeline, across both bands */
 .local {
@@ -318,6 +319,17 @@ main {
   padding: 2px 8px; font-size: 0.78rem; white-space: nowrap;
 }
 .switch:hover { border-color: var(--ink); }
+.open-pr {
+  margin-top: 8px; border: 0; border-radius: 8px; padding: 8px 12px;
+  background: var(--accent); color: var(--accent-ink); font-weight: 650;
+}
+.open-pr:disabled { background: var(--surface); color: var(--muted); border: 1px solid var(--line); cursor: not-allowed; }
+.get-cli { border: 0; background: none; padding: 2px; color: var(--muted); font-size: 0.8rem; text-decoration: underline; align-self: flex-start; }
+.get-cli:hover { color: var(--ink); }
+.draft-mark {
+  margin-left: 6px; font-size: 0.62rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--ink); border: 1px dashed var(--muted); border-radius: 999px; padding: 0 6px;
+}
 .local-empty { color: var(--muted); font-size: 0.85rem; padding: 4px 2px; }
 .local-checks { display: flex; flex-direction: column; gap: 6px; min-height: 48px; border-radius: 6px; }
 .gate-item.travelling { position: relative; z-index: 2; border-color: var(--ink); box-shadow: 0 4px 14px rgb(0 0 0 / 0.25); }
@@ -480,4 +492,18 @@ main {
 @media (max-width: 1100px) {
   .top { grid-template-columns: 1fr; }
   .top-right { justify-self: start; }
+}
+
+/* Draft or ready, when a pull request is opened */
+.dialog .choice {
+  display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: baseline;
+  border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; cursor: pointer;
+}
+.dialog .choice:has(input:checked) { border-color: var(--ink); background: var(--sunken); }
+.dialog .choice input { width: auto; margin: 0; }
+.dialog .choice span { margin: 0; }
+.dialog .choice small { grid-column: 2; margin-top: 2px; }
+.command {
+  font-family: var(--mono); font-size: 0.85rem; background: var(--sunken); border: 1px solid var(--line);
+  border-radius: 8px; padding: 10px 12px; margin: 0 0 14px; white-space: pre-wrap; word-break: break-all; user-select: all;
 }
