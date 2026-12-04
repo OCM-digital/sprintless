@@ -43,26 +43,57 @@ func TestAPI(t *testing.T) {
 	if rec.Code != 200 {
 		t.Errorf("place action: %d %s", rec.Code, rec.Body)
 	}
-	rec = do(t, h, "POST", "/api/projects/webshop/requirements", `{"gateId":"merge","kind":"approval"}`)
+	rec = do(t, h, "POST", "/api/projects/webshop/items/v2.7.3/approvals", `{"requirementId":"release-approval"}`)
+	if rec.Code != 200 {
+		t.Errorf("approve: %d %s", rec.Code, rec.Body)
+	}
+	rec = do(t, h, "POST", "/api/projects/webshop/changes", `{"name":"Search suggestions","features":["f-208"]}`)
+	if rec.Code != 200 {
+		t.Errorf("start change: %d %s", rec.Code, rec.Body)
+	}
+	rec = do(t, h, "POST", "/api/projects/webshop/requirements", `{"kind":"suite","name":"checkout","duration":"5 min"}`)
 	if rec.Code != 200 {
 		t.Errorf("add: %d %s", rec.Code, rec.Body)
+	}
+	rec = do(t, h, "DELETE", "/api/projects/webshop/requirements/checkout", "")
+	if rec.Code != 200 {
+		t.Errorf("delete: %d %s", rec.Code, rec.Body)
 	}
 
 	for name, c := range map[string]struct {
 		method, path, body string
 		want               int
 	}{
-		"unknown project": {"POST", "/api/projects/nope/move", `{"requirementId":"unit","gateId":"merge"}`, 404},
-		"unknown gate":    {"POST", "/api/projects/webshop/move", `{"requirementId":"unit","gateId":"nope","runsOn":"github"}`, 404},
-		"no developer":    {"POST", "/api/projects/webshop/move", `{"requirementId":"unit","gateId":"merge","runsOn":"developer"}`, 400},
-		"laptop deploy":   {"POST", "/api/projects/webshop/actions/deploy-test", `{"runsOn":"developer"}`, 400},
-		"bad json":        {"POST", "/api/projects/webshop/move", `{`, 400},
+		"unknown project":  {"POST", "/api/projects/nope/move", `{"requirementId":"unit","gateId":"merge"}`, 404},
+		"unknown gate":     {"POST", "/api/projects/webshop/move", `{"requirementId":"unit","gateId":"nope","runsOn":"github"}`, 404},
+		"no developer":     {"POST", "/api/projects/webshop/move", `{"requirementId":"unit","gateId":"merge","runsOn":"developer"}`, 400},
+		"laptop deploy":    {"POST", "/api/projects/webshop/actions/deploy-test", `{"runsOn":"developer"}`, 400},
+		"bad test name":    {"POST", "/api/projects/webshop/requirements", `{"kind":"suite","name":"Check Out"}`, 400},
+		"deleted twice":    {"DELETE", "/api/projects/webshop/requirements/checkout", "", 404},
+		"review on github": {"POST", "/api/projects/webshop/move", `{"requirementId":"pr-review","gateId":"merge","runsOn":"github"}`, 400},
+		"nameless change":  {"POST", "/api/projects/webshop/changes", `{"name":" "}`, 400},
+		"bad json":         {"POST", "/api/projects/webshop/move", `{`, 400},
 	} {
 		if rec := do(t, h, c.method, c.path, c.body); rec.Code != c.want {
 			t.Errorf("%s: status %d, want %d", name, rec.Code, c.want)
 		}
 	}
 
+	// A project's address gets the page too; the page works out the rest.
+	for _, path := range []string{"/webshop", "/webshop/requirements"} {
+		if rec := do(t, h, "GET", path, ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), "<title>Sprintless</title>") {
+			t.Errorf("%s: status %d", path, rec.Code)
+		}
+	}
+	if rec := do(t, h, "GET", "/style.css", ""); rec.Code != 200 || strings.Contains(rec.Body.String(), "<title>") {
+		t.Errorf("style.css: status %d, or the page was served in its place", rec.Code)
+	}
+	if rec := do(t, h, "GET", "/api/nope", ""); rec.Code != 404 {
+		t.Errorf("unknown API address: status %d, want 404", rec.Code)
+	}
+	if len(projects[0].Members) == 0 {
+		t.Error("the demo project has no members")
+	}
 	if rec := do(t, h, "GET", "/", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), "Sprintless") {
 		t.Errorf("website: status %d", rec.Code)
 	}

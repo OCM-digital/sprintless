@@ -1,18 +1,45 @@
 // The Sprintless website. Plain JavaScript, no build step: the server owns
 // the pipeline and its rules, this file only draws it and sends changes back.
 
+// load and save keep small choices in the browser between visits.
+function load(key, fallback) {
+  try {
+    return JSON.parse(localStorage.getItem(key)) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+function save(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Without storage the choice just lasts until the page is closed.
+  }
+}
+
 const state = {
   projects: [],
-  projectId: null,
-  tab: "pipeline", // which view is open
+  projectId: null, // from the address: /webshop
+  tab: "pipeline", // which view is open, from the address: /webshop/requirements
+  // Development mode: there is no login yet, so who you are and which roles
+  // you have are picked in the top bar.
+  user: load("sprintless.user", null),
+  roles: new Set(load("sprintless.roles", ["admin"])),
   itemId: null, // the item whose results are shown on the pipeline
   drag: null, // what is being dragged: {id, kind}, kind being a requirement kind or "action"
 };
 
 const KIND_MARK = { suite: "T", approval: "A", review: "AI" };
 const KIND_TITLE = { suite: "Test suite", approval: "Approval by a person", review: "Review by an AI agent" };
-const ITEM_KIND = { branch: "Branch", pr: "Pull request", release: "Release" };
 const STATE_LABEL = { blocked: "Blocked", running: "Running", waiting: "Waiting", ready: "Ready to move on", done: "Live" };
+const ROLES = { developer: "Developer", devops: "DevOps", owner: "Product owner", admin: "Administrator" };
+// What the roles that are switched on allow. An administrator may do it all.
+const has = (...roles) => roles.some((r) => state.roles.has(r));
+const can = {
+  start: () => has("developer", "admin"), // start a change
+  pipeline: () => has("devops", "admin"), // change the pipeline and where things run
+  approve: () => has("owner", "admin"), // approve what waits at a gate
+};
 const TABS = { pipeline: "Pipeline", requirements: "Requirements" };
 const FEATURE_STATUS = { todo: ["waiting", "To do"], doing: ["running", "In progress"], done: ["passed", "Done"] };
 const STATUS_LABEL = { passed: "Passed", failed: "Failed", running: "Running", waiting: "Waiting" };
@@ -68,16 +95,12 @@ const selectedItem = () => project().items.find((i) => i.id === state.itemId);
 
 const gates = (p) => p.steps.filter((s) => s.kind === "gate");
 // A runner that needs the developer can only be used by a step they are at.
-const canRun = (step, runner) => step.developer || !runner.developer;
-
-function findRequirement(id) {
-  const p = project();
-  for (const g of gates(p)) {
-    const r = (g.requirements || []).find((r) => r.id === id);
-    if (r) return r;
-  }
-  return p.unassigned.find((r) => r.id === id);
-}
+// The checks done while developing happen only on the developer's machine.
+const canRun = (step, runner) => (step.local ? Boolean(runner.developer) : step.developer || !runner.developer);
+// Where a requirement in a gate can be met: an AI review only where an agent
+// can run, an approval never on the developer's own machine.
+const canPlace = (gate, runner, kind) =>
+  canRun(gate, runner) && (kind !== "review" || runner.reviews) && (kind !== "approval" || !runner.developer);
 
 function pill(kind, label) {
   return h("span", { class: `pill ${kind}` }, label);
@@ -136,12 +159,13 @@ function makeDropTarget(zone, accepts, drop) {
 
 // ---- Requirement cards ----
 
-function card(req, check) {
+// card draws one requirement. inTray is true under "Not in the pipeline".
+function card(req, check, inTray) {
   const el = h(
     "div",
     {
       class: `card ${req.kind}${check ? ` st-${check.status}` : ""}`,
-      draggable: "true",
+      draggable: can.pipeline() ? "true" : null,
       "data-req": req.id,
       ondragstart: (e) => startDrag(el, e, { id: req.id, kind: req.kind }),
       ondragend: () => endDrag(el),
@@ -151,13 +175,15 @@ function card(req, check) {
       { class: "card-top" },
       h("span", { class: "card-kind", title: KIND_TITLE[req.kind] }, KIND_MARK[req.kind]),
       h("span", { class: "card-name" }, req.name),
-      h(
+      can.pipeline() &&
+        h(
         "button",
         {
           class: "card-remove",
-          title: req.kind === "suite" ? "Take out of the pipeline" : "Remove",
-          "aria-label": `Remove ${req.name}`,
-          onclick: () => change("POST", "/move", { requirementId: req.id, gateId: "" }),
+          title: inTray ? "Delete" : "Take out of the pipeline",
+          "aria-label": `${inTray ? "Delete" : "Take out"} ${req.name}`,
+          onclick: () =>
+            inTray ? change("DELETE", `/requirements/${req.id}`) : change("POST", "/move", { requirementId: req.id, gateId: "" }),
         },
         "×"
       )
@@ -169,7 +195,21 @@ function card(req, check) {
     el.append(h("div", { class: "card-detail" }, req.detail));
   }
   if (check) {
-    el.append(h("div", { class: "card-status" }, pill(check.status, STATUS_LABEL[check.status])));
+    el.append(
+      h(
+        "div",
+        { class: "card-status" },
+        pill(check.status, STATUS_LABEL[check.status]),
+        req.kind === "approval" &&
+          check.status === "waiting" &&
+          can.approve() &&
+          h(
+            "button",
+            { class: "approve", onclick: () => change("POST", `/items/${state.itemId}/approvals`, { requirementId: req.id }) },
+            "Approve"
+          )
+      )
+    );
   }
   return el;
 }
@@ -228,10 +268,10 @@ function actionEls(action, column, p) {
   const box = h(
     "div",
     {
-      class: `action${action.fixed ? " fixed" : ""}`,
+      class: `action${action.fixed || !can.pipeline() ? " fixed" : ""}`,
       style: at(column, row),
-      draggable: action.fixed ? null : "true",
-      title: action.fixed ? null : "Drag to another runner",
+      draggable: action.fixed || !can.pipeline() ? null : "true",
+      title: action.fixed || !can.pipeline() ? null : "Drag to another runner",
       ondragstart: (e) => startDrag(box, e, { id: action.id, kind: "action" }),
       ondragend: () => endDrag(box),
     },
@@ -259,17 +299,83 @@ function actionEls(action, column, p) {
   });
 
   const parts = [box, ...cells];
-  if (action.from || action.to) {
+  if (action.to) {
     const flow = flowState(p, action);
     parts.push(
       h("div", {
-        class: `flow ${action.to ? "up" : "down"} ${flow}`,
+        class: `flow up ${flow}`,
         style: `grid-column: ${column}; grid-row: ${DIVIDE_ROW} / ${row}`,
         title: FLOW_TITLE[flow],
       })
     );
   }
   return parts;
+}
+
+// itemEl draws a change where it is waiting: its name, then what it is right
+// now (branch, pull request or version), who owns it and what it covers.
+function itemEl(i) {
+  return h(
+    "button",
+    {
+      class: "gate-item",
+      "data-item": i.id,
+      "aria-pressed": String(i.id === state.itemId),
+      title: `${STATE_LABEL[i.state]}${i.features.length ? `\n${i.features.map((f) => `${f.ref} ${f.title}`).join("\n")}` : ""}`,
+      onclick: () => select(i.id),
+    },
+    h("span", { class: `dot ${i.state}` }),
+    h(
+      "span",
+      { class: "gate-item-text" },
+      h("span", { class: "gate-item-title" }, i.title),
+      h(
+        "span",
+        { class: "gate-item-meta" },
+        h("span", { class: "gate-item-ref" }, i.ref),
+        i.owner && ` · ${i.owner}`,
+        i.features.length > 0 && ` · ${i.features.map((f) => f.ref).join(" ")}`
+      )
+    )
+  );
+}
+
+// localEl draws local development as one box in front of the pipeline. There,
+// where the software lives and who does the work are the same place: the
+// developer's machine. It holds the changes being worked on and the checks
+// they must pass before a pull request is opened.
+function localEl(p, gate, machine, env) {
+  const item = selectedItem();
+  const focused = item && item.gateId === gate.id;
+  const checks = focused ? Object.fromEntries(item.checks.map((c) => [c.requirementId, c])) : {};
+  const changes = p.items.filter((i) => i.gateId === gate.id);
+  const list = h(
+    "div",
+    { class: "local-checks" },
+    (gate.requirements || []).map((r) => card(r, checks[r.id]))
+  );
+  makeDropTarget(
+    list,
+    (drag) => drag.kind !== "action" && canPlace(gate, machine, drag.kind),
+    (drag) => change("POST", "/move", { requirementId: drag.id, gateId: gate.id, runsOn: machine.id })
+  );
+  const el = h(
+    "div",
+    { class: `local${focused ? " focus" : ""}`, style: `grid-column: 2; grid-row: ${ENV_ROW} / -1` },
+    h(
+      "div",
+      { class: "local-head" },
+      h("div", {}, h("div", { class: "step-label" }, "Local development"), h("div", { class: "gate-name" }, machine.name), env?.url && h("div", { class: "env-url" }, env.url)),
+      can.start() && h("button", { class: "new-change", onclick: openChangeForm }, "+ New change")
+    ),
+    h("div", { class: "step-label" }, "Working on"),
+    h("div", { class: "gate-items" }, changes.length ? changes.map(itemEl) : h("div", { class: "local-empty" }, "Nothing yet. Start a change.")),
+    h("div", { class: "step-label" }, "Checks before a pull request"),
+    list
+  );
+  el.dataset.step = "local";
+  el.dataset.name = "Local";
+  return el;
 }
 
 // gateEls returns the parts of one gate: a frame down its whole column, its
@@ -288,77 +394,89 @@ function gateEls(gate, column, p) {
     (s) => s.from
   );
 
+  // The gate covers the runners it can use, from the first to the last. One
+  // that does not start at the top keeps its head in its first cell.
+  const first = p.runners.findIndex((runner) => canRun(gate, runner));
+  const last = p.runners.findLastIndex((runner) => canRun(gate, runner));
+  const lowered = first > 0;
+
+  // The head holds what is waiting at the gate right now.
   const head = h(
     "div",
-    { class: "gate-head", style: at(column, HEAD_ROW) },
-    h("div", { class: "step-label" }, "Gate"),
+    { class: "gate-head", style: lowered ? null : at(column, HEAD_ROW) },
+    h("div", { class: "step-label" }, gate.local ? "Local checks" : "Gate"),
     h("div", { class: "gate-name" }, gate.name),
     against && h("div", { class: "gate-against" }, `Tests run against ${against.name}`),
-    waiting.length > 0 &&
-      h(
-        "div",
-        { class: "gate-waiting" },
-        waiting.map((i) =>
-          h(
-            "button",
-            {
-              class: "chip",
-              "aria-pressed": String(i.id === state.itemId),
-              title: `${i.title}: ${STATE_LABEL[i.state]}`,
-              onclick: () => select(i.id),
-            },
-            h("span", { class: `dot ${i.state}` }),
-            i.ref
-          )
-        )
-      ),
-    h("div", { class: "gate-people" }, requirements.filter((r) => r.kind !== "suite").map((r) => card(r, checks[r.id]))),
     h(
       "div",
-      { class: "gate-add" },
-      h("button", { onclick: () => change("POST", "/requirements", { gateId: gate.id, kind: "approval" }) }, "+ Approval"),
-      h("button", { onclick: () => change("POST", "/requirements", { gateId: gate.id, kind: "review" }) }, "+ AI review")
+      { class: "gate-items" },
+      waiting.map(itemEl)
     )
   );
-  makeDropTarget(
-    head,
-    (drag) => drag.kind === "approval" || drag.kind === "review",
-    (drag) => change("POST", "/move", { requirementId: drag.id, gateId: gate.id })
-  );
 
-  // The gate reaches down to the last runner it can use, and no further.
-  const last = p.runners.findLastIndex((runner) => canRun(gate, runner));
-  const cells = p.runners.slice(0, last + 1).map((runner, i) => {
+  const cells = p.runners.slice(first, last + 1).map((runner, n) => {
+    const i = first + n;
     const usable = canRun(gate, runner);
     const cell = h(
       "div",
       {
-        class: `cell${usable ? "" : " off"}${i === last ? " last" : ""}`,
+        class: `cell${usable ? "" : " off"}${i === last ? " last" : ""}${lowered && i === first ? " with-head" : ""}`,
         style: at(column, i + FIRST_RUNNER_ROW),
         "data-gate": gate.id,
         "data-runner": runner.id,
         "aria-label": `${gate.name}, ${runner.name}`,
         "aria-disabled": usable ? null : "true",
       },
-      requirements.filter((r) => r.kind === "suite" && r.runsOn === runner.id).map((r) => card(r, checks[r.id]))
+      lowered && i === first && head,
+      requirements.filter((r) => r.runsOn === runner.id).map((r) => card(r, checks[r.id]))
     );
     if (usable) {
       makeDropTarget(
         cell,
-        (drag) => drag.kind === "suite",
+        (drag) => drag.kind !== "action" && canPlace(gate, runner, drag.kind),
         (drag) => change("POST", "/move", { requirementId: drag.id, gateId: gate.id, runsOn: runner.id })
       );
     }
     return cell;
   });
 
-  const frame = h("div", { class: `gate-frame${focused ? " focus" : ""}`, style: `grid-column: ${column}; grid-row: ${HEAD_ROW} / ${last + FIRST_RUNNER_ROW + 1}` });
-  return [frame, head, ...cells];
+  const top = lowered ? first + FIRST_RUNNER_ROW : HEAD_ROW;
+  const frame = h("div", { class: `gate-frame${focused ? " focus" : ""}`, style: `grid-column: ${column}; grid-row: ${top} / ${last + FIRST_RUNNER_ROW + 1}` });
+  return lowered ? [frame, ...cells] : [frame, head, ...cells];
 }
 
-function renderPipeline(p) {
+// travel slides everything that waits at a gate from where it was drawn
+// before to where it is now, so you see it pass the gate and the actions.
+function travel(pipeline, was) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  for (const el of pipeline.querySelectorAll("[data-item]")) {
+    const old = was.get(el.dataset.item);
+    if (!old) continue;
+    const now = el.getBoundingClientRect();
+    const dx = old.left - now.left;
+    const dy = old.top - now.top;
+    if (Math.abs(dx) < 2 && Math.abs(dy) < 2) continue;
+    el.classList.add("travelling");
+    el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], {
+      duration: Math.min(2600, 900 + Math.abs(dx) * 1.5),
+      easing: "ease-in-out",
+    }).finished.then(() => el.classList.remove("travelling"));
+    // Follow it when it ends up outside what is on screen.
+    const view = pipeline.getBoundingClientRect();
+    if (now.right > view.right || now.left < view.left + 190) el.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+  }
+}
+
+function renderPipeline(whole) {
+  // Local development is not a layer. Its environment, its machine and its
+  // checks are drawn as one box, so the layers are only the runners the rest
+  // of the pipeline uses.
+  const machine = whole.runners.find((r) => r.developer);
+  const localGate = machine && whole.steps.find((s) => s.kind === "gate" && s.local);
+  const p = localGate ? { ...whole, runners: whole.runners.filter((r) => !r.developer) } : whole;
   const pipeline = document.getElementById("pipeline");
   const scroll = pipeline.scrollLeft;
+  const was = new Map([...pipeline.querySelectorAll("[data-item]")].map((el) => [el.dataset.item, el.getBoundingClientRect()]));
 
   const parts = [h("div", { class: "divide", style: `grid-column: 1 / -1; grid-row: ${DIVIDE_ROW}` })];
   const front = [
@@ -382,14 +500,19 @@ function renderPipeline(p) {
 
   // Gates and actions are the columns. An environment has no column of its
   // own: it stands over the action that takes code from it or delivers to it.
-  const columns = p.steps.filter((s) => s.kind !== "environment");
+  const columns = p.steps.filter((s) => s.kind !== "environment" && s !== localGate);
 
   // Fixed widths, so nothing changes size between projects. An environment
   // is wider than its action and reaches out over the gates beside it. Only
   // where two actions with environments stand next to each other is a gap
   // put between them, so their environments do not overlap.
-  const hasEnv = (step) => step && step.kind === "action" && Boolean(step.from || step.to);
+  const hasEnv = (step) => step && step.kind === "action" && Boolean(step.to);
   const tracks = [];
+  if (localGate) {
+    tracks.push("300px");
+    const from = p.steps.find((s) => s.kind === "action" && s.from);
+    parts.push(localEl(p, localGate, machine, p.steps.find((s) => s.kind === "environment" && s.id === from?.from)));
+  }
   const columnOf = columns.map((step, i) => {
     if (hasEnv(step) && hasEnv(columns[i - 1])) tracks.push("110px");
     tracks.push(step.kind === "gate" ? "264px" : "150px");
@@ -399,7 +522,7 @@ function renderPipeline(p) {
   columns.forEach((step, i) => {
     const column = columnOf[i];
     const els = step.kind === "gate" ? gateEls(step, column, p) : actionEls(step, column, p);
-    const env = p.steps.find((s) => s.kind === "environment" && (s.id === step.to || s.id === step.from));
+    const env = step.to && p.steps.find((s) => s.kind === "environment" && s.id === step.to);
     if (env) els.push(environmentEl(env, column));
     // The scroll bar draws a small copy of every step from these.
     for (const el of els) {
@@ -411,94 +534,27 @@ function renderPipeline(p) {
     parts.push(...els);
   });
 
-  // A runner that a stretch of steps cannot use is closed in one piece.
-  p.runners.forEach((runner, i) => {
-    let start = null;
-    columns.forEach((step, c) => {
-      if (!canRun(step, runner) && start === null) start = c;
-      const ends = start !== null && (c === columns.length - 1 || canRun(columns[c + 1], runner));
-      if (ends) {
-        // It begins where the step before it ends, covering any gap, and a
-        // stretch that reaches the last step runs on to the edge.
-        const from = start === 0 ? 2 : columnOf[start - 1] + 1;
-        const to = c === columns.length - 1 ? -1 : columnOf[c] + 1;
-        parts.push(h("div", { class: "closed", style: `grid-column: ${from} / ${to}; grid-row: ${i + FIRST_RUNNER_ROW}` }));
-        start = null;
-      }
-    });
-  });
-
   // The last track takes whatever room is left, and at least what the last
   // environment needs to reach past its action.
   pipeline.style.gridTemplateColumns = `190px ${tracks.join(" ")} minmax(64px, 1fr)`;
-  pipeline.style.gridTemplateRows = `auto 34px auto repeat(${p.runners.length}, minmax(64px, auto))`;
+  pipeline.style.gridTemplateRows = `auto 34px auto repeat(${p.runners.length}, auto)`;
   pipeline.replaceChildren(...parts, ...front);
   pipeline.scrollLeft = scroll;
   drawMinimap();
+  travel(pipeline, was);
 
   const tray = document.getElementById("tray");
   tray.replaceChildren(
     ...(p.unassigned.length
-      ? p.unassigned.map((r) => card(r))
-      : [h("div", { class: "tray-empty" }, "Every test suite is in the pipeline. Drop one here to take it out.")])
+      ? p.unassigned.map((r) => card(r, null, true))
+      : [h("div", { class: "tray-empty" }, "Everything is in the pipeline. Drop something here to take it out.")])
   );
 }
-
-// ---- In flight ----
 
 function whereText(item, p) {
   const gate = gates(p).find((g) => g.id === item.gateId);
+  if (gate?.local) return "Being worked on locally";
   return gate ? `At the gate "${gate.name}"` : "Through every gate";
-}
-
-function why(item) {
-  const failed = item.checks.filter((c) => c.status === "failed").map((c) => c.name);
-  const open = item.checks.filter((c) => c.status === "waiting" || c.status === "running").map((c) => c.name);
-  if (failed.length) return `Stopped because ${failed.join(" and ")} failed.`;
-  if (open.length) return `Not through yet: still needs ${open.join(" and ")}.`;
-  if (item.state === "ready") return "Every requirement on this gate is met.";
-  return "This has passed every gate.";
-}
-
-function itemEl(item, p) {
-  const open = item.id === state.itemId;
-  return h(
-    "div",
-    { class: `item${open ? " open" : ""}` },
-    h(
-      "button",
-      { class: "item-row", "aria-expanded": String(open), onclick: () => select(item.id) },
-      h("span", { class: "item-kind" }, ITEM_KIND[item.kind]),
-      h("span", {}, h("span", { class: "item-title" }, item.title), h("span", { class: "item-ref" }, item.ref)),
-      h("span", { class: "item-where" }, whereText(item, p)),
-      pill(item.state, STATE_LABEL[item.state])
-    ),
-    open &&
-      h(
-        "div",
-        { class: "item-detail" },
-        h("p", {}, why(item)),
-        h(
-          "div",
-          { class: "checks" },
-          item.checks.map((c) =>
-            h(
-              "div",
-              { class: "check" },
-              pill(c.status, STATUS_LABEL[c.status]),
-              h(
-                "div",
-                {},
-                h("span", { class: `check-name ${c.kind}` }, c.name),
-                c.runsOn && h("span", { class: "check-meta" }, ` · runs on ${p.runners.find((r) => r.id === c.runsOn)?.name ?? c.runsOn}`),
-                c.summary && h("div", { class: "check-meta" }, c.summary),
-                c.log && h("pre", {}, c.log)
-              )
-            )
-          )
-        )
-      )
-  );
 }
 
 // ---- Requirements ----
@@ -531,9 +587,7 @@ function epicEl(epic, p) {
                 class: "chip",
                 title: `${item.title}: ${STATE_LABEL[item.state]}. Show in the pipeline`,
                 onclick: () => {
-                  state.tab = "pipeline";
-                  state.itemId = item.id;
-                  render();
+                  go(p.id, "pipeline", item.id);
                 },
               },
               h("span", { class: `dot ${item.state}` }),
@@ -551,66 +605,265 @@ function select(id) {
   render();
 }
 
-function render() {
-  const p = project();
-  if (!p) return;
-  document.getElementById("projects").replaceChildren(
-    ...state.projects.map((x) =>
+// ---- Addresses ----
+//
+// A project has its own address: /webshop, and /webshop/requirements for its
+// other view.
+
+const address = (projectId, tab) => `/${projectId}${tab === "pipeline" ? "" : `/${tab}`}`;
+
+function readAddress() {
+  const [projectId, tab] = location.pathname.split("/").filter(Boolean);
+  state.projectId = projectId ?? null;
+  state.tab = tab in TABS ? tab : "pipeline";
+}
+
+function go(projectId, tab, itemId = null) {
+  state.projectId = projectId;
+  state.tab = tab;
+  state.itemId = itemId;
+  history.pushState(null, "", address(projectId, tab));
+  render();
+}
+
+// A project is only shown to people with access to its repository.
+const visible = () => state.projects.filter((p) => p.members.includes(state.user));
+
+// ---- Development mode ----
+
+function renderDevbar() {
+  const users = [...new Set(state.projects.flatMap((p) => p.members))].sort();
+  document.getElementById("devbar").replaceChildren(
+    h("span", { class: "devbar-label", title: "There is no login yet, so you pick who you are and which roles you have" }, "Development mode"),
+    h(
+      "label",
+      {},
+      "Viewing as ",
       h(
-        "button",
+        "select",
         {
-          "aria-current": String(x.id === p.id),
-          onclick: () => {
-            state.projectId = x.id;
-            state.itemId = null;
+          onchange: (e) => {
+            state.user = e.target.value;
+            save("sprintless.user", state.user);
             render();
           },
         },
-        x.name
+        users.map((u) => h("option", { value: u, selected: u === state.user }, u))
+      )
+    ),
+    h(
+      "span",
+      { class: "roles", role: "group", "aria-label": "Roles" },
+      Object.entries(ROLES).map(([id, label]) =>
+        h(
+          "button",
+          {
+            "aria-pressed": String(state.roles.has(id)),
+            onclick: () => {
+              if (!state.roles.delete(id)) state.roles.add(id);
+              save("sprintless.roles", [...state.roles]);
+              render();
+            },
+          },
+          label
+        )
       )
     )
   );
+}
+
+function render() {
+  renderDevbar();
+  document.getElementById("projects").replaceChildren(
+    ...visible().map((x) => h("button", { "aria-current": String(x.id === state.projectId), onclick: () => go(x.id, "pipeline") }, x.name))
+  );
+
+  const p = project();
+  const allowed = Boolean(p) && p.members.includes(state.user);
+  const denied = document.getElementById("denied");
+  denied.hidden = allowed;
+  document.getElementById("project-head").hidden = !allowed;
+  for (const id of Object.keys(TABS)) document.getElementById(`view-${id}`).hidden = !allowed || id !== state.tab;
+  if (!allowed) {
+    denied.textContent = p
+      ? `${state.user} has no access to ${p.repo} on GitHub, so ${p.name} is not shown to them.`
+      : "There is no project at this address.";
+    return;
+  }
+
   document.getElementById("project-name").textContent = p.name;
   document.getElementById("project-repo").textContent = p.repo;
   document.getElementById("tabs").replaceChildren(
-    ...Object.entries(TABS).map(([id, label]) =>
-      h(
-        "button",
-        {
-          "aria-current": String(id === state.tab),
-          onclick: () => {
-            state.tab = id;
-            render();
-          },
-        },
-        label
-      )
-    )
+    ...Object.entries(TABS).map(([id, label]) => h("button", { "aria-current": String(id === state.tab), onclick: () => go(p.id, id) }, label))
   );
-  for (const id of Object.keys(TABS)) document.getElementById(`view-${id}`).hidden = id !== state.tab;
   if (state.tab === "requirements") {
     document.getElementById("epics").replaceChildren(...p.epics.map((e) => epicEl(e, p)));
     return;
   }
+  // Only those who may change the pipeline get the tools for it.
+  for (const el of document.querySelectorAll("[data-add], .tray-hint")) el.hidden = !can.pipeline();
   renderPipeline(p);
-  document.getElementById("items").replaceChildren(...p.items.map((i) => itemEl(i, p)));
 }
 
 async function start() {
   try {
     state.projects = await api("GET", "/api/projects");
-    state.projectId = state.projects[0]?.id ?? null;
+    const users = state.projects.flatMap((p) => p.members).sort();
+    if (!users.includes(state.user)) state.user = users[0] ?? null;
+    readAddress();
+    // The bare address leads to the first project you have access to.
+    if (!state.projectId && visible().length) {
+      state.projectId = visible()[0].id;
+      history.replaceState(null, "", address(state.projectId, state.tab));
+    }
     render();
   } catch (err) {
     toast(err.message);
   }
 }
 
+addEventListener("popstate", () => {
+  readAddress();
+  state.itemId = null;
+  render();
+});
+
 makeDropTarget(
-  document.getElementById("tray"),
-  (drag) => drag.kind === "suite",
+  document.getElementById("tray-wrap"),
+  (drag) => drag.kind !== "action",
   (drag) => change("POST", "/move", { requirementId: drag.id, gateId: "" })
 );
+
+// ---- Adding a test, an AI review or an approval ----
+
+const FORMS = {
+  suite: {
+    title: "Add a test",
+    fields: [
+      { name: "name", label: "Name", placeholder: "checkout", note: "Runs make test-<name>. Lower-case letters, digits and dashes.", required: true },
+      { name: "duration", label: "Usually takes", placeholder: "5 min" },
+    ],
+  },
+  review: {
+    title: "Add an AI review",
+    fields: [
+      { name: "name", label: "Name", placeholder: "Security review", required: true },
+      { name: "detail", label: "Agent and model", placeholder: "Claude, external" },
+    ],
+  },
+  approval: {
+    title: "Add an approval",
+    fields: [
+      { name: "name", label: "Name", placeholder: "Approval", required: true },
+      { name: "detail", label: "Who approves", placeholder: "Any maintainer" },
+    ],
+  },
+};
+
+function openForm(kind) {
+  const dialog = document.getElementById("dialog");
+  const form = FORMS[kind];
+  const error = h("p", { class: "form-error", role: "alert", hidden: true });
+  const el = h(
+    "form",
+    {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        const body = { kind, ...Object.fromEntries(new FormData(el)) };
+        try {
+          const updated = await api("POST", `/api/projects/${state.projectId}/requirements`, body);
+          state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
+          dialog.close();
+          render();
+        } catch (err) {
+          error.textContent = err.message;
+          error.hidden = false;
+        }
+      },
+    },
+    h("h2", {}, h("b", { class: `card-kind ${kind}` }, KIND_MARK[kind]), form.title),
+    form.fields.map((f) =>
+      h(
+        "label",
+        {},
+        h("span", {}, f.label),
+        h("input", { name: f.name, placeholder: f.placeholder, required: f.required, autocomplete: "off" }),
+        f.note && h("small", {}, f.note)
+      )
+    ),
+    h("p", { class: "form-note" }, "It lands under “Not in the pipeline”. Drag it to a gate from there."),
+    error,
+    h(
+      "div",
+      { class: "form-buttons" },
+      h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"),
+      h("button", { type: "submit", class: "primary" }, "Add")
+    )
+  );
+  dialog.replaceChildren(el);
+  dialog.showModal();
+}
+
+// openChangeForm starts a change: a name, and the features it covers.
+function openChangeForm() {
+  const dialog = document.getElementById("dialog");
+  const free = project().epics.flatMap((e) => e.features.filter((f) => !f.itemId && f.status !== "done").map((f) => ({ ...f, epic: e.title })));
+  const error = h("p", { class: "form-error", role: "alert", hidden: true });
+  const el = h(
+    "form",
+    {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        const data = new FormData(el);
+        try {
+          const updated = await api("POST", `/api/projects/${state.projectId}/changes`, { name: data.get("name"), owner: state.user, features: data.getAll("features") });
+          state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
+          dialog.close();
+          render();
+        } catch (err) {
+          error.textContent = err.message;
+          error.hidden = false;
+        }
+      },
+    },
+    h("h2", {}, "New change"),
+    h(
+      "label",
+      {},
+      h("span", {}, "Name"),
+      h("input", { name: "name", placeholder: "Gift card balance", required: true, autocomplete: "off" }),
+      h("small", {}, "It keeps this name all the way to production. The branch is named after it.")
+    ),
+    h(
+      "fieldset",
+      {},
+      h("legend", {}, "What it covers"),
+      free.length
+        ? free.map((f) =>
+            h(
+              "label",
+              { class: "check" },
+              h("input", { type: "checkbox", name: "features", value: f.id }),
+              h("span", {}, h("span", { class: "item-ref" }, f.ref), ` ${f.title}`, h("small", {}, f.epic))
+            )
+          )
+        : h("small", {}, "Every feature is already part of a change.")
+    ),
+    error,
+    h(
+      "div",
+      { class: "form-buttons" },
+      h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"),
+      h("button", { type: "submit", class: "primary" }, "Start")
+    )
+  );
+  dialog.replaceChildren(el);
+  dialog.showModal();
+}
+
+for (const button of document.querySelectorAll("[data-add]")) {
+  button.addEventListener("click", () => openForm(button.dataset.add));
+}
 
 // ---- Scroll bar ----
 //
@@ -631,7 +884,7 @@ function drawMinimap() {
       h(
         "div",
         { class: `mini mini-${el.dataset.step}`, style: `left: ${percent(el.offsetLeft)}; width: ${percent(el.offsetWidth)}` },
-        el.dataset.step === "env" && el.dataset.name
+        (el.dataset.step === "env" || el.dataset.step === "local") && el.dataset.name
       )
     ),
     thumb

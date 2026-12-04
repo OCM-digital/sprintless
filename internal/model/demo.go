@@ -18,7 +18,7 @@ func NewDemoStore() *Store {
 	}
 	// Opening a pull request and merging happen on GitHub by nature.
 	openPR := Step{ID: "do-open-pr", Kind: StepAction, Name: "Open pull request", RunsOn: RunnerGitHub, Fixed: true, From: "local", Developer: true}
-	merge := Step{ID: "do-merge", Kind: StepAction, Name: "Merge", RunsOn: RunnerGitHub, Fixed: true}
+	merge := Step{ID: "do-merge", Kind: StepAction, Name: "Merge", RunsOn: RunnerGitHub, Fixed: true, Builds: true, Detail: "Build, next version"}
 	deploy := func(id, name, to string) Step {
 		return Step{ID: id, Kind: StepAction, Name: name, RunsOn: RunnerSprintless, To: to, Detail: "Coolify, migrate"}
 	}
@@ -31,26 +31,27 @@ func NewDemoStore() *Store {
 	gate := func(id, name string, reqs ...Requirement) Step {
 		return Step{ID: id, Kind: StepGate, Name: name, Requirements: reqs}
 	}
-	// present marks a gate the developer is at the keyboard for.
-	present := func(g Step) Step {
-		g.Developer = true
+	// local marks the checks that are part of local development.
+	local := func(g Step) Step {
+		g.Local = true
 		return g
 	}
 	runners := []Runner{
 		{ID: RunnerGitHub, Name: "GitHub", Detail: "Paid per minute"},
-		{ID: RunnerSprintless, Name: "Sprintless server", Detail: "Your own runner"},
-		{ID: RunnerDeveloper, Name: "Developer's machine", Detail: "The sprintless CLI", Developer: true},
+		{ID: RunnerSprintless, Name: "Sprintless server", Detail: "Your own runner", Reviews: true},
+		{ID: RunnerDeveloper, Name: "Developer's machine", Detail: "The sprintless CLI", Developer: true, Reviews: true},
 	}
 
 	webshop := &Project{
 		ID: "webshop", Name: "Webshop", Repo: "acme/webshop",
+		Members: []string{"Anna", "Jonas", "Mikkel"},
 		Runners: runners,
 		Steps: []Step{
 			env("local", "Local", "", "localhost:3000"),
-			present(gate("open-pr", "Before opening a pull request",
+			local(gate("open-pr", "While developing",
 				suite("unit", RunnerDeveloper, "40 s"),
 				suite("lint", RunnerDeveloper, "8 s"),
-				Requirement{ID: "file-review", Kind: KindReview, Name: "File review", Detail: "qwen-coder, local"},
+				Requirement{ID: "file-review", Kind: KindReview, Name: "File review", Detail: "qwen-coder, local", RunsOn: RunnerDeveloper},
 			)),
 			openPR,
 			deployPreview,
@@ -58,7 +59,7 @@ func NewDemoStore() *Store {
 			gate("merge", "Before merge",
 				suite("integration", RunnerSprintless, "4 min"),
 				suite("e2e-smoke", RunnerSprintless, "6 min"),
-				Requirement{ID: "pr-review", Kind: KindReview, Name: "Pull request review", Detail: "Claude, external"},
+				Requirement{ID: "pr-review", Kind: KindReview, Name: "Pull request review", Detail: "Claude, external", RunsOn: RunnerSprintless},
 			),
 			merge,
 			deploy("deploy-test", "Deploy to test", "test"),
@@ -71,7 +72,7 @@ func NewDemoStore() *Store {
 			env("staging", "Staging", "v2.7.3", "staging.webshop.example"),
 			gate("to-prod", "Before deploy to production",
 				suite("load", RunnerGitHub, "12 min"),
-				Requirement{ID: "release-approval", Kind: KindApproval, Name: "Approval", Detail: "Release manager"},
+				Requirement{ID: "release-approval", Kind: KindApproval, Name: "Approval", Detail: "Release manager", RunsOn: RunnerSprintless},
 			),
 			deploy("deploy-prod", "Deploy to production", "prod"),
 			env("prod", "Production", "v2.7.2", "webshop.example"),
@@ -81,26 +82,26 @@ func NewDemoStore() *Store {
 			suite("accessibility", "", "3 min"),
 		},
 		Items: []Item{
-			{ID: "wishlist", Kind: "branch", Title: "Wishlist page", Ref: "feat/wishlist", Gate: "open-pr", Results: map[string]Result{
+			{ID: "wishlist", Kind: "branch", Title: "Wishlist page", Ref: "wishlist-page", Owner: "Anna", Gate: "open-pr", Results: map[string]Result{
 				"unit":        {Status: StatusPassed, Summary: "412 tests passed"},
 				"lint":        {Status: StatusPassed},
 				"file-review": {Status: StatusRunning, Summary: "Reviewing 3 changed files"},
 			}},
-			{ID: "pr-214", Kind: "pr", Title: "Add gift card checkout", Ref: "#214", Gate: "merge", Results: map[string]Result{
+			{ID: "pr-214", Kind: "pr", Title: "Gift card checkout", Ref: "#214", Owner: "Jonas", Gate: "merge", Results: map[string]Result{
 				"integration": {Status: StatusPassed, Summary: "88 tests passed"},
 				"e2e-smoke": {Status: StatusFailed, Summary: "2 of 31 tests failed",
 					Log: "✘ checkout › pays with gift card (12.4s)\n    Expected: \"Order confirmed\"\n    Received: \"Payment declined\"\n    at tests/checkout.spec.ts:48\n\n✘ checkout › gift card balance is shown (3.1s)\n    Timed out waiting for [data-test=balance]\n    at tests/checkout.spec.ts:71"},
 				"pr-review": {Status: StatusPassed, Summary: "No blocking findings"},
 			}},
-			{ID: "pr-215", Kind: "pr", Title: "Faster product search", Ref: "#215", Gate: "merge", Results: map[string]Result{
+			{ID: "pr-215", Kind: "pr", Title: "Faster product search", Ref: "#215", Owner: "Anna", Gate: "merge", Results: map[string]Result{
 				"integration": {Status: StatusRunning, Summary: "Running on the Sprintless server, 2 min left"},
 			}},
-			{ID: "v2.8.0", Kind: "release", Title: "Release v2.8.0", Ref: "v2.8.0", Gate: "to-staging", Results: map[string]Result{
+			{ID: "v2.8.0", Kind: "release", Title: "One-page checkout", Ref: "v2.8.0", Owner: "Mikkel", Gate: "to-staging", Results: map[string]Result{
 				"e2e-full": {Status: StatusPassed, Summary: "640 tests passed"},
 				"migrations": {Status: StatusFailed, Summary: "Migration 0042 fails on a copy of staging data",
 					Log: "applying 0042_products_sku_not_null.sql\nERROR: column \"sku\" of relation \"products\" contains null values\n17 rows affected"},
 			}},
-			{ID: "v2.7.3", Kind: "release", Title: "Release v2.7.3", Ref: "v2.7.3", Gate: "to-prod", Results: map[string]Result{
+			{ID: "v2.7.3", Kind: "release", Title: "Order history export", Ref: "v2.7.3", Owner: "Jonas", Gate: "to-prod", Results: map[string]Result{
 				"load":             {Status: StatusPassed, Summary: "p95 180 ms at 400 requests/s"},
 				"release-approval": {Status: StatusWaiting, Summary: "Waiting for Release manager"},
 			}},
@@ -108,6 +109,11 @@ func NewDemoStore() *Store {
 	}
 
 	webshop.Epics = []Epic{
+		{ID: "checkout", Title: "Checkout", Ref: "#170", Features: []Feature{
+			{ID: "f-175", Title: "Export order history", Ref: "#175", Status: "doing", ItemID: "v2.7.3"},
+			{ID: "f-180", Title: "Checkout on one page", Ref: "#180", Status: "doing", ItemID: "v2.8.0"},
+			{ID: "f-182", Title: "Remember the delivery address", Ref: "#182", Status: "todo"},
+		}},
 		{ID: "gift-cards", Title: "Gift cards", Ref: "#190", Features: []Feature{
 			{ID: "f-198", Title: "Buy a gift card", Ref: "#198", Status: "done"},
 			{ID: "f-201", Title: "Pay with a gift card at checkout", Ref: "#201", Status: "doing", ItemID: "pr-214"},
@@ -125,10 +131,11 @@ func NewDemoStore() *Store {
 
 	invoices := &Project{
 		ID: "invoices", Name: "Invoice tool", Repo: "acme/invoice-tool",
+		Members: []string{"Mikkel", "Sara"},
 		Runners: runners,
 		Steps: []Step{
 			env("local", "Local", "", "localhost:8080"),
-			present(gate("open-pr", "Before opening a pull request",
+			local(gate("open-pr", "While developing",
 				suite("unit", RunnerDeveloper, "15 s"),
 			)),
 			openPR,
@@ -141,7 +148,7 @@ func NewDemoStore() *Store {
 			deploy("deploy-test", "Deploy to test", "test"),
 			env("test", "Test", "v0.9.1", "test.invoices.example"),
 			gate("to-prod", "Before deploy to production",
-				Requirement{ID: "release-approval", Kind: KindApproval, Name: "Approval", Detail: "Any maintainer"},
+				Requirement{ID: "release-approval", Kind: KindApproval, Name: "Approval", Detail: "Any maintainer", RunsOn: RunnerSprintless},
 			),
 			deploy("deploy-prod", "Deploy to production", "prod"),
 			env("prod", "Production", "v0.9.0", "invoices.example"),
@@ -150,10 +157,10 @@ func NewDemoStore() *Store {
 			suite("pdf-snapshots", "", "1 min"),
 		},
 		Items: []Item{
-			{ID: "pr-31", Kind: "pr", Title: "Support credit notes", Ref: "#31", Gate: "merge", Results: map[string]Result{
-				"e2e": {Status: StatusPassed, Summary: "54 tests passed"},
+			{ID: "pr-31", Kind: "pr", Title: "Credit notes", Ref: "#31", Owner: "Sara", Gate: "merge", Results: map[string]Result{
+				"e2e": {Status: StatusRunning, Summary: "Running, 3 min left"},
 			}},
-			{ID: "v0.9.1", Kind: "release", Title: "Release v0.9.1", Ref: "v0.9.1", Gate: "to-prod", Results: map[string]Result{}},
+			{ID: "v0.9.1", Kind: "release", Title: "Reminder emails", Ref: "v0.9.1", Owner: "Sara", Gate: "to-prod", Results: map[string]Result{}},
 		},
 	}
 
@@ -161,6 +168,7 @@ func NewDemoStore() *Store {
 		{ID: "credit-notes", Title: "Credit notes", Ref: "#25", Features: []Feature{
 			{ID: "f-27", Title: "Support credit notes", Ref: "#27", Status: "doing", ItemID: "pr-31"},
 			{ID: "f-28", Title: "Credit note as PDF", Ref: "#28", Status: "todo"},
+			{ID: "f-22", Title: "Reminder emails for unpaid invoices", Ref: "#22", Status: "doing", ItemID: "v0.9.1"},
 		}},
 	}
 

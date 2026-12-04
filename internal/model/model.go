@@ -7,15 +7,25 @@
 //   - an action is something that happens (open pull request, merge, deploy)
 //   - a gate stands in front of an action and lists what must be true first
 //
-// Environments do no work. The work is done by runners: every test in a gate
-// and every action is carried out by one of them. The developer's machine can
-// only be used by steps the developer is present at.
+// Environments do no work. The work is done by runners: every requirement in a
+// gate and every action is carried out on one of them. The checks done while
+// developing only run on the developer's machine, and nothing after them does,
+// because no developer is there. AI reviews only run where an agent can, and
+// nobody approves their own work from their own machine.
+//
+// What moves through the pipeline is a change: a named piece of work that
+// covers some features. It starts as a branch on a developer's machine,
+// becomes a pull request and then a version, and keeps its name all the way.
+// It waits at a gate until everything the gate asks for is met; then the
+// actions behind the gate happen and it stops at the next gate.
 package model
 
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -52,7 +62,7 @@ type Requirement struct {
 	ID       string `json:"id"`
 	Kind     string `json:"kind"`
 	Name     string `json:"name"`
-	RunsOn   string `json:"runsOn,omitempty"`   // runner ID, suites in a gate only
+	RunsOn   string `json:"runsOn,omitempty"`   // runner ID, in a gate only
 	Detail   string `json:"detail,omitempty"`   // approver, or agent and model
 	Duration string `json:"duration,omitempty"` // typical run time, suites only
 }
@@ -64,13 +74,15 @@ type Step struct {
 	Name         string        `json:"name"`
 	Version      string        `json:"version,omitempty"`      // environments
 	URL          string        `json:"url,omitempty"`          // environments
-	Developer    bool          `json:"developer,omitempty"`    // gates and actions: the developer is present
+	Developer    bool          `json:"developer,omitempty"`    // actions: the developer is present
+	Local        bool          `json:"local,omitempty"`        // gates: part of local development, so only on the developer's machine
 	Requirements []Requirement `json:"requirements,omitempty"` // gates
 	RunsOn       string        `json:"runsOn,omitempty"`       // actions: the runner that carries it out
 	Fixed        bool          `json:"fixed,omitempty"`        // actions: can only happen where it is
 	From         string        `json:"from,omitempty"`         // actions: the environment the code comes from
 	To           string        `json:"to,omitempty"`           // actions: the environment it delivers to
 	Detail       string        `json:"detail,omitempty"`       // actions: how it is done; environments: a note
+	Builds       bool          `json:"builds,omitempty"`       // actions: makes a build and gives it the next version
 }
 
 // Runner is a place that does work: it runs tests and carries out actions.
@@ -79,6 +91,7 @@ type Runner struct {
 	Name      string `json:"name"`
 	Detail    string `json:"detail,omitempty"`
 	Developer bool   `json:"developer,omitempty"` // only usable while the developer is present
+	Reviews   bool   `json:"reviews,omitempty"`   // AI agents can run here
 }
 
 // Result is the outcome of one requirement for one item.
@@ -88,12 +101,13 @@ type Result struct {
 	Log     string
 }
 
-// Item is something waiting at a gate: a branch, a pull request or a release.
+// Item is a change on its way through the pipeline.
 type Item struct {
 	ID      string            `json:"id"`
-	Kind    string            `json:"kind"` // branch, pr or release
-	Title   string            `json:"title"`
-	Ref     string            `json:"ref"`
+	Kind    string            `json:"kind"`  // the shape it has now: branch, pr or release
+	Title   string            `json:"title"` // the name the developer gave the change
+	Ref     string            `json:"ref"`   // branch name, pull request number or version
+	Owner   string            `json:"owner,omitempty"`
 	Gate    string            `json:"gateId"`
 	Results map[string]Result `json:"-"` // keyed by requirement ID
 }
@@ -112,8 +126,9 @@ type Check struct {
 // ItemView is an item evaluated against the gate it is waiting at.
 type ItemView struct {
 	Item
-	State  string  `json:"state"`
-	Checks []Check `json:"checks"`
+	State    string    `json:"state"`
+	Checks   []Check   `json:"checks"`
+	Features []Feature `json:"features"` // what the change covers
 }
 
 // Epic is a large piece of work, split into features. Both live in the task
@@ -139,9 +154,10 @@ type Project struct {
 	ID         string
 	Name       string
 	Repo       string
+	Members    []string // people with access to the repository; only they see the project
 	Runners    []Runner // drawn as layers, top to bottom
 	Steps      []Step
-	Unassigned []Requirement // suites that exist but are in no gate
+	Unassigned []Requirement // requirements that exist but are in no gate
 	Items      []Item
 	Epics      []Epic
 }
@@ -151,6 +167,7 @@ type ProjectView struct {
 	ID         string        `json:"id"`
 	Name       string        `json:"name"`
 	Repo       string        `json:"repo"`
+	Members    []string      `json:"members"`
 	Runners    []Runner      `json:"runners"`
 	Steps      []Step        `json:"steps"`
 	Unassigned []Requirement `json:"unassigned"`
@@ -201,7 +218,7 @@ func Evaluate(p *Project, it Item) ItemView {
 func (p *Project) view() ProjectView {
 	v := ProjectView{
 		ID: p.ID, Name: p.Name, Repo: p.Repo,
-		Runners: p.Runners, Steps: p.Steps, Unassigned: p.Unassigned,
+		Members: p.Members, Runners: p.Runners, Steps: p.Steps, Unassigned: p.Unassigned,
 		Items: make([]ItemView, 0, len(p.Items)),
 		Epics: p.Epics,
 	}
@@ -212,7 +229,16 @@ func (p *Project) view() ProjectView {
 		v.Unassigned = []Requirement{}
 	}
 	for _, it := range p.Items {
-		v.Items = append(v.Items, Evaluate(p, it))
+		iv := Evaluate(p, it)
+		iv.Features = []Feature{}
+		for _, e := range p.Epics {
+			for _, f := range e.Features {
+				if f.ItemID == it.ID {
+					iv.Features = append(iv.Features, f)
+				}
+			}
+		}
+		v.Items = append(v.Items, iv)
 	}
 	return v
 }
@@ -264,12 +290,91 @@ func (p *Project) take(id string) (Requirement, bool) {
 
 // canRun reports whether the work of a gate or an action can be done on the runner.
 func (p *Project) canRun(g *Step, runnerID string) bool {
+	return p.canPlace(g, runnerID, "")
+}
+
+// canPlace reports whether a requirement of the given kind can be met on the
+// runner when it is in gate g.
+func (p *Project) canPlace(g *Step, runnerID, kind string) bool {
 	for _, r := range p.Runners {
-		if r.ID == runnerID {
-			return g.Developer || !r.Developer
+		if r.ID != runnerID {
+			continue
 		}
+		switch {
+		case g.Local && !r.Developer, !g.Local && r.Developer && !g.Developer:
+			return false
+		case kind == KindReview:
+			return r.Reviews
+		case kind == KindApproval:
+			return !r.Developer
+		}
+		return true
 	}
 	return false
+}
+
+// advance lets every item through the gates it has met, as far as it gets.
+func (p *Project) advance() {
+	for i := range p.Items {
+		for Evaluate(p, p.Items[i]).State == StateReady {
+			p.pass(&p.Items[i])
+		}
+	}
+}
+
+// pass takes an item through the gate it is at: the actions behind the gate
+// happen, and the item stops at the next gate, or is done if there is none.
+func (p *Project) pass(it *Item) {
+	at := slices.IndexFunc(p.Steps, func(s Step) bool { return s.Kind == StepGate && s.ID == it.Gate })
+	it.Gate, it.Results = "", map[string]Result{}
+	for _, s := range p.Steps[at+1:] {
+		switch {
+		case s.Kind == StepGate:
+			it.Gate = s.ID
+			return
+		case s.Kind != StepAction:
+		case s.From != "": // the branch leaves its environment as a pull request
+			it.Kind, it.Ref = "pr", p.nextPullRequest()
+		case s.Builds:
+			it.Kind, it.Ref = "release", p.nextVersion()
+		case s.To != "" && it.Kind == "release":
+			for i := range p.Steps {
+				if p.Steps[i].Kind == StepEnvironment && p.Steps[i].ID == s.To {
+					p.Steps[i].Version = it.Ref
+				}
+			}
+		}
+	}
+}
+
+func (p *Project) nextPullRequest() string {
+	highest := 0
+	for _, it := range p.Items {
+		var n int
+		if _, err := fmt.Sscanf(it.Ref, "#%d", &n); err == nil && n > highest {
+			highest = n
+		}
+	}
+	return fmt.Sprintf("#%d", highest+1)
+}
+
+// nextVersion is one patch above the highest version in use. Nobody picks a
+// version by hand: builds are numbered in the order they are merged.
+func (p *Project) nextVersion() string {
+	var best [3]int
+	consider := func(v string) {
+		var n [3]int
+		if _, err := fmt.Sscanf(v, "v%d.%d.%d", &n[0], &n[1], &n[2]); err == nil && slices.Compare(n[:], best[:]) > 0 {
+			best = n
+		}
+	}
+	for _, s := range p.Steps {
+		consider(s.Version)
+	}
+	for _, it := range p.Items {
+		consider(it.Ref)
+	}
+	return fmt.Sprintf("v%d.%d.%d", best[0], best[1], best[2]+1)
 }
 
 // Errors returned by the store.
@@ -305,9 +410,8 @@ func (s *Store) Projects() []ProjectView {
 	return out
 }
 
-// Move puts a requirement at the end of a gate. A suite also needs the runner
-// it will run on there; other kinds ignore runsOn. An empty gateID takes a
-// suite out of the pipeline; other kinds are removed.
+// Move puts a requirement at the end of a gate, on the runner it will be met
+// on there. An empty gateID takes the requirement out of the pipeline.
 func (s *Store) Move(projectID, reqID, gateID, runsOn string) (ProjectView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -325,20 +429,103 @@ func (s *Store) Move(projectID, reqID, gateID, runsOn string) (ProjectView, erro
 	if !ok {
 		return ProjectView{}, fmt.Errorf("requirement %q: %w", reqID, ErrNotFound)
 	}
-	if kind == KindSuite && g != nil && !p.canRun(g, runsOn) {
-		return ProjectView{}, fmt.Errorf("tests in %q cannot run on %q: %w", g.Name, runsOn, ErrInvalid)
+	if g != nil && !p.canPlace(g, runsOn, kind) {
+		return ProjectView{}, fmt.Errorf("That cannot be on %q in the gate %q: %w", runsOn, g.Name, ErrInvalid)
 	}
 	r, _ := p.take(reqID)
-	if kind == KindSuite {
+	if g != nil {
 		r.RunsOn = runsOn
-	}
-	switch {
-	case g != nil:
 		g.Requirements = append(slices.Clone(g.Requirements), r)
-	case kind == KindSuite:
+	} else {
 		r.RunsOn = ""
 		p.Unassigned = append(p.Unassigned, r)
 	}
+	p.advance()
+	return p.view(), nil
+}
+
+// What is left of a name when it is made into a branch name.
+var notBranchSafe = regexp.MustCompile(`[^a-z0-9]+`)
+
+// Start begins a change: a branch named after it, owned by the developer who
+// started it, covering the given features and waiting at the local checks.
+func (s *Store) Start(projectID, name, owner string, featureIDs []string) (ProjectView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.project(projectID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	name = strings.TrimSpace(name)
+	branch := strings.Trim(notBranchSafe.ReplaceAllString(strings.ToLower(name), "-"), "-")
+	if branch == "" {
+		return ProjectView{}, fmt.Errorf("A change needs a name: %w", ErrInvalid)
+	}
+	if slices.ContainsFunc(p.Items, func(it Item) bool { return it.Ref == branch }) {
+		return ProjectView{}, fmt.Errorf("There is already a change on the branch %q: %w", branch, ErrInvalid)
+	}
+	local := slices.IndexFunc(p.Steps, func(st Step) bool { return st.Kind == StepGate && st.Local })
+	if local < 0 {
+		return ProjectView{}, fmt.Errorf("This pipeline has no local checks to start at: %w", ErrInvalid)
+	}
+	// Check every feature before taking any, so a refusal changes nothing.
+	var features []*Feature
+	for _, id := range featureIDs {
+		f := p.feature(id)
+		if f == nil {
+			return ProjectView{}, fmt.Errorf("feature %q: %w", id, ErrNotFound)
+		}
+		if f.ItemID != "" || f.Status == "done" {
+			return ProjectView{}, fmt.Errorf("%s %q is already done or part of another change: %w", f.Ref, f.Title, ErrInvalid)
+		}
+		features = append(features, f)
+	}
+	s.nextID++
+	it := Item{
+		ID: fmt.Sprintf("change-%d", s.nextID), Kind: "branch", Title: name, Ref: branch,
+		Owner: strings.TrimSpace(owner), Gate: p.Steps[local].ID, Results: map[string]Result{},
+	}
+	for _, f := range features {
+		f.ItemID, f.Status = it.ID, "doing"
+	}
+	p.Items = append(p.Items, it)
+	p.advance()
+	return p.view(), nil
+}
+
+func (p *Project) feature(id string) *Feature {
+	for e := range p.Epics {
+		for f := range p.Epics[e].Features {
+			if p.Epics[e].Features[f].ID == id {
+				return &p.Epics[e].Features[f]
+			}
+		}
+	}
+	return nil
+}
+
+// Approve records a person's approval of an item at the gate it is waiting at.
+func (s *Store) Approve(projectID, itemID, reqID string) (ProjectView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.project(projectID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	i := slices.IndexFunc(p.Items, func(it Item) bool { return it.ID == itemID })
+	if i < 0 {
+		return ProjectView{}, fmt.Errorf("item %q: %w", itemID, ErrNotFound)
+	}
+	it := &p.Items[i]
+	g := p.gate(it.Gate)
+	if g == nil || !slices.ContainsFunc(g.Requirements, func(r Requirement) bool { return r.ID == reqID && r.Kind == KindApproval }) {
+		return ProjectView{}, fmt.Errorf("%s is not waiting for that approval: %w", it.Ref, ErrInvalid)
+	}
+	if it.Results == nil {
+		it.Results = map[string]Result{}
+	}
+	it.Results[reqID] = Result{Status: StatusPassed, Summary: "Approved"}
+	p.advance()
 	return p.view(), nil
 }
 
@@ -367,29 +554,55 @@ func (s *Store) Place(projectID, actionID, runsOn string) (ProjectView, error) {
 	return ProjectView{}, fmt.Errorf("action %q: %w", actionID, ErrNotFound)
 }
 
-// Add puts a new approval or AI review on a gate.
-func (s *Store) Add(projectID, gateID, kind string) (ProjectView, error) {
+// A test is named after its make target.
+var suiteName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// Add creates a requirement outside the pipeline, ready to be put in a gate.
+// Kind and Name are needed; Detail and Duration are optional.
+func (s *Store) Add(projectID string, r Requirement) (ProjectView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, err := s.project(projectID)
 	if err != nil {
 		return ProjectView{}, err
 	}
-	g := p.gate(gateID)
-	if g == nil {
-		return ProjectView{}, fmt.Errorf("gate %q: %w", gateID, ErrNotFound)
+	r = Requirement{
+		Kind: r.Kind, Name: strings.TrimSpace(r.Name),
+		Detail: strings.TrimSpace(r.Detail), Duration: strings.TrimSpace(r.Duration),
 	}
-	r := Requirement{Kind: kind}
-	switch kind {
-	case KindApproval:
-		r.Name, r.Detail = "Approval", "Any maintainer"
-	case KindReview:
-		r.Name, r.Detail = "AI review", "Local model"
+	switch r.Kind {
+	case KindSuite:
+		if !suiteName.MatchString(r.Name) {
+			return ProjectView{}, fmt.Errorf("A test is named after its make target, so use only lower-case letters, digits and dashes: %w", ErrInvalid)
+		}
+		if _, exists := p.kind(r.Name); exists {
+			return ProjectView{}, fmt.Errorf("There is already a test called %q: %w", r.Name, ErrInvalid)
+		}
+		r.ID, r.Detail = r.Name, ""
+	case KindApproval, KindReview:
+		if r.Name == "" {
+			return ProjectView{}, fmt.Errorf("It needs a name: %w", ErrInvalid)
+		}
+		s.nextID++
+		r.ID, r.Duration = fmt.Sprintf("new-%d", s.nextID), ""
 	default:
-		return ProjectView{}, fmt.Errorf("kind %q: %w", kind, ErrInvalid)
+		return ProjectView{}, fmt.Errorf("kind %q: %w", r.Kind, ErrInvalid)
 	}
-	s.nextID++
-	r.ID = fmt.Sprintf("new-%d", s.nextID)
-	g.Requirements = append(g.Requirements, r)
+	p.Unassigned = append(p.Unassigned, r)
+	return p.view(), nil
+}
+
+// Delete removes a requirement for good, wherever it is.
+func (s *Store) Delete(projectID, reqID string) (ProjectView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.project(projectID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	if _, ok := p.take(reqID); !ok {
+		return ProjectView{}, fmt.Errorf("requirement %q: %w", reqID, ErrNotFound)
+	}
+	p.advance()
 	return p.view(), nil
 }

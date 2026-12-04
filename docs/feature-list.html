@@ -108,6 +108,11 @@
     <li>Environments get their own domain and certificate automatically <span class="tag r">Reuse: Coolify</span></li>
     <li>Installs on a single rented server, for example at Hetzner, next to Coolify <span class="tag b">Build</span></li>
     <li>Deploy to an environment by choosing it visually in the website, or automatically once a gate passes <span class="tag b">Build</span></li>
+    <li>A change is what moves through the pipeline: a developer starts it with a name and the features it covers, and it keeps that name as a branch, a pull request and a version <span class="tag b">Build</span></li>
+    <li><code>main</code> is protected: nothing gets in except through a pull request that passed the gate before merge <span class="tag r">Reuse: GitHub branch protection</span></li>
+    <li>What waits at a gate goes through by itself once everything the gate asks for is met, and the website shows it move on to the next gate <span class="tag b">Build</span></li>
+    <li>Version numbers are given by Sprintless when a pull request is merged, in the order they are merged; developers never pick one <span class="tag b">Build</span></li>
+    <li>AI reviews run on the Sprintless server or the developer's machine; approvals are given on GitHub or in Sprintless <span class="tag b">Build</span></li>
     <li>Prod can live on a different server from test and staging, including at a customer <span class="tag b">Build</span></li>
     <li>Overview of which version is in which environment <span class="tag b">Build</span></li>
   </ul>
@@ -182,6 +187,8 @@
   <ul>
     <li>Sign in with GitHub; access to code follows GitHub <span class="tag r">Reuse: GitHub</span></li>
     <li>Access per user and environment: who may deploy, see logs, see secrets and see data <span class="tag b">Build</span></li>
+    <li>A project is only shown to people with access to its repository on GitHub, and each project has its own address <span class="tag b">Build</span></li>
+    <li>Roles that can be combined: developers start changes, DevOps change the pipeline and where things run, product owners approve, administrators do everything <span class="tag b">Build</span></li>
     <li>Log of who approved and rolled out what <span class="tag b">Build</span></li>
   </ul>
 </section>

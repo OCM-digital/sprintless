@@ -4,7 +4,9 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net/http"
+	"strings"
 
 	"github.com/OCM-digital/sprintless/internal/model"
 	"github.com/OCM-digital/sprintless/web"
@@ -19,7 +21,7 @@ func New(store *model.Store) http.Handler {
 	})
 
 	// Move a requirement to a gate, or out of the pipeline with an empty
-	// gateId. A test suite also says which runner it will run on.
+	// gateId. In a gate it also needs the runner it is met on.
 	mux.HandleFunc("POST /api/projects/{project}/move", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			RequirementID string `json:"requirementId"`
@@ -43,19 +45,64 @@ func New(store *model.Store) http.Handler {
 		reply(w)(store.Place(r.PathValue("project"), r.PathValue("action"), body.RunsOn))
 	})
 
-	// Add an approval or an AI review to a gate.
-	mux.HandleFunc("POST /api/projects/{project}/requirements", func(w http.ResponseWriter, r *http.Request) {
+	// Start a change: a name and the features it covers.
+	mux.HandleFunc("POST /api/projects/{project}/changes", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			GateID string `json:"gateId"`
-			Kind   string `json:"kind"`
+			Name     string   `json:"name"`
+			Owner    string   `json:"owner"`
+			Features []string `json:"features"`
 		}
 		if !readJSON(w, r, &body) {
 			return
 		}
-		reply(w)(store.Add(r.PathValue("project"), body.GateID, body.Kind))
+		reply(w)(store.Start(r.PathValue("project"), body.Name, body.Owner, body.Features))
 	})
 
-	mux.Handle("GET /", http.FileServerFS(web.Files))
+	// A person approves an item at the gate it is waiting at.
+	mux.HandleFunc("POST /api/projects/{project}/items/{item}/approvals", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			RequirementID string `json:"requirementId"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+		reply(w)(store.Approve(r.PathValue("project"), r.PathValue("item"), body.RequirementID))
+	})
+
+	// Create a test, an AI review or an approval, outside the pipeline.
+	mux.HandleFunc("POST /api/projects/{project}/requirements", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Kind     string `json:"kind"`
+			Name     string `json:"name"`
+			Detail   string `json:"detail"`
+			Duration string `json:"duration"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+		reply(w)(store.Add(r.PathValue("project"), model.Requirement{
+			Kind: body.Kind, Name: body.Name, Detail: body.Detail, Duration: body.Duration,
+		}))
+	})
+
+	mux.HandleFunc("DELETE /api/projects/{project}/requirements/{requirement}", func(w http.ResponseWriter, r *http.Request) {
+		reply(w)(store.Delete(r.PathValue("project"), r.PathValue("requirement")))
+	})
+
+	// The website is one page. A project has its own address, such as
+	// /webshop/requirements, which the page itself reads; so anything that is
+	// not a file of the website gets the page.
+	files := http.FileServerFS(web.Files)
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			http.NotFound(w, r)
+			return
+		}
+		if _, err := fs.Stat(web.Files, strings.TrimPrefix(r.URL.Path, "/")); err != nil {
+			r.URL.Path = "/"
+		}
+		files.ServeHTTP(w, r)
+	})
 	return mux
 }
 
@@ -74,10 +121,11 @@ func reply(w http.ResponseWriter) func(model.ProjectView, error) {
 		switch {
 		case err == nil:
 			writeJSON(w, http.StatusOK, v)
+		// The message is shown to the user, without the error's kind on the end.
 		case errors.Is(err, model.ErrNotFound):
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": strings.TrimSuffix(err.Error(), ": "+model.ErrNotFound.Error())})
 		case errors.Is(err, model.ErrInvalid):
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": strings.TrimSuffix(err.Error(), ": "+model.ErrInvalid.Error())})
 		default:
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		}

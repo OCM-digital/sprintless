@@ -74,31 +74,119 @@ func TestEvaluateStates(t *testing.T) {
 	}
 }
 
-func TestMovingFailedSuiteOutOfGateUnblocks(t *testing.T) {
+func envOf(t *testing.T, v ProjectView, id string) Step {
+	t.Helper()
+	for _, s := range v.Steps {
+		if s.Kind == StepEnvironment && s.ID == id {
+			return s
+		}
+	}
+	t.Fatalf("environment %q not found", id)
+	return Step{}
+}
+
+// Taking the failed test out of the gate lets the pull request through: it
+// is merged, becomes the next version, is deployed to test and waits at the
+// next gate. The other pull request is still running and stays.
+func TestItemPassesGateWhenItIsMet(t *testing.T) {
 	s := NewDemoStore()
-	v, err := s.Move("webshop", "e2e-smoke", "to-staging", RunnerGitHub)
+	v, err := s.Move("webshop", "e2e-smoke", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := item(t, v, "pr-214").State; got != StateReady {
-		t.Errorf("pr-214 state after move = %q, want %q", got, StateReady)
+	got := item(t, v, "pr-214")
+	if got.Gate != "to-staging" || got.Kind != "release" || got.Ref != "v2.8.1" || got.State != StateWaiting {
+		t.Errorf("pr-214 = %+v, want release v2.8.1 waiting at to-staging", got.Item)
 	}
-	if reqs := gateOf(t, v, "to-staging").Requirements; reqs[len(reqs)-1].ID != "e2e-smoke" {
-		t.Errorf("to-staging = %+v, want e2e-smoke last", reqs)
+	if version := envOf(t, v, "test").Version; version != "v2.8.1" {
+		t.Errorf("test holds %q, want v2.8.1", version)
+	}
+	if other := item(t, v, "pr-215"); other.Gate != "merge" || other.Kind != "pr" {
+		t.Errorf("pr-215 = %+v, want it still at merge", other.Item)
+	}
+}
+
+func TestApprove(t *testing.T) {
+	s := NewDemoStore()
+	if _, err := s.Approve("webshop", "v2.7.3", "load"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("approving a test: err = %v", err)
+	}
+	if _, err := s.Approve("webshop", "pr-214", "release-approval"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("approving at another gate: err = %v", err)
+	}
+	if _, err := s.Approve("webshop", "nope", "release-approval"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown item: err = %v", err)
+	}
+	v, err := s.Approve("webshop", "v2.7.3", "release-approval")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := item(t, v, "v2.7.3"); got.State != StateDone || got.Gate != "" {
+		t.Errorf("v2.7.3 = %+v, want it through every gate", got.Item)
+	}
+	if version := envOf(t, v, "prod").Version; version != "v2.7.3" {
+		t.Errorf("production holds %q, want v2.7.3", version)
+	}
+}
+
+func TestStartChange(t *testing.T) {
+	s := NewDemoStore()
+	v, err := s.Start("webshop", "  Gift card balance!  ", "Anna", []string{"f-202", "f-208"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := v.Items[len(v.Items)-1]
+	if got.Title != "Gift card balance!" || got.Ref != "gift-card-balance" || got.Kind != "branch" || got.Gate != "open-pr" || got.Owner != "Anna" {
+		t.Errorf("new change = %+v", got.Item)
+	}
+	if len(got.Features) != 2 || got.Features[0].Status != "doing" {
+		t.Errorf("features of the new change = %+v", got.Features)
+	}
+	// The demo's own changes know their features too.
+	if f := item(t, v, "pr-214").Features; len(f) != 1 || f[0].ID != "f-201" {
+		t.Errorf("features of pr-214 = %+v", f)
+	}
+
+	for name, c := range map[string]struct {
+		change   string
+		features []string
+		want     error
+	}{
+		"no name":                   {" !! ", nil, ErrInvalid},
+		"branch already exists":     {"Gift Card Balance", nil, ErrInvalid},
+		"unknown feature":           {"Other", []string{"nope"}, ErrNotFound},
+		"feature in another change": {"Other", []string{"f-212", "f-202"}, ErrInvalid},
+		"feature that is done":      {"Other", []string{"f-198"}, ErrInvalid},
+	} {
+		if _, err := s.Start("webshop", c.change, "Anna", c.features); !errors.Is(err, c.want) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	// A refused start took no features: f-212 is still free.
+	if _, err := s.Start("webshop", "Share a wishlist", "Anna", []string{"f-212"}); err != nil {
+		t.Errorf("f-212 was taken by a refused start: %v", err)
+	}
+}
+
+// A branch that passes the developer's gate becomes a pull request.
+func TestBranchBecomesPullRequest(t *testing.T) {
+	s := NewDemoStore()
+	v, err := s.Move("webshop", "file-review", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := item(t, v, "wishlist"); got.Kind != "pr" || got.Ref != "#216" || got.Gate != "merge" {
+		t.Errorf("wishlist = %+v, want pull request #216 at merge", got.Item)
 	}
 }
 
 func TestRunners(t *testing.T) {
 	s := NewDemoStore()
 
-	// Any runner can be used while the developer is present.
-	for _, runner := range []string{RunnerDeveloper, RunnerSprintless, RunnerGitHub} {
-		v, err := s.Move("webshop", "unit", "open-pr", runner)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := req(t, v, "open-pr", "unit").RunsOn; got != runner {
-			t.Errorf("unit runs on %q, want %q", got, runner)
+	// The checks done while developing only run on the developer's machine.
+	for _, runner := range []string{RunnerSprintless, RunnerGitHub} {
+		if _, err := s.Move("webshop", "lint", "open-pr", runner); !errors.Is(err, ErrInvalid) {
+			t.Errorf("local check on %q: err = %v", runner, err)
 		}
 	}
 
@@ -120,13 +208,26 @@ func TestRunners(t *testing.T) {
 		t.Errorf("unit runs on %q after refused moves", got)
 	}
 
-	// Approvals and reviews do not run anywhere.
-	v, err = s.Move("webshop", "release-approval", "merge", "")
-	if err != nil {
+	// An AI review runs where an agent can, which is not on GitHub.
+	if _, err := s.Move("webshop", "pr-review", "merge", RunnerGitHub); !errors.Is(err, ErrInvalid) {
+		t.Errorf("review on github: err = %v", err)
+	}
+	if v, err = s.Move("webshop", "pr-review", "open-pr", RunnerDeveloper); err != nil {
 		t.Fatal(err)
 	}
-	if got := req(t, v, "merge", "release-approval").RunsOn; got != "" {
-		t.Errorf("approval runs on %q", got)
+	if got := req(t, v, "open-pr", "pr-review").RunsOn; got != RunnerDeveloper {
+		t.Errorf("review runs on %q", got)
+	}
+
+	// An approval is given on GitHub or in Sprintless, never on the developer's machine.
+	if _, err := s.Move("webshop", "release-approval", "open-pr", RunnerDeveloper); !errors.Is(err, ErrInvalid) {
+		t.Errorf("approval on the developer's machine: err = %v", err)
+	}
+	if v, err = s.Move("webshop", "release-approval", "to-prod", RunnerGitHub); err != nil {
+		t.Fatal(err)
+	}
+	if got := req(t, v, "to-prod", "release-approval").RunsOn; got != RunnerGitHub {
+		t.Errorf("approval is on %q", got)
 	}
 }
 
@@ -177,16 +278,17 @@ func TestMoveOutOfPipeline(t *testing.T) {
 	if n := len(v.Unassigned); n != 3 || v.Unassigned[2].ID != "load" || v.Unassigned[2].RunsOn != "" {
 		t.Errorf("unassigned = %+v, want load added", v.Unassigned)
 	}
-	// An approval has nowhere to live outside a gate, so it is removed.
+	// An approval is kept too, until it is deleted.
 	v, err = s.Move("webshop", "release-approval", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(v.Unassigned) != 3 || len(gateOf(t, v, "to-prod").Requirements) != 0 {
-		t.Errorf("approval was not removed: %+v", v)
+	if len(v.Unassigned) != 4 || len(gateOf(t, v, "to-prod").Requirements) != 0 {
+		t.Errorf("approval was not taken out: %+v", v)
 	}
-	if got := item(t, v, "v2.7.3").State; got != StateReady {
-		t.Errorf("empty gate state = %q, want %q", got, StateReady)
+	// With nothing left to ask for, the gate lets the release through.
+	if got := item(t, v, "v2.7.3").State; got != StateDone {
+		t.Errorf("state after the gate was emptied = %q, want %q", got, StateDone)
 	}
 }
 
@@ -207,19 +309,58 @@ func TestMoveErrorsLeaveStateAlone(t *testing.T) {
 	}
 }
 
-func TestAdd(t *testing.T) {
+func TestAddAndDelete(t *testing.T) {
 	s := NewDemoStore()
-	v, err := s.Add("webshop", "merge", KindApproval)
+	before := len(webshop(t, s).Unassigned)
+
+	v, err := s.Add("webshop", Requirement{Kind: KindSuite, Name: " checkout ", Duration: "5 min", Detail: "ignored"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(gateOf(t, v, "merge").Requirements); n != 4 {
-		t.Errorf("merge has %d requirements, want 4", n)
+	if got := v.Unassigned[before]; got.ID != "checkout" || got.Name != "checkout" || got.Detail != "" || got.Duration != "5 min" {
+		t.Errorf("new test = %+v", got)
+	}
+	v, err = s.Add("webshop", Requirement{Kind: KindApproval, Name: "Security sign-off", Detail: "Anna"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval := v.Unassigned[before+1]
+	if approval.ID == "" || approval.Detail != "Anna" {
+		t.Errorf("new approval = %+v", approval)
+	}
+
+	// What was added can be put in a gate like anything else.
+	if v, err = s.Move("webshop", "checkout", "merge", RunnerGitHub); err != nil {
+		t.Fatal(err)
 	}
 	if got := item(t, v, "pr-215").State; got != StateRunning {
 		t.Errorf("pr-215 state = %q", got)
 	}
-	if _, err := s.Add("webshop", "merge", "suite"); !errors.Is(err, ErrInvalid) {
-		t.Errorf("add suite: err = %v", err)
+	if v, err = s.Move("webshop", approval.ID, "merge", RunnerSprintless); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(gateOf(t, v, "merge").Requirements); n != 5 {
+		t.Errorf("merge has %d requirements, want 5", n)
+	}
+
+	for name, r := range map[string]Requirement{
+		"test name that is no make target": {Kind: KindSuite, Name: "Check Out"},
+		"test that already exists":         {Kind: KindSuite, Name: "unit"},
+		"review without a name":            {Kind: KindReview, Name: "  "},
+		"unknown kind":                     {Kind: "wish", Name: "x"},
+	} {
+		if _, err := s.Add("webshop", r); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+
+	if v, err = s.Delete("webshop", "checkout"); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(gateOf(t, v, "merge").Requirements); n != 4 {
+		t.Errorf("merge has %d requirements after delete, want 4", n)
+	}
+	if _, err := s.Delete("webshop", "checkout"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("delete twice: err = %v", err)
 	}
 }
