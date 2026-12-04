@@ -117,7 +117,8 @@
   <h3>3. Movable tests</h3>
   <ul>
     <li>Test suites are Makefile targets named <code>test-&lt;suite&gt;</code>, discovered automatically <span class="tag b">Build</span></li>
-    <li>Each suite has a location: <code>local</code>, <code>server</code> or <code>github</code>. Move a test by dragging it to another place in the pipeline <span class="tag b">Build</span></li>
+    <li>The pipeline separates environments (where the software runs), actions (open pull request, merge, deploy) and gates (what must be true before an action) <span class="tag b">Build</span></li>
+    <li>Environments are where the software lives; the work is done by runners, drawn as layers under them: GitHub, the Sprintless server and the developer's machine. Drag a test or an action to the runner that should carry it out, and arrows show which environment each deploy delivers to. The developer's machine can only be used by steps the developer is present at <span class="tag b">Build</span></li>
     <li>Local suites are run by <code>sprintless pr</code> before the pull request is created, and the result travels with it <span class="tag b">Build</span></li>
     <li>Server suites are run by the runner and reported to GitHub as checks <span class="tag b">Build</span></li>
     <li>User tests through the application's UI, with video and screenshots on failure <span class="tag r">Reuse: Playwright</span></li>

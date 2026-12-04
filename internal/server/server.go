@@ -18,17 +18,29 @@ func New(store *model.Store) http.Handler {
 		writeJSON(w, http.StatusOK, store.Projects())
 	})
 
-	// Move a requirement to a gate, or out of the pipeline with an empty gateId.
+	// Move a requirement to a gate, or out of the pipeline with an empty
+	// gateId. A test suite also says which runner it will run on.
 	mux.HandleFunc("POST /api/projects/{project}/move", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			RequirementID string `json:"requirementId"`
 			GateID        string `json:"gateId"`
-			Index         int    `json:"index"`
+			RunsOn        string `json:"runsOn"`
 		}
 		if !readJSON(w, r, &body) {
 			return
 		}
-		reply(w)(store.Move(r.PathValue("project"), body.RequirementID, body.GateID, body.Index))
+		reply(w)(store.Move(r.PathValue("project"), body.RequirementID, body.GateID, body.RunsOn))
+	})
+
+	// Move an action to the runner that will carry it out.
+	mux.HandleFunc("POST /api/projects/{project}/actions/{action}", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			RunsOn string `json:"runsOn"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+		reply(w)(store.Place(r.PathValue("project"), r.PathValue("action"), body.RunsOn))
 	})
 
 	// Add an approval or an AI review to a gate.
@@ -41,17 +53,6 @@ func New(store *model.Store) http.Handler {
 			return
 		}
 		reply(w)(store.Add(r.PathValue("project"), body.GateID, body.Kind))
-	})
-
-	// Change where a suite runs.
-	mux.HandleFunc("PATCH /api/projects/{project}/requirements/{requirement}", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			RunsOn string `json:"runsOn"`
-		}
-		if !readJSON(w, r, &body) {
-			return
-		}
-		reply(w)(store.SetRunsOn(r.PathValue("project"), r.PathValue("requirement"), body.RunsOn))
 	})
 
 	mux.Handle("GET /", http.FileServerFS(web.Files))

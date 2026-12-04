@@ -72,62 +72,153 @@ h2 { font-size: 1rem; }
   background: var(--waiting-bg); padding: 2px 9px; border-radius: 999px;
 }
 
-main { padding: 24px 20px 80px; max-width: 1500px; margin: 0 auto; }
+main { padding: 24px 20px 80px; }
 section + section { margin-top: 36px; }
 .section-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .hint { color: var(--muted); margin: 6px 0 16px; max-width: 70ch; }
 
-/* Pipeline */
+/* Pipeline: a grid with the steps as columns and the runners as layers */
+.pipeline-wrap {
+  border: 1px solid var(--line); border-radius: 14px;
+  background: var(--surface); overflow: hidden;
+}
 .pipeline {
-  display: flex; align-items: stretch; gap: 0;
-  overflow-x: auto; padding: 4px 2px 14px;
+  display: grid; overflow-x: auto; position: relative;
+  cursor: grab; user-select: none;
+  scrollbar-width: none; /* the map below is the scroll bar */
 }
-.stage {
-  flex: 0 0 176px;
-  background: var(--surface); border: 1px solid var(--line);
-  border-radius: var(--radius); padding: 12px;
-  display: flex; flex-direction: column; gap: 4px;
-  align-self: flex-start;
-}
-.stage-name { font-weight: 650; }
-.stage-version { font-family: var(--mono); font-size: 0.85rem; }
-.stage-url { color: var(--muted); font-size: 0.78rem; overflow-wrap: anywhere; }
-.stage-items { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.pipeline::-webkit-scrollbar { display: none; }
 
-.link {
-  flex: 0 0 22px; align-self: flex-start; margin-top: 22px;
-  height: 2px; background: var(--line);
+/* The scroll bar: a small map of the pipeline with the visible part as thumb */
+.minimap {
+  position: relative; height: 46px;
+  border-top: 1px solid var(--line); background: var(--sunken);
+  cursor: pointer; user-select: none; touch-action: none;
 }
-
-.gate {
-  flex: 0 0 236px;
-  border: 1.5px dashed var(--line); border-radius: var(--radius);
-  background: var(--sunken);
-  display: flex; flex-direction: column;
+/* Like the pipeline, the map has environments on top and the work below. */
+.mini { position: absolute; top: 28px; bottom: 8px; pointer-events: none; }
+.mini-env {
+  top: 5px; bottom: 25px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 4px;
+  font-size: 0.56rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--muted); line-height: 14px; text-align: center;
+  overflow: hidden; white-space: nowrap;
 }
-.gate.focus { border-style: solid; border-color: var(--ink); }
-.gate-head { padding: 10px 12px 6px; }
-.gate-label {
-  font-size: 0.68rem; font-weight: 700; letter-spacing: 0.09em;
+.mini-action {
+  background: var(--muted); opacity: 0.55;
+  clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 50%, calc(100% - 6px) 100%, 0 100%);
+}
+.mini-gate-frame { top: 25px; bottom: 5px; border: 1.5px dashed var(--muted); border-radius: 4px; }
+.minimap-thumb {
+  position: absolute; top: 2px; bottom: 2px;
+  border: 2px solid var(--ink); border-radius: 9px;
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  cursor: grab;
+}
+.minimap-thumb:hover { background: color-mix(in srgb, var(--ink) 15%, transparent); }
+.minimap.holding, .minimap.holding .minimap-thumb { cursor: grabbing; }
+[hidden] { display: none !important; }
+/* The divide between where the software lives and who does the work. */
+.divide { background: var(--bg); border-block: 1px solid var(--line); }
+.runner-stripe { border-top: 1px solid var(--line); }
+.band, .runner {
+  position: sticky; left: 0; z-index: 3;
+  background: var(--surface); border-right: 1px solid var(--line);
+  padding: 12px 16px 12px 14px;
+}
+.band {
+  font-size: 0.66rem; font-weight: 700; letter-spacing: 0.09em;
   text-transform: uppercase; color: var(--muted);
 }
-.gate-name { font-weight: 650; }
-.gate-state { margin-top: 4px; }
-.gate-list {
-  flex: 1; min-height: 54px;
-  display: flex; flex-direction: column; gap: 6px;
-  padding: 6px 8px;
+.runner { border-top: 1px solid var(--line); }
+.runner-name { font-weight: 650; white-space: nowrap; }
+.runner-detail { color: var(--muted); font-size: 0.8rem; }
+
+.step-label {
+  font-size: 0.66rem; font-weight: 700; letter-spacing: 0.09em;
+  text-transform: uppercase; color: var(--muted);
 }
-.gate-empty { color: var(--muted); font-size: 0.85rem; padding: 8px 4px; }
-.gate-add { display: flex; gap: 6px; padding: 4px 8px 10px; }
+
+.env {
+  align-self: end; justify-self: center; margin: 12px 6px 6px; width: 132px;
+  background: var(--bg); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 8px 10px;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.env.source { justify-self: end; }
+.env-name { font-weight: 650; }
+.env-version { font-family: var(--mono); font-size: 0.85rem; }
+.env-url { color: var(--muted); font-size: 0.78rem; overflow-wrap: anywhere; }
+
+/* An action points onward: it is something that happens, not a place. */
+.action {
+  align-self: start; justify-self: center; margin: 10px 6px; z-index: 1;
+  background: var(--accent); color: var(--accent-ink);
+  padding: 6px 22px 7px 10px; max-width: 132px; font-size: 0.86rem;
+  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 50%, calc(100% - 14px) 100%, 0 100%);
+  border-radius: 6px 0 0 6px;
+}
+.action[draggable="true"] { cursor: grab; }
+.action.fixed { cursor: default; }
+.action.dragging { opacity: 0.35; }
+.action .step-label { color: inherit; opacity: 0.65; }
+.action-name { font-weight: 650; line-height: 1.25; display: block; }
+.action-detail { display: block; font-size: 0.74rem; opacity: 0.7; line-height: 1.25; margin-top: 2px; }
+.acell { margin: 4px; border-radius: 6px; }
+
+/* An arrow across the divide: down with the pull request, up with a deploy. */
+.flow {
+  justify-self: center; width: 14px; position: relative; z-index: 2;
+  color: var(--muted);
+}
+.flow.blocked { color: var(--failed); }
+.flow.ready { color: var(--passed); }
+.flow::before { content: ""; position: absolute; left: 6px; width: 2px; background: currentColor; }
+.flow::after { content: ""; position: absolute; left: 1px; border: 6px solid transparent; }
+.flow.up::before { top: 6px; bottom: -10px; }
+.flow.up::after { top: -4px; border-top-width: 0; border-bottom: 10px solid currentColor; }
+.flow.down::before { top: -6px; bottom: -2px; }
+.flow.down::after { bottom: -10px; border-bottom-width: 0; border-top: 10px solid currentColor; }
+
+/* A gate is a column: its head in the pipeline, a cell on every runner. */
+.gate-frame {
+  margin: 8px 4px;
+  border: 1.5px dashed var(--muted); border-radius: var(--radius);
+  background: var(--sunken);
+}
+.gate-frame.focus { border-style: solid; border-color: var(--ink); }
+.gate-head { margin: 8px 4px 0; padding: 10px 12px 8px; border-radius: var(--radius) var(--radius) 0 0; }
+.gate-name { font-weight: 650; }
+.gate-against { color: var(--muted); font-size: 0.78rem; white-space: nowrap; }
+.gate-waiting { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }
+.gate-people { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.gate-people:empty { display: none; }
+.gate-add { display: flex; gap: 6px; margin-top: 8px; }
 .gate-add button {
   border: 1px dashed var(--line); background: none; color: var(--muted);
   border-radius: 7px; padding: 3px 8px; font-size: 0.8rem;
 }
 .gate-add button:hover { color: var(--ink); border-color: var(--ink); }
 
-.drop-active { outline: 2px solid var(--drop); outline-offset: -2px; }
-.drop-line { height: 3px; border-radius: 2px; background: var(--drop); flex: 0 0 3px; }
+.cell {
+  margin: 0 6px; padding: 6px;
+  border-top: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.cell:last-of-type { margin-bottom: 10px; }
+/* A runner this step cannot use. */
+.cell.off, .acell.off {
+  background: repeating-linear-gradient(135deg, transparent 0 6px, var(--line) 6px 7px);
+  opacity: 0.55;
+}
+.can-drop { outline: 1.5px dashed var(--drop); outline-offset: -3px; border-radius: 6px; }
+.drop-active.drop-active {
+  outline: 2px solid var(--drop); outline-offset: -3px; border-radius: 6px;
+  background: var(--running-bg);
+}
+
+.pipeline.sliding { cursor: grabbing; }
+.pipeline button { cursor: pointer; }
 
 /* Requirement cards */
 .card {
@@ -144,25 +235,15 @@ section + section { margin-top: 36px; }
   font-size: 0.68rem; font-weight: 700;
   background: var(--sunken); color: var(--muted);
 }
-.card-name { font-weight: 600; overflow-wrap: anywhere; flex: 1; }
+.card-name { font-weight: 600; white-space: nowrap; flex: 1; }
 .card.suite .card-name { font-family: var(--mono); font-size: 0.88rem; }
+.card.suite { padding: 6px 9px; }
 .card-remove {
   border: 0; background: none; color: var(--muted);
   padding: 0 4px; border-radius: 4px; line-height: 1.2; font-size: 1rem;
 }
 .card-remove:hover { color: var(--failed); background: var(--failed-bg); }
-.card-detail { color: var(--muted); font-size: 0.8rem; margin-top: 3px; }
-.runs-on {
-  display: flex; margin-top: 7px;
-  border: 1px solid var(--line); border-radius: 6px; overflow: hidden;
-}
-.runs-on button {
-  flex: 1; border: 0; background: none; padding: 2px 0;
-  font-size: 0.76rem; color: var(--muted);
-}
-.runs-on button + button { border-left: 1px solid var(--line); }
-.runs-on button:hover { background: var(--sunken); }
-.runs-on button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+.card-detail { color: var(--muted); font-size: 0.8rem; margin-top: 2px; white-space: nowrap; }
 .card-status { margin-top: 7px; font-size: 0.8rem; }
 .card.st-failed { border-color: var(--failed); }
 .card.st-passed { border-color: var(--passed); }
@@ -170,14 +251,14 @@ section + section { margin-top: 36px; }
 .card.st-waiting { border-color: var(--waiting); }
 
 /* Tray */
-.tray-wrap { margin-top: 6px; }
+.tray-wrap { margin-top: 16px; }
 .tray-wrap h2 { font-size: 0.85rem; color: var(--muted); font-weight: 600; margin-bottom: 6px; }
 .tray {
   display: flex; flex-wrap: wrap; gap: 6px; min-height: 58px;
   border: 1.5px dashed var(--line); border-radius: var(--radius);
   padding: 8px; align-items: flex-start;
 }
-.tray .card { width: 220px; }
+.tray .card { min-width: 170px; }
 .tray-empty { color: var(--muted); font-size: 0.85rem; padding: 8px 4px; }
 
 /* Status pills */
@@ -193,8 +274,8 @@ section + section { margin-top: 36px; }
 .pill.waiting { color: var(--waiting); background: var(--waiting-bg); }
 
 .chip {
-  display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  border: 1px solid var(--line); background: var(--bg);
+  display: inline-flex; align-items: center; gap: 6px;
+  border: 1px solid var(--line); background: var(--surface);
   border-radius: 7px; padding: 3px 7px;
   font-family: var(--mono); font-size: 0.78rem; text-align: left;
 }

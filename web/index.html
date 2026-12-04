@@ -23,8 +23,11 @@
       <h1 id="project-name"></h1>
       <span id="project-repo" class="muted"></span>
     </div>
-    <p class="hint">Drag a test to another gate to change when it must pass. Use Local, Server or GitHub to change where it runs.</p>
-    <div id="pipeline" class="pipeline"></div>
+    <p class="hint">Environments on top, the runners that do the work below. Drag a test or an action to the runner that should carry it out; arrows show where code comes from and where a deploy delivers it.</p>
+    <div class="pipeline-wrap">
+      <div id="pipeline" class="pipeline"></div>
+      <div id="minimap" class="minimap" hidden></div>
+    </div>
     <div class="tray-wrap">
       <h2>Not in the pipeline</h2>
       <div id="tray" class="tray"></div>
