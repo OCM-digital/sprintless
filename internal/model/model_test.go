@@ -318,13 +318,39 @@ func TestPlaceAction(t *testing.T) {
 	}
 }
 
+// A test added on a change exists only on that change's branch until it is
+// merged. After that it can be put in a gate, and is then no longer new.
+func TestNewSuiteWaitsForItsChange(t *testing.T) {
+	s := NewDemoStore()
+	if _, err := s.Move("webshop", "search", "to-staging", RunnerSprintless); !errors.Is(err, ErrInvalid) {
+		t.Errorf("unmerged suite into a gate: err = %v", err)
+	}
+	// Empty the gate before merge, so the pull request that adds it is merged.
+	for _, id := range []string{"integration", "e2e-smoke", "pr-review"} {
+		if _, err := s.Move("webshop", id, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, err := s.Move("webshop", "search", "to-staging", RunnerSprintless)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := req(t, v, "to-staging", "search"); got.AddedBy != "" || got.RunsOn != RunnerSprintless {
+		t.Errorf("search in to-staging = %+v", got)
+	}
+	// The other new suite belongs to a change that is still local.
+	if _, err := s.Move("webshop", "wishlist", "to-staging", RunnerSprintless); !errors.Is(err, ErrInvalid) {
+		t.Errorf("suite of a local change into a gate: err = %v", err)
+	}
+}
+
 func TestMoveOutOfPipeline(t *testing.T) {
 	s := NewDemoStore()
 	v, err := s.Move("webshop", "load", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(v.Unassigned); n != 3 || v.Unassigned[2].ID != "load" || v.Unassigned[2].RunsOn != "" {
+	if n := len(v.Unassigned); n != 5 || v.Unassigned[4].ID != "load" || v.Unassigned[4].RunsOn != "" {
 		t.Errorf("unassigned = %+v, want load added", v.Unassigned)
 	}
 	// An approval is kept too, until it is deleted.
@@ -332,7 +358,7 @@ func TestMoveOutOfPipeline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(v.Unassigned) != 4 || len(gateOf(t, v, "to-prod").Requirements) != 0 {
+	if len(v.Unassigned) != 6 || len(gateOf(t, v, "to-prod").Requirements) != 0 {
 		t.Errorf("approval was not taken out: %+v", v)
 	}
 	// With nothing left to ask for, the gate lets the release through.
@@ -362,11 +388,11 @@ func TestAddAndDelete(t *testing.T) {
 	s := NewDemoStore()
 	before := len(webshop(t, s).Unassigned)
 
-	v, err := s.Add("webshop", Requirement{Kind: KindSuite, Name: " checkout ", Duration: "5 min", Detail: "ignored"})
+	v, err := s.Add("webshop", Requirement{Kind: KindSuite, Name: " checkout ", Duration: "5 min", Detail: " The checkout flow "})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.Unassigned[before]; got.ID != "checkout" || got.Name != "checkout" || got.Detail != "" || got.Duration != "5 min" {
+	if got := v.Unassigned[before]; got.ID != "checkout" || got.Name != "checkout" || got.Detail != "The checkout flow" || got.Duration != "5 min" {
 		t.Errorf("new test = %+v", got)
 	}
 	v, err = s.Add("webshop", Requirement{Kind: KindApproval, Name: "Security sign-off", Detail: "Anna"})

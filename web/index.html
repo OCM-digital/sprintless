@@ -35,16 +35,15 @@
       <div id="minimap" class="minimap" hidden></div>
       <div id="tray-wrap" class="tray-wrap">
         <div class="tray-head">
-          <h2>Not in the pipeline</h2>
+          <h2>Not in a gate</h2>
           <span class="tray-hint">
-            Drag a test, a review, an approval or an action to the runner that should do it.
+            Every test in the Makefile can be run by hand. Drag one to a gate to make it required there.
             <span class="legend">
               <span><b class="card-kind suite">T</b> Test</span>
               <span><b class="card-kind review">AI</b> AI review</span>
               <span><b class="card-kind approval">A</b> Approval</span>
             </span>
           </span>
-          <button data-add="suite">+ Test</button>
           <button data-add="review">+ AI review</button>
           <button data-add="approval">+ Approval</button>
         </div>

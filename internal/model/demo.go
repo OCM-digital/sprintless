@@ -80,6 +80,9 @@ func NewDemoStore() *Store {
 		Unassigned: []Requirement{
 			suite("visual", "", "9 min"),
 			suite("accessibility", "", "3 min"),
+			// Added to the Makefile on changes that are not merged yet.
+			{ID: "wishlist", Kind: KindSuite, Name: "wishlist", Duration: "20 s", Detail: "Saving, removing and sharing wishlists", AddedBy: "wishlist"},
+			{ID: "search", Kind: KindSuite, Name: "search", Duration: "1 min", Detail: "Search results and their order", AddedBy: "pr-215"},
 		},
 		Items: []Item{
 			{ID: "wishlist", Kind: "branch", Title: "Wishlist page", Ref: "wishlist-page", Owner: "Anna", About: "Customers can save products for later.", Unsynced: "2 files changed, 1 commit not pushed", Gate: "open-pr", Results: map[string]Result{

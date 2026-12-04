@@ -59,6 +59,11 @@ const (
 )
 
 // Requirement is one thing a gate demands.
+//
+// A suite is a `make test-<name>` target. Nobody types suites into
+// Sprintless: the Makefile is where they are defined, and they are found
+// there. A developer adds one on a change; when the change is merged it is
+// there for everyone, in no gate until someone puts it in one.
 type Requirement struct {
 	ID       string `json:"id"`
 	Kind     string `json:"kind"`
@@ -66,6 +71,10 @@ type Requirement struct {
 	RunsOn   string `json:"runsOn,omitempty"`   // runner ID, in a gate only
 	Detail   string `json:"detail,omitempty"`   // approver, or agent and model
 	Duration string `json:"duration,omitempty"` // typical run time, suites only
+	// The change that added this suite to the Makefile. Until that change is
+	// merged the suite only exists on its branch, so it cannot be put in a
+	// gate. Once it is in a gate it is no longer new, and this is cleared.
+	AddedBy string `json:"addedBy,omitempty"`
 }
 
 // Step is an environment, an action or a gate.
@@ -464,9 +473,12 @@ func (s *Store) Move(projectID, reqID, gateID, runsOn string) (ProjectView, erro
 	if g != nil && !p.canPlace(g, runsOn, kind) {
 		return ProjectView{}, fmt.Errorf("That cannot be on %q in the gate %q: %w", runsOn, g.Name, ErrInvalid)
 	}
+	if by := p.unmerged(reqID); g != nil && by != nil {
+		return ProjectView{}, fmt.Errorf("That test only exists on the change %q. It can be put in a gate once the change is merged: %w", by.Title, ErrInvalid)
+	}
 	r, _ := p.take(reqID)
 	if g != nil {
-		r.RunsOn = runsOn
+		r.RunsOn, r.AddedBy = runsOn, ""
 		g.Requirements = append(slices.Clone(g.Requirements), r)
 	} else {
 		r.RunsOn = ""
@@ -582,6 +594,22 @@ func (p *Project) feature(id string) *Feature {
 	return nil
 }
 
+// unmerged returns the change a requirement was added by, if that change has
+// not been merged yet. Until then the suite is not on the main branch.
+func (p *Project) unmerged(reqID string) *Item {
+	for _, r := range p.Unassigned {
+		if r.ID != reqID || r.AddedBy == "" {
+			continue
+		}
+		for i := range p.Items {
+			if it := &p.Items[i]; it.ID == r.AddedBy && it.Kind != "release" {
+				return it
+			}
+		}
+	}
+	return nil
+}
+
 // Approve records a person's approval of an item at the gate it is waiting at.
 func (s *Store) Approve(projectID, itemID, reqID string) (ProjectView, error) {
 	s.mu.Lock()
@@ -656,7 +684,7 @@ func (s *Store) Add(projectID string, r Requirement) (ProjectView, error) {
 		if _, exists := p.kind(r.Name); exists {
 			return ProjectView{}, fmt.Errorf("There is already a test called %q: %w", r.Name, ErrInvalid)
 		}
-		r.ID, r.Detail = r.Name, ""
+		r.ID = r.Name
 	case KindApproval, KindReview:
 		if r.Name == "" {
 			return ProjectView{}, fmt.Errorf("It needs a name: %w", ErrInvalid)

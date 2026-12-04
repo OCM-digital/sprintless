@@ -110,6 +110,8 @@
     <li>Deploy to an environment by choosing it visually in the website, or automatically once a gate passes <span class="tag b">Build</span></li>
     <li>A change is what moves through the pipeline: a developer starts it with a name and the features it covers, and it keeps that name as a branch, a pull request and a version <span class="tag b">Build</span></li>
     <li>The <code>sprintless</code> tool on each developer machine reports which change is checked out and whether it is clean, meaning the machine matches the branch on GitHub <span class="tag b">Build</span></li>
+    <li>Tests are never typed into Sprintless. A developer adds a <code>test-&lt;name&gt;</code> target to the Makefile on a change; it shows on that change, and after the merge it appears for everyone, in no gate until someone places it <span class="tag b">Build</span></li>
+    <li>Developers choose which checks run before a pull request; the gates after that belong to DevOps <span class="tag b">Build</span></li>
     <li><code>main</code> is protected: nothing gets in except through a pull request that passed the gate before merge <span class="tag r">Reuse: GitHub branch protection</span></li>
     <li>What waits at a gate goes through by itself once everything the gate asks for is met, and the website shows it move on to the next gate <span class="tag b">Build</span></li>
     <li>Version numbers are given by Sprintless when a pull request is merged, in the order they are merged; developers never pick one <span class="tag b">Build</span></li>

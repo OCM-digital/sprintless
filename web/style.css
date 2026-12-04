@@ -281,6 +281,11 @@ main {
 .gate-item-meta { color: var(--muted); font-size: 0.78rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gate-item-ref { font-family: var(--mono); }
 .sync { font-size: 0.74rem; font-weight: 650; }
+.adds { font-size: 0.74rem; font-weight: 650; color: var(--suite); font-family: var(--mono); }
+.new-mark {
+  font-size: 0.62rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--suite); background: var(--suite-bg); border-radius: 999px; padding: 1px 7px;
+}
 .sync::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 5px; vertical-align: 1px; }
 .sync.clean { color: var(--passed); }
 .sync.dirty { color: var(--waiting); }

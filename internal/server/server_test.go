@@ -35,7 +35,7 @@ func TestAPI(t *testing.T) {
 		t.Fatalf("move: %d %s", rec.Code, rec.Body)
 	}
 	merge := p.Steps[5]
-	if last := merge.Requirements[len(merge.Requirements)-1]; merge.ID != "merge" || last.ID != "visual" || last.RunsOn != "github" || len(p.Unassigned) != 1 {
+	if last := merge.Requirements[len(merge.Requirements)-1]; merge.ID != "merge" || last.ID != "visual" || last.RunsOn != "github" || len(p.Unassigned) != 3 {
 		t.Errorf("visual was not moved into merge: %+v", merge)
 	}
 

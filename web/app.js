@@ -40,6 +40,7 @@ const has = (...roles) => roles.some((r) => state.roles.has(r));
 const can = {
   start: () => has("developer", "admin"), // start a change
   pipeline: () => has("devops", "admin"), // change the pipeline and where things run
+  local: () => has("developer", "devops", "admin"), // choose which checks run before a pull request
   approve: () => has("owner", "admin"), // approve what waits at a gate
 };
 const TABS = { pipeline: "Pipeline", requirements: "Requirements" };
@@ -164,13 +165,20 @@ function makeDropTarget(zone, accepts, drop) {
 
 // ---- Requirement cards ----
 
-// card draws one requirement. inTray is true under "Not in the pipeline".
-function card(req, check, inTray) {
+// card draws one requirement. where says what it is in: a "gate", the
+// "local" checks or the "tray" of what is not in the pipeline. Developers
+// may move things between the last two; gates are for those who own the pipeline.
+function card(req, check, where = "gate") {
+  const inTray = where === "tray";
+  const movable = can.pipeline() || (where !== "gate" && can.local());
+  const removable = inTray ? can.pipeline() : movable;
+  // A suite that a merged change added, and nobody has put in a gate yet.
+  const addedBy = req.addedBy && project().items.find((i) => i.id === req.addedBy);
   const el = h(
     "div",
     {
       class: `card ${req.kind}${check ? ` st-${check.status}` : ""}`,
-      draggable: can.pipeline() ? "true" : null,
+      draggable: movable ? "true" : null,
       "data-req": req.id,
       ondragstart: (e) => startDrag(el, e, { id: req.id, kind: req.kind }),
       ondragend: () => endDrag(el),
@@ -180,12 +188,13 @@ function card(req, check, inTray) {
       { class: "card-top" },
       h("span", { class: "card-kind", title: KIND_TITLE[req.kind] }, KIND_MARK[req.kind]),
       h("span", { class: "card-name" }, req.name),
-      can.pipeline() &&
+      addedBy && h("span", { class: "new-mark", title: `Added by the change “${addedBy.title}”, and in no gate yet` }, "New"),
+      removable &&
         h(
         "button",
         {
           class: "card-remove",
-          title: inTray ? "Delete" : "Take out of the pipeline",
+          title: inTray ? "Delete" : "Take out of the gate",
           "aria-label": `${inTray ? "Delete" : "Take out"} ${req.name}`,
           onclick: () =>
             inTray ? change("DELETE", `/requirements/${req.id}`) : change("POST", "/move", { requirementId: req.id, gateId: "" }),
@@ -196,6 +205,7 @@ function card(req, check, inTray) {
   );
   if (req.kind === "suite") {
     el.append(h("div", { class: "card-detail" }, `make test-${req.name}`, req.duration ? ` · ${req.duration}` : ""));
+    if (req.detail) el.title = req.detail;
   } else if (req.detail) {
     el.append(h("div", { class: "card-detail" }, req.detail));
   }
@@ -341,6 +351,17 @@ function itemEl(i) {
         i.owner && ` · ${i.owner}`,
         i.features.length > 0 && ` · ${i.features.map((f) => f.ref).join(" ")}`
       ),
+      // Tests this change adds to the Makefile. They exist only on its branch until it is merged.
+      i.kind !== "release" &&
+        project()
+          .unassigned.filter((r) => r.addedBy === i.id)
+          .map((r) =>
+            h(
+              "span",
+              { class: "adds", title: `make test-${r.name} is new in this change. It can be put in a gate once the change is merged.` },
+              `Adds test-${r.name}`
+            )
+          ),
       // A local change is clean when the machine has nothing the branch on GitHub lacks.
       i.kind === "branch" &&
         (i.unsynced
@@ -362,11 +383,11 @@ function localEl(p, gate, runner, env) {
   const list = h(
     "div",
     { class: "local-checks" },
-    (gate.requirements || []).map((r) => card(r, checks[r.id]))
+    (gate.requirements || []).map((r) => card(r, checks[r.id], "local"))
   );
   makeDropTarget(
     list,
-    (drag) => drag.kind !== "action" && canPlace(gate, runner, drag.kind),
+    (drag) => can.local() && drag.kind !== "action" && canPlace(gate, runner, drag.kind),
     (drag) => change("POST", "/move", { requirementId: drag.id, gateId: gate.id, runsOn: runner.id })
   );
   // Only a developer has a machine of their own here. Everyone else sees
@@ -430,7 +451,7 @@ function localEl(p, gate, runner, env) {
           h("div", { class: "gate-items" }, changes.length ? changes.map(itemEl) : h("div", { class: "local-empty" }, "Nobody is working on a change right now.")),
         ],
     // The checks are shown to those who run them and those who set them up.
-    (developer || can.pipeline()) && [h("div", { class: "step-label" }, "Checks before a pull request"), list]
+    can.local() && [h("div", { class: "step-label" }, "Checks before a pull request"), list]
   );
   el.dataset.step = "local";
   el.dataset.name = developer ? "Local" : "In development";
@@ -492,7 +513,7 @@ function gateEls(gate, column, p) {
     if (usable) {
       makeDropTarget(
         cell,
-        (drag) => drag.kind !== "action" && canPlace(gate, runner, drag.kind),
+        (drag) => can.pipeline() && drag.kind !== "action" && canPlace(gate, runner, drag.kind),
         (drag) => change("POST", "/move", { requirementId: drag.id, gateId: gate.id, runsOn: runner.id })
       );
     }
@@ -603,10 +624,14 @@ function renderPipeline(whole) {
   travel(pipeline, was);
 
   const tray = document.getElementById("tray");
+  // A suite added on a change that is not merged yet only exists on its
+  // branch, so it is shown on that change and not here.
+  const merged = (r) => !r.addedBy || p.items.find((i) => i.id === r.addedBy)?.kind === "release";
+  const loose = p.unassigned.filter(merged);
   tray.replaceChildren(
-    ...(p.unassigned.length
-      ? p.unassigned.map((r) => card(r, null, true))
-      : [h("div", { class: "tray-empty" }, "Everything is in the pipeline. Drop something here to take it out.")])
+    ...(loose.length
+      ? loose.map((r) => card(r, null, "tray"))
+      : [h("div", { class: "tray-empty" }, "Everything is in a gate. Drop something here to take it out.")])
   );
 }
 
@@ -760,7 +785,8 @@ function render() {
     return;
   }
   // Only those who may change the pipeline get the tools for it.
-  for (const el of document.querySelectorAll("[data-add], .tray-hint")) el.hidden = !can.pipeline();
+  for (const el of document.querySelectorAll("[data-add]")) el.hidden = !can.pipeline();
+  document.querySelector(".tray-hint").hidden = !can.local();
   renderPipeline(p);
 }
 
@@ -796,13 +822,6 @@ makeDropTarget(
 // ---- Adding a test, an AI review or an approval ----
 
 const FORMS = {
-  suite: {
-    title: "Add a test",
-    fields: [
-      { name: "name", label: "Name", placeholder: "checkout", note: "Runs make test-<name>. Lower-case letters, digits and dashes.", required: true },
-      { name: "duration", label: "Usually takes", placeholder: "5 min" },
-    ],
-  },
   review: {
     title: "Add an AI review",
     fields: [
@@ -850,7 +869,7 @@ function openForm(kind) {
         f.note && h("small", {}, f.note)
       )
     ),
-    h("p", { class: "form-note" }, "It lands under “Not in the pipeline”. Drag it to a gate from there."),
+    h("p", { class: "form-note" }, "It lands under “Not in a gate”. Drag it to a gate from there."),
     error,
     h(
       "div",
