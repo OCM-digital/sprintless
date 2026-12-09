@@ -21,12 +21,15 @@ const state = {
   projects: [],
   projectId: null, // from the address: /webshop
   tab: "pipeline", // which view is open, from the address: /webshop/requirements
-  // Development mode: there is no login yet, so who you are and which roles
-  // you have are picked in the top bar.
+  page: null, // a page that belongs to no project, from the address: /-/administration
+  demo: false, // the projects are made up
+  // Who is signed in, and what they may do: {login, org, name, admin, roles}.
+  // On a server nobody signs in to (login is false) you are its first person
+  // and may do everything.
+  me: { login: false, admin: true, roles: [] },
   people: [], // everyone, with their machines
-  user: load("sprintless.user", null),
+  user: null,
   machines: load("sprintless.machines", {}), // the machine each person is sitting at
-  roles: new Set(load("sprintless.roles", ["admin"])),
   itemId: null, // the item whose results are shown on the pipeline
   drag: null, // what is being dragged: {id, kind}, kind being a requirement kind or "action"
 };
@@ -34,15 +37,29 @@ const state = {
 const KIND_MARK = { suite: "T", approval: "A", review: "AI" };
 const KIND_TITLE = { suite: "Test suite", approval: "Approval by a person", review: "Review by an AI agent" };
 const STATE_LABEL = { blocked: "Blocked", running: "Running", waiting: "Waiting", ready: "Ready to move on", done: "Live" };
-const ROLES = { developer: "Developer", devops: "DevOps", owner: "Product owner", admin: "Administrator" };
-// What the roles that are switched on allow. An administrator may do it all.
-const has = (...roles) => roles.some((r) => state.roles.has(r));
+const ROLES = { developer: "Developer", devops: "DevOps", owner: "Product owner" };
+// What your roles allow. An administrator hands them out and may do it all.
+const has = (...roles) => state.me.admin || roles.some((r) => state.me.roles.includes(r));
 const can = {
-  start: () => has("developer", "admin"), // start a change
-  pipeline: () => has("devops", "admin"), // change the pipeline and where things run
-  local: () => has("developer", "devops", "admin"), // choose which checks run before a pull request
-  approve: () => has("owner", "admin"), // approve what waits at a gate
+  start: () => has("developer"), // start a change
+  pipeline: () => has("devops"), // change the pipeline and where things run
+  local: () => has("developer", "devops"), // choose which checks run before a pull request
+  add: () => state.me.admin && !state.demo, // add a project
 };
+// An approval is given by the person it names, or by anyone with the role it
+// names. On a server nobody signs in to, anyone may.
+const mayApprove = (c) => !state.me.login || (c.user ? c.user === state.user : has(c.role || "owner"));
+// Who gives an approval, in words.
+const approver = (r) => r.user || ROLES[r.role || "owner"];
+// The make commands every project answers to.
+const CONTRACT = [
+  ["setup", "make setup", "Installs the pinned tools and the dependencies"],
+  ["up", "make up", "Runs the project locally"],
+  ["test-<name>", "make test-<name>", "Runs one test suite; there can be any number of them"],
+  ["package", "make package", "Builds what gets deployed"],
+];
+// The topic a template repository carries on GitHub when it is made for Sprintless.
+const TEMPLATE_TOPIC = "sprintless-template";
 const TABS = { pipeline: "Pipeline", requirements: "Requirements" };
 const FEATURE_STATUS = { todo: ["waiting", "To do"], doing: ["running", "In progress"], done: ["passed", "Done"] };
 const STATUS_LABEL = { passed: "Passed", failed: "Failed", running: "Running", waiting: "Waiting" };
@@ -62,6 +79,33 @@ function h(tag, attrs, ...children) {
   return el;
 }
 
+// slug is a text as a name of small letters, digits and hyphens.
+const slug = (text) =>
+  text
+    .toLowerCase()
+    .replace(/[\s_]+/g, "-")
+    .replace(/[^a-z0-9-]/g, "")
+    .replace(/-{2,}/g, "-")
+    .replace(/^-/, "");
+
+// asSlug keeps a field to such a name while it is typed in: capitals become
+// small, a space becomes a hyphen and what does not belong is left out. Use
+// it on every field that takes nothing else.
+function asSlug(input) {
+  input.addEventListener("input", () => {
+    // The caret stays after what was typed, also when the text gets shorter.
+    const at = slug(input.value.slice(0, input.selectionStart)).length;
+    input.value = slug(input.value);
+    input.setSelectionRange(at, at);
+  });
+  return input;
+}
+
+// fill replaces what an element holds, skipping what is not there, as h does.
+function fill(el, ...children) {
+  el.replaceChildren(...children.flat(Infinity).filter((child) => child != null && child !== false));
+}
+
 async function api(method, path, body) {
   const res = await fetch(path, {
     method,
@@ -69,6 +113,8 @@ async function api(method, path, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
+  // Signed out since the page was opened, here or by the server.
+  if (res.status === 401) showSignIn();
   if (!res.ok) throw new Error(data.error || `The server answered ${res.status}`);
   return data;
 }
@@ -172,6 +218,7 @@ function card(req, check, where = "gate") {
   const inTray = where === "tray";
   const movable = can.pipeline() || (where !== "gate" && can.local());
   const removable = inTray ? can.pipeline() : movable;
+  const editable = req.kind === "approval" && can.pipeline();
   // A suite that a merged change added, and nobody has put in a gate yet.
   const addedBy = req.addedBy && project().items.find((i) => i.id === req.addedBy);
   const el = h(
@@ -180,6 +227,10 @@ function card(req, check, where = "gate") {
       class: `card ${req.kind}${check ? ` st-${check.status}` : ""}`,
       draggable: movable ? "true" : null,
       "data-req": req.id,
+      // A test opens on how it went the latest times it ran, an approval on
+      // who gives it.
+      title: req.kind === "suite" ? "See the latest runs" : editable ? "Change who approves" : null,
+      onclick: req.kind === "suite" ? (e) => e.target.closest("button") || openRuns(req) : editable ? (e) => e.target.closest("button") || openForm("approval", req) : null,
       ondragstart: (e) => startDrag(el, e, { id: req.id, kind: req.kind }),
       ondragend: () => endDrag(el),
     },
@@ -205,7 +256,8 @@ function card(req, check, where = "gate") {
   );
   if (req.kind === "suite") {
     el.append(h("div", { class: "card-detail" }, `make test-${req.name}`, req.duration ? ` · ${req.duration}` : ""));
-    if (req.detail) el.title = req.detail;
+  } else if (req.kind === "approval") {
+    el.append(h("div", { class: "card-detail", title: req.user ? `Only ${req.user} can give it` : `Anyone with the role ${approver(req)} can give it` }, `Approves: ${approver(req)}`));
   } else if (req.detail) {
     el.append(h("div", { class: "card-detail" }, req.detail));
   }
@@ -217,7 +269,7 @@ function card(req, check, where = "gate") {
         pill(check.status, STATUS_LABEL[check.status]),
         req.kind === "approval" &&
           check.status === "waiting" &&
-          can.approve() &&
+          mayApprove(check) &&
           h(
             "button",
             { class: "approve", onclick: () => change("POST", `/items/${state.itemId}/approvals`, { requirementId: req.id }) },
@@ -269,10 +321,19 @@ function environmentEl(step, column) {
     "div",
     // A note means there are several of it, so it is drawn as a stack.
     { class: `env${step.detail ? " many" : ""}`, style: at(column, ENV_ROW) },
-    h("span", { class: "env-name" }, step.name),
+    h(
+      "span",
+      { class: "env-top" },
+      h("span", { class: "env-name" }, step.name),
+      // Only an environment that was added here can be taken out again.
+      step.branch &&
+        can.pipeline() &&
+        h("button", { class: "card-remove", title: "Take out of the pipeline", "aria-label": `Take ${step.name} out of the pipeline`, onclick: () => openRemoveEnvironment(step) }, "×")
+    ),
     step.detail && h("span", { class: "env-url" }, step.detail),
-    step.version && h("span", { class: "env-version" }, step.version),
-    step.url && h("span", { class: "env-url" }, step.url)
+    step.version && h("span", { class: "env-version", title: step.branch ? `The commit the branch ${step.branch} is at` : null }, step.version),
+    (step.branch || step.url) &&
+      h("span", { class: "env-url", title: step.branch ? `Deployed from the branch ${step.branch}` : null }, [step.branch && `Branch ${step.branch}`, step.url].filter(Boolean).join(" · "))
   );
 }
 
@@ -515,7 +576,7 @@ function gateEls(gate, column, p) {
       "div",
       { class: "gate-items" },
       waiting.map((i) =>
-        i.draft && (i.owner === state.user ? can.start() : has("admin"))
+        i.draft && (i.owner === state.user ? can.start() : state.me.admin)
           ? h(
               "div",
               { class: "change-row" },
@@ -647,6 +708,19 @@ function renderPipeline(whole) {
     parts.push(...els);
   });
 
+  // Those who own the pipeline can put another environment at its end.
+  if (can.pipeline()) {
+    tracks.push("64px", "264px");
+    parts.push(
+      h(
+        "button",
+        { class: "env new-env", style: at(tracks.length + 1, ENV_ROW), onclick: openEnvironmentForm },
+        h("span", { class: "env-name" }, "+ New environment"),
+        h("span", { class: "env-url" }, "A place to release to, behind a gate")
+      )
+    );
+  }
+
   // The last track takes whatever room is left, and at least what the last
   // environment needs to reach past its action.
   pipeline.style.gridTemplateColumns = `190px ${tracks.join(" ")} minmax(64px, 1fr)`;
@@ -695,7 +769,21 @@ function epicEl(epic, p) {
       return h(
         "div",
         { class: "feature" },
-        h("span", {}, h("span", { class: "feature-title" }, f.title), h("span", { class: "item-ref" }, f.ref), f.assignee && h("span", { class: "muted" }, ` · ${f.assignee}`)),
+        h(
+          "span",
+          {},
+          h("span", { class: "feature-title" }, f.title),
+          h("span", { class: "item-ref" }, f.ref),
+          assignees(f).length > 0 && h("span", { class: "muted" }, ` · ${assignees(f).join(", ")}`),
+          (f.type || f.priority || f.labels?.length > 0) &&
+            h(
+              "span",
+              { class: "feature-tags" },
+              f.type && h("span", { class: "tag", title: "Type" }, f.type),
+              f.priority && h("span", { class: "tag", title: "Priority" }, `Priority: ${f.priority}`),
+              (f.labels || []).map(labelEl)
+            )
+        ),
         // Where the feature is in the pipeline, if anything is carrying it.
         item
           ? h(
@@ -717,6 +805,87 @@ function epicEl(epic, p) {
   );
 }
 
+// Who an issue is assigned to. One read before there could be several only
+// names the first.
+const assignees = (f) => (f.assignees?.length ? f.assignees : f.assignee ? [f.assignee] : []);
+
+// labelEl draws a label with the colour it has on GitHub.
+function labelEl(label) {
+  return h("span", { class: "tag label" }, /^[0-9a-f]{6}$/i.test(label.color || "") && h("span", { class: "dot", style: `background: #${label.color}` }), label.name);
+}
+
+// openRequirementForm writes a requirement. It becomes an issue in the
+// project's repository on GitHub, with what GitHub lets an issue carry there:
+// assignees and labels, and the organization's types and priorities.
+async function openRequirementForm() {
+  const dialog = document.getElementById("dialog");
+  const projectId = state.projectId;
+  let options;
+  try {
+    options = await api("GET", `/api/projects/${projectId}/issue-options`);
+  } catch (err) {
+    return toast(err.message);
+  }
+  const error = h("p", { class: "form-error", role: "alert", hidden: true });
+  // Several can be picked, each by ticking it.
+  const picks = (name, label, items, draw, none) =>
+    h(
+      "div",
+      { class: "picks-field" },
+      h("div", { class: "form-label" }, label),
+      items.length
+        ? h("div", { class: "picks" }, items.map((item) => h("label", { class: "pick" }, h("input", { type: "checkbox", name, value: item.name ?? item }), draw(item))))
+        : h("small", {}, none)
+    );
+  // One or none can be picked. Where there is nothing to pick, nothing is asked.
+  const one = (name, label, items) =>
+    items.length > 0 &&
+    h("label", {}, h("span", {}, label), h("select", { name }, h("option", { value: "" }, "None"), items.map((item) => h("option", { value: item }, item))));
+  const submit = h("button", { type: "submit", class: "primary" }, "Create");
+  const el = h(
+    "form",
+    {
+      class: "requirement-form",
+      onsubmit: async (e) => {
+        e.preventDefault();
+        const data = new FormData(el);
+        const body = {
+          title: data.get("title"),
+          body: data.get("body"),
+          assignees: data.getAll("assignees"),
+          labels: data.getAll("labels"),
+          type: data.get("type") || "",
+          priority: data.get("priority") || "",
+        };
+        submit.disabled = true;
+        try {
+          const updated = await api("POST", `/api/projects/${projectId}/issues`, body);
+          state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
+          dialog.close();
+          render();
+        } catch (err) {
+          error.textContent = err.message;
+          error.hidden = false;
+        }
+        submit.disabled = false;
+      },
+    },
+    h("h2", {}, "New requirement"),
+    h("label", {}, h("span", {}, "Title"), h("input", { name: "title", placeholder: "Pay with a gift card at checkout", required: true, autocomplete: "off" })),
+    h("label", {}, h("span", {}, "Description"), h("textarea", { name: "body", rows: "5", placeholder: "What is needed, and how to tell that it is done." })),
+    picks("assignees", "Assignees", options.assignees, (name) => name, "Nobody can be assigned to it."),
+    picks("labels", "Labels", options.labels, labelEl, "The repository has no labels."),
+    h("div", { class: "form-pair" }, one("type", "Type", options.types), one("priority", "Priority", options.priorities)),
+    h("p", { class: "form-note" }, `It becomes an issue in ${project().repo}${state.demo ? "" : " on GitHub"}.`),
+    error,
+    h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), submit)
+  );
+  dialog.classList.add("wide");
+  dialog.replaceChildren(el);
+  dialog.showModal();
+  el.elements.title.focus();
+}
+
 function select(id) {
   state.itemId = state.itemId === id ? null : id;
   render();
@@ -727,15 +896,19 @@ function select(id) {
 // A project has its own address: /webshop, and /webshop/requirements for its
 // other view.
 
-const address = (projectId, tab) => `/${projectId}${tab === "pipeline" ? "" : `/${tab}`}`;
+const address = (projectId, tab) => (projectId ? `/${projectId}${tab === "pipeline" ? "" : `/${tab}`}` : "/");
 
 function readAddress() {
-  const [projectId, tab] = location.pathname.split("/").filter(Boolean);
-  state.projectId = projectId ?? null;
-  state.tab = tab in TABS ? tab : "pipeline";
+  const [first, second] = location.pathname.split("/").filter(Boolean);
+  // No repository is called "-", so pages of Sprintless itself live under it.
+  state.page = first === "-" ? second : null;
+  state.projectId = first && first !== "-" ? first : null;
+  state.tab = second in TABS ? second : "pipeline";
 }
 
-function go(projectId, tab, itemId = null) {
+// go opens a project, or the front page when there is none to open.
+function go(projectId, tab = "pipeline", itemId = null) {
+  state.page = null;
   state.projectId = projectId;
   state.tab = tab;
   state.itemId = itemId;
@@ -743,78 +916,212 @@ function go(projectId, tab, itemId = null) {
   render();
 }
 
+function goPage(page) {
+  state.page = page;
+  state.projectId = null;
+  history.pushState(null, "", `/-/${page}`);
+  render();
+}
+
 // A project is only shown to people with access to its repository.
 const visible = () => state.projects.filter((p) => p.members.includes(state.user));
 
-// ---- Development mode ----
+// ---- Who you are ----
 
-function renderDevbar() {
-  const users = state.people.map((x) => x.name);
-  document.getElementById("devbar").replaceChildren(
-    h("span", { class: "devbar-label", title: "There is no login yet, so you pick who you are and which roles you have" }, "Development mode"),
-    h(
-      "label",
-      {},
-      "Viewing as ",
+// showSignIn replaces the page with the way in.
+function showSignIn() {
+  for (const el of document.querySelectorAll("main, .top-right")) el.hidden = true;
+  document.getElementById("signin-note").textContent = `For members of ${state.me.org} on GitHub.`;
+  document.getElementById("signin").hidden = false;
+}
+
+// The top bar: the project you are in, picked from a list, and who you are.
+function renderTop() {
+  const picker = document.getElementById("projects");
+  fill(
+    picker,
+    h("option", { value: "", selected: !state.projectId }, visible().length ? "Open a project…" : "No projects yet"),
+    visible().map((x) => h("option", { value: x.id, selected: x.id === state.projectId }, x.name)),
+    can.add() && h("option", { value: "+" }, "Add a project…")
+  );
+  picker.onchange = () => {
+    if (picker.value === "+") {
+      picker.value = state.projectId ?? "";
+      openAddProject();
+    } else go(picker.value || null);
+  };
+  fill(
+    document.getElementById("me"),
+    state.me.login && state.me.admin && h("button", { "aria-current": String(state.page === "administration"), onclick: () => goPage("administration") }, "Administration"),
+    state.me.login && h("span", { class: "me-name" }, state.me.name),
+    state.me.login &&
       h(
-        "select",
+        "button",
         {
-          onchange: (e) => {
-            state.user = e.target.value;
-            save("sprintless.user", state.user);
-            render();
+          onclick: async () => {
+            await fetch("/auth/logout", { method: "POST" });
+            location.href = "/";
           },
         },
-        users.map((u) => h("option", { value: u, selected: u === state.user }, u))
+        "Sign out"
+      )
+  );
+}
+
+// myTasks is what waits for you: every approval you can give, in the projects
+// you can open, with the change it is for.
+const myTasks = () =>
+  visible().flatMap((p) =>
+    p.items.flatMap((i) => i.checks.filter((c) => c.kind === "approval" && c.status !== "passed" && mayApprove(c)).map((c) => ({ p, i, c })))
+  );
+
+// taskEl draws one of them: the change, where it waits and the way to approve it.
+function taskEl({ p, i, c }) {
+  const gate = gates(p).find((g) => g.id === i.gateId);
+  // An approval can be given before the rest of the gate is met.
+  const rest = i.checks.filter((x) => x.requirementId !== c.requirementId && x.status !== "passed");
+  const approve = h(
+    "button",
+    {
+      class: "primary",
+      onclick: async () => {
+        approve.disabled = true;
+        try {
+          const updated = await api("POST", `/api/projects/${p.id}/items/${i.id}/approvals`, { requirementId: c.requirementId });
+          state.projects = state.projects.map((x) => (x.id === updated.id ? updated : x));
+          toast(`You approved “${i.title}”.`);
+        } catch (err) {
+          toast(err.message);
+        }
+        render();
+      },
+    },
+    "Approve"
+  );
+  return h(
+    "div",
+    { class: "my-task" },
+    h(
+      "button",
+      { class: "my-task-open", title: "Show it in the pipeline", onclick: () => go(p.id, "pipeline", i.id) },
+      h("span", { class: "my-task-title" }, h("b", { class: "card-kind approval" }, KIND_MARK.approval), i.title, h("span", { class: "item-ref" }, i.ref)),
+      h("span", { class: "muted" }, [p.name, gate?.name, i.owner && `by ${i.owner}`].filter(Boolean).join(" · ")),
+      i.about && h("span", { class: "my-task-about" }, i.about),
+      h(
+        "span",
+        { class: "my-task-rest" },
+        `${c.name}: asked of ${c.user === state.user ? "you" : approver(c)}`,
+        rest.length > 0 ? ` · Not met yet: ${rest.map((x) => x.name).join(", ")}` : i.draft ? " · A draft, so it waits until it is marked ready" : " · Everything else is met"
       )
     ),
+    approve
+  );
+}
+
+// The front page: what waits for you, then the projects you can open and
+// the way to add one.
+function renderFront() {
+  const projects = visible();
+  const tasks = myTasks();
+  const add = can.add() && h("button", { class: "primary", onclick: openAddProject }, "Add a project");
+  document.getElementById("front").replaceChildren(
+    h("div", { class: "section-head" }, h("h1", {}, "Your tasks"), tasks.length > 0 && h("span", { class: "task-count" }, String(tasks.length))),
+    tasks.length
+      ? h("div", { class: "my-tasks" }, tasks.map(taskEl))
+      : h("p", { class: "no-tasks" }, "Nothing is waiting for you. A change that needs your approval shows up here."),
+    h("div", { class: "section-head projects-head" }, h("h1", {}, "Projects"), projects.length > 0 && add),
+    projects.length
+      ? h(
+          "div",
+          { class: "project-cards" },
+          projects.map((p) =>
+            h(
+              "button",
+              { class: "project-card", onclick: () => go(p.id) },
+              h("span", { class: "project-card-name" }, p.name),
+              h("span", { class: "muted" }, p.repo),
+              p.missing.length > 0 && h("span", { class: "not-ready-mark" }, "Not ready for Sprintless yet")
+            )
+          )
+        )
+      : h(
+          "div",
+          { class: "empty" },
+          h("p", {}, "No project has been added to Sprintless yet."),
+          can.add()
+            ? h("p", { class: "muted" }, "Add a repository the organization already has, or start a new one from a template.")
+            : h("p", { class: "muted" }, "An administrator adds them. You see the ones whose repository you have access to on GitHub."),
+          add
+        )
+  );
+}
+
+// A project whose Makefile lacks one of the commands cannot be worked on yet.
+function renderNotReady(p) {
+  document.getElementById("not-ready").replaceChildren(
+    h("h2", {}, `${p.name} is not ready for Sprintless yet`),
     h(
-      "span",
-      { class: "roles", role: "group", "aria-label": "Roles" },
-      Object.entries(ROLES).map(([id, label]) =>
+      "p",
+      {},
+      "Every project answers to the same make commands, so a developer's machine, this server and GitHub all run it the same way. The Makefile on the main branch of ",
+      h("b", {}, p.repo),
+      " lacks some of them:"
+    ),
+    h(
+      "ul",
+      { class: "contract" },
+      CONTRACT.map(([id, command, what]) =>
         h(
-          "button",
-          {
-            "aria-pressed": String(state.roles.has(id)),
-            onclick: () => {
-              if (!state.roles.delete(id)) state.roles.add(id);
-              save("sprintless.roles", [...state.roles]);
-              render();
-            },
-          },
-          label
+          "li",
+          { class: p.missing.includes(id) ? "lacking" : "there" },
+          h("span", { class: "contract-mark" }, p.missing.includes(id) ? "Missing" : "There"),
+          h("code", {}, command),
+          h("span", { class: "muted" }, what)
         )
       )
-    )
+    ),
+    h("p", { class: "muted" }, "Add them to the Makefile and merge it. Sprintless looks again by itself and opens the project when they are all there.")
   );
 }
 
 function render() {
-  renderDevbar();
-  document.getElementById("projects").replaceChildren(
-    ...visible().map((x) => h("button", { "aria-current": String(x.id === state.projectId), onclick: () => go(x.id, "pipeline") }, x.name))
-  );
-
+  renderTop();
   const p = project();
+  const front = !state.page && !state.projectId;
+  const admin = state.page === "administration" && state.me.login && state.me.admin;
   const allowed = Boolean(p) && p.members.includes(state.user);
-  const denied = document.getElementById("denied");
-  denied.hidden = allowed;
+  const ready = allowed && p.missing.length === 0;
+
+  document.getElementById("front").hidden = !front;
+  document.getElementById("administration").hidden = !admin;
   document.getElementById("project-head").hidden = !allowed;
-  for (const id of Object.keys(TABS)) document.getElementById(`view-${id}`).hidden = !allowed || id !== state.tab;
+  document.getElementById("not-ready").hidden = !allowed || ready;
+  document.getElementById("tabs").hidden = !ready;
+  for (const id of Object.keys(TABS)) document.getElementById(`view-${id}`).hidden = !ready || id !== state.tab;
+  const denied = document.getElementById("denied");
+  denied.hidden = front || admin || allowed;
+  if (front) return renderFront();
+  if (admin) return renderAdministration();
   if (!allowed) {
-    denied.textContent = p
-      ? `${state.user} has no access to ${p.repo} on GitHub, so ${p.name} is not shown to them.`
-      : "There is no project at this address.";
+    denied.textContent = state.page ? "There is no page at this address." : "There is no project at this address, or you have no access to its repository on GitHub.";
     return;
   }
 
   document.getElementById("project-name").textContent = p.name;
   document.getElementById("project-repo").textContent = p.repo;
+  const updated = document.getElementById("template-updated");
+  updated.hidden = !p.templateUpdated;
+  updated.textContent = "The template has been updated since this project got it";
+  updated.onclick = () => openTemplateUpdate(p);
+  if (!ready) return renderNotReady(p);
   document.getElementById("tabs").replaceChildren(
     ...Object.entries(TABS).map(([id, label]) => h("button", { "aria-current": String(id === state.tab), onclick: () => go(p.id, id) }, label))
   );
   if (state.tab === "requirements") {
-    document.getElementById("epics").replaceChildren(...p.epics.map((e) => epicEl(e, p)));
+    document.getElementById("new-requirement").onclick = openRequirementForm;
+    document
+      .getElementById("epics")
+      .replaceChildren(...(p.epics.length ? p.epics.map((e) => epicEl(e, p)) : [h("p", { class: "muted" }, "No requirements yet. Write the first one.")]));
     return;
   }
   // Only those who may change the pipeline get the tools for it.
@@ -825,21 +1132,442 @@ function render() {
 
 async function start() {
   try {
-    [state.projects, state.people] = await Promise.all([api("GET", "/api/projects"), api("GET", "/api/people")]);
+    state.me = await api("GET", "/api/me");
+    if (state.me.login && !state.me.name) return showSignIn();
+    let info;
+    [state.projects, state.people, info] = await Promise.all([api("GET", "/api/projects"), api("GET", "/api/people"), api("GET", "/api/info")]);
     // On a real GitHub organization nothing is made up.
-    api("GET", "/api/info").then((info) => (document.querySelector(".demo").hidden = !info.demo));
-    const users = state.people.map((x) => x.name);
-    if (!users.includes(state.user)) state.user = users[0] ?? null;
+    state.demo = info.demo;
+    document.querySelector(".demo").hidden = !info.demo;
+    state.user = state.me.login ? state.me.name : (state.people[0]?.name ?? null);
+    // You always arrive at the front page, unless the address names a project.
     readAddress();
-    // The bare address leads to the first project you have access to.
-    if (!state.projectId && visible().length) {
-      state.projectId = visible()[0].id;
-      history.replaceState(null, "", address(state.projectId, state.tab));
-    }
     render();
   } catch (err) {
     toast(err.message);
   }
+}
+
+// ---- Adding a project ----
+
+// ---- A README, shown ----
+
+// inline turns the `code`, **bold** and [links](…) in a line of Markdown into
+// nodes. Everything is put in as text, so nothing a README holds is run.
+function inline(text) {
+  const out = [];
+  let at = 0;
+  for (const m of text.matchAll(/`([^`]+)`|\*\*([^*]+)\*\*|(!?)\[([^\]]*)\]\(([^)\s]+)[^)]*\)/g)) {
+    out.push(text.slice(at, m.index));
+    if (m[1] != null) out.push(h("code", {}, m[1]));
+    else if (m[2] != null) out.push(h("strong", {}, m[2]));
+    // A picture, or a link to somewhere in the repository, is only its words.
+    else if (m[3] || !/^https?:\/\//.test(m[5])) out.push(m[4]);
+    else out.push(h("a", { href: m[5], target: "_blank", rel: "noopener noreferrer" }, m[4]));
+    at = m.index + m[0].length;
+  }
+  out.push(text.slice(at));
+  return out;
+}
+
+// markdown shows the Markdown a README is usually written in: headings,
+// paragraphs, lists, tables and code. What it does not know is shown as written.
+function markdown(text) {
+  const lines = text.replace(/\r/g, "").split("\n");
+  const out = [];
+  const cells = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+  const listItem = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/;
+  const indented = /^( {4}|\t)/;
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    let m;
+    if (!line.trim()) {
+      i++;
+    } else if ((m = line.match(/^(```|~~~)/))) {
+      const code = [];
+      for (i++; i < lines.length && !lines[i].startsWith(m[1]); i++) code.push(lines[i]);
+      i++;
+      out.push(h("pre", {}, code.join("\n")));
+    } else if ((m = line.match(/^(#{1,6})\s+(.*?)\s*#*$/))) {
+      // The window has its own heading, so a README's start two steps down.
+      out.push(h(`h${Math.min(6, m[1].length + 2)}`, {}, inline(m[2])));
+      i++;
+    } else if (/^\s*\|/.test(line) && /^\s*\|?[\s:|-]*-[\s:|-]*$/.test(lines[i + 1] ?? "")) {
+      const head = cells(line);
+      const rows = [];
+      for (i += 2; i < lines.length && /^\s*\|/.test(lines[i]); i++) rows.push(cells(lines[i]));
+      out.push(
+        h(
+          "table",
+          {},
+          h("thead", {}, h("tr", {}, head.map((c) => h("th", {}, inline(c))))),
+          h("tbody", {}, rows.map((r) => h("tr", {}, r.map((c) => h("td", {}, inline(c))))))
+        )
+      );
+    } else if (listItem.test(line)) {
+      const items = [];
+      for (; i < lines.length; i++) {
+        const item = lines[i].match(listItem);
+        if (item) items.push(item[1]);
+        // A line set in under an item goes on with it.
+        else if (lines[i].trim() && /^\s/.test(lines[i])) items[items.length - 1] += " " + lines[i].trim();
+        else break;
+      }
+      out.push(h(/^\s*\d/.test(line) ? "ol" : "ul", {}, items.map((t) => h("li", {}, inline(t)))));
+    } else if (indented.test(line)) {
+      const code = [];
+      for (; i < lines.length && (indented.test(lines[i]) || !lines[i].trim()); i++) code.push(lines[i].replace(indented, ""));
+      out.push(h("pre", {}, code.join("\n").trimEnd()));
+    } else {
+      const words = [line.trim()];
+      for (i++; i < lines.length && lines[i].trim() && !/^(#{1,6}\s|```|~~~|\s*\||\s*(?:[-*+]|\d+[.)])\s)/.test(lines[i]); i++) words.push(lines[i].trim());
+      out.push(h("p", {}, inline(words.join(" "))));
+    }
+  }
+  return out;
+}
+
+// headingOf is what a README calls its repository: its first heading.
+function headingOf(readme) {
+  const m = (readme ?? "").match(/^#\s+(.+?)\s*#*$/m);
+  return m ? m[1].replace(/[`*]/g, "") : undefined;
+}
+
+// pickList is a list to choose one thing from, with a field that narrows it
+// down. Each group is { label, items }, an item { name, title, about }: it is
+// shown by its title when it has one. It tells onpick what is chosen, or null
+// when the search has hidden it.
+function pickList({ groups, chosen, placeholder, onpick, onenter }) {
+  const list = h("div", { class: "pick-list", role: "listbox" });
+  const search = h("input", { type: "search", class: "pick-search", placeholder, "aria-label": placeholder, autocomplete: "off", autofocus: true });
+  let rows = []; // what is shown, in order, as [item, element]
+  const choose = (item, scroll) => {
+    chosen = item?.name;
+    for (const [r, el] of rows) el.setAttribute("aria-selected", r.name === chosen ? "true" : "false");
+    if (scroll) rows.find(([r]) => r.name === chosen)?.[1].scrollIntoView({ block: "nearest" });
+    onpick(item ?? null);
+  };
+  const draw = () => {
+    const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const matches = (r) => words.every((w) => `${r.name} ${r.title ?? ""} ${r.about ?? ""}`.toLowerCase().includes(w));
+    rows = [];
+    const shown = groups.map((g) => ({ ...g, items: g.items.filter(matches) })).filter((g) => g.items.length);
+    fill(
+      list,
+      shown.length
+        ? shown.map((g) => [
+            g.label && h("div", { class: "pick-group" }, g.label),
+            g.items.map((r) => {
+              const el = h(
+                "button",
+                // The whole text is there for the pointer when a long one is cut short.
+                { type: "button", class: "pick-row", role: "option", title: [r.title, r.name, r.about].filter(Boolean).join("\n"), onclick: () => choose(r), ondblclick: onenter },
+                h("span", { class: "pick-name" }, r.title ?? r.name),
+                r.about && h("span", { class: "pick-about" }, r.about)
+              );
+              rows.push([r, el]);
+              return el;
+            }),
+          ])
+        : h("p", { class: "pick-none" }, `Nothing matches “${search.value.trim()}”.`)
+    );
+    // What the search has hidden is no longer chosen.
+    choose(rows.find(([r]) => r.name === chosen)?.[0]);
+  };
+  search.addEventListener("input", draw);
+  search.addEventListener("keydown", (e) => {
+    const at = rows.findIndex(([r]) => r.name === chosen);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const next = rows[Math.max(0, Math.min(rows.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))];
+      if (next) choose(next[0], true);
+    } else if (e.key === "Enter" && at < 0) {
+      // The first Enter takes the first one found; the next goes on with it.
+      e.preventDefault();
+      if (rows.length) choose(rows[0][0], true);
+    }
+  });
+  draw();
+  return h("div", { class: "pick" }, search, list);
+}
+
+// openAddProject makes a repository a project: one the organization already
+// has, or a new one made from a template. It asks one thing on each page.
+async function openAddProject() {
+  const dialog = document.getElementById("dialog");
+  let repos;
+  try {
+    repos = await api("GET", "/api/repositories");
+  } catch (err) {
+    return toast(err.message);
+  }
+  const org = state.me.org ?? "the organization";
+  // What has been answered so far; going back keeps it.
+  const answer = { repository: null, template: null, name: "" };
+  const cancel = () => h("button", { type: "button", onclick: () => dialog.close() }, "Cancel");
+  const back = (page) => h("button", { type: "button", class: "back", onclick: () => show(page) }, "‹ Back");
+  // A page has a heading, says how far along it is, and ends in its buttons.
+  const page = (title, step, onsubmit, body, buttons) => {
+    const error = h("p", { class: "form-error", role: "alert", hidden: true });
+    const el = h(
+      "form",
+      {
+        class: "add-project",
+        onsubmit: async (e) => {
+          e.preventDefault();
+          error.hidden = true;
+          try {
+            await onsubmit();
+          } catch (err) {
+            error.textContent = err.message;
+            error.hidden = false;
+          }
+        },
+      },
+      h("h2", {}, title, step && h("span", { class: "step" }, step)),
+      body,
+      error,
+      h("div", { class: "form-buttons" }, buttons)
+    );
+    return el;
+  };
+  const show = (make) => {
+    const el = make();
+    dialog.replaceChildren(el);
+    el.querySelector("[autofocus]")?.focus();
+  };
+  // add asks the server for the project and opens it.
+  const add = async (button, busy, body) => {
+    const label = button.textContent;
+    button.disabled = true;
+    button.textContent = busy;
+    try {
+      const added = await api("POST", "/api/projects", body);
+      state.projects = [...state.projects, added];
+      dialog.close();
+      go(added.id);
+    } catch (err) {
+      button.disabled = false;
+      button.textContent = label;
+      throw err;
+    }
+  };
+
+  const way = (title, text, to) =>
+    h("button", { type: "button", class: "way", onclick: () => show(to) }, h("span", {}, title), h("small", {}, text), h("span", { class: "way-arrow", "aria-hidden": "true" }, "›"));
+  const start = () =>
+    page("Add a project", null, () => {}, [
+      way("A repository you already have", `Bring one of ${org}'s repositories under Sprintless.`, existing),
+      way("A new one from a template", "Sprintless makes the repository on GitHub.", template),
+    ], cancel());
+
+  const existing = () => {
+    if (!repos.available.length) {
+      return page("Pick the repository", "Step 2 of 2", () => {}, h("p", { class: "form-note" }, `Every repository in ${org} is a project already.`), [back(start), cancel()]);
+    }
+    const submit = h("button", { type: "submit", class: "primary", disabled: !answer.repository }, "Add project");
+    return page(
+      "Pick the repository",
+      "Step 2 of 2",
+      () => answer.repository && add(submit, "Adding…", { name: answer.repository }),
+      [
+        pickList({
+          groups: [{ items: repos.available }],
+          chosen: answer.repository,
+          placeholder: `Search ${repos.available.length} repositories`,
+          onpick: (r) => {
+            answer.repository = r?.name ?? null;
+            submit.disabled = !r;
+          },
+          onenter: () => submit.click(),
+        }),
+        h("p", { class: "form-note" }, "The repository stays as it is. If its Makefile lacks the commands Sprintless calls, the project says which before it can be worked on."),
+      ],
+      [back(start), cancel(), submit]
+    );
+  };
+
+  // A template made for Sprintless carries a topic on GitHub that says so.
+  // The others can be started from too, but the project then waits for its
+  // make commands.
+  // A template goes by what its README calls it, which says more than the
+  // name of its repository.
+  const templates = repos.templates.map((r) => ({ ...r, title: headingOf(r.readme) }));
+  const template = () => {
+    if (!templates.length) {
+      return page(
+        "Pick a template",
+        "Step 2 of 3",
+        () => {},
+        h("p", { class: "form-note" }, `${org} has no template repositories. Mark a repository as a template in its settings on GitHub, and give it the topic ${TEMPLATE_TOPIC} when it has the make commands Sprintless calls.`),
+        [back(start), cancel()]
+      );
+    }
+    const next = h("button", { type: "submit", class: "primary", disabled: !answer.template }, "Next");
+    const made = templates.filter((r) => r.sprintless);
+    const other = templates.filter((r) => !r.sprintless);
+    // The first one is shown from the start, so there is something to read.
+    answer.template ??= templates[0].name;
+    const preview = h("div", { class: "readme" });
+    const read = (r) =>
+      fill(
+        preview,
+        r
+          ? [
+              h("div", { class: "readme-head" }, h("code", {}, r.name), r.sprintless && h("span", {}, "Made for Sprintless")),
+              r.readme
+                ? markdown(r.readme)
+                : [r.about && h("p", {}, r.about), h("p", { class: "form-note" }, "This template has no README to tell more about it.")],
+            ]
+          : h("p", { class: "pick-none" }, "Pick a template to read what it says about itself.")
+      );
+    return page(
+      "Pick a template",
+      "Step 2 of 3",
+      () => answer.template && show(name),
+      h(
+        "div",
+        { class: "pick-with-preview" },
+        pickList({
+          groups: made.length && other.length ? [{ label: "Made for Sprintless", items: made }, { label: "Other templates", items: other }] : [{ items: templates }],
+          chosen: answer.template,
+          placeholder: templates.length === 1 ? "Search the templates" : `Search ${templates.length} templates`,
+          onpick: (r) => {
+            answer.template = r?.name ?? null;
+            next.disabled = !r;
+            read(r);
+          },
+          onenter: () => next.click(),
+        }),
+        preview
+      ),
+      [back(start), cancel(), next]
+    );
+  };
+
+  const name = () => {
+    const from = templates.find((r) => r.name === answer.template);
+    const submit = h("button", { type: "submit", class: "primary" }, "Create project");
+    const input = asSlug(h("input", { name: "name", value: answer.name, placeholder: "customer-portal", required: true, maxlength: 63, autocomplete: "off", autofocus: true }));
+    input.addEventListener("input", () => (answer.name = input.value));
+    return page(
+      "Name the project",
+      "Step 3 of 3",
+      () => add(submit, "Creating…", { name: input.value.trim(), template: from.name }),
+      [
+        h(
+          "div",
+          { class: "picked", title: from.name },
+          h("span", { class: "pick-name" }, `From the template ${from.title ?? from.name}`),
+          h(
+            "span",
+            { class: "pick-about" },
+            from.sprintless
+              ? "Made for Sprintless: the project can be worked on right away."
+              : `Not marked as made for Sprintless, so the project may have to get its make commands first. A template is marked with the topic ${TEMPLATE_TOPIC} on GitHub.`
+          )
+        ),
+        h("label", {}, h("span", {}, "Name"), input, h("small", {}, `Small letters, digits and hyphens; a space you type becomes a hyphen. It becomes a private repository in ${org} on GitHub.`)),
+      ],
+      [back(template), cancel(), submit]
+    );
+  };
+
+  dialog.classList.remove("wide");
+  show(start);
+  dialog.showModal();
+}
+
+// ---- Administration ----
+
+// The administration page: what each person may do, and the server's keys.
+let settings = null; // what the server says is set, asked for when the page opens
+async function renderAdministration() {
+  const page = document.getElementById("administration");
+  if (!settings) {
+    try {
+      settings = await api("GET", "/api/settings");
+    } catch (err) {
+      return toast(err.message);
+    }
+  }
+  const setRoles = async (person, roles, admin) => {
+    try {
+      state.people = await api("PUT", `/api/people/${encodeURIComponent(person.name)}/roles`, { roles, admin });
+      if (person.name === state.me.name) state.me = await api("GET", "/api/me");
+    } catch (err) {
+      toast(err.message);
+    }
+    render();
+  };
+  const box = (person, id) => {
+    const roles = person.roles ?? [];
+    const on = id === "admin" ? Boolean(person.admin) : roles.includes(id);
+    return h(
+      "td",
+      {},
+      h("input", {
+        type: "checkbox",
+        checked: on,
+        "aria-label": `${person.name}: ${id === "admin" ? "Administrator" : ROLES[id]}`,
+        onchange: () => (id === "admin" ? setRoles(person, roles, !on) : setRoles(person, on ? roles.filter((r) => r !== id) : [...roles, id], Boolean(person.admin))),
+      })
+    );
+  };
+  const key = settings.anthropicKey;
+  const input = h("input", { type: "password", name: "key", placeholder: "sk-ant-…", autocomplete: "off", required: true });
+  const saveKey = async (value) => {
+    try {
+      settings = await api("PUT", "/api/settings/anthropic-key", { key: value });
+    } catch (err) {
+      toast(err.message);
+    }
+    render();
+  };
+  page.replaceChildren(
+    h("div", { class: "section-head" }, h("h1", {}, "Administration")),
+    h("h2", {}, "People and roles"),
+    h("p", { class: "hint" }, `Everyone in ${state.me.org} on GitHub. A role says what someone may do in the projects they have access to; an administrator may do everything.`),
+    h(
+      "table",
+      { class: "people" },
+      h(
+        "thead",
+        {},
+        h(
+          "tr",
+          {},
+          h("th", {}, "Person"),
+          h("th", { title: "Starts changes and opens pull requests" }, "Developer"),
+          h("th", { title: "Changes the pipeline and where things run" }, "DevOps"),
+          h("th", { title: "Approves what waits at a gate" }, "Product owner"),
+          h("th", { title: "Adds projects, hands out roles, sets keys" }, "Administrator")
+        )
+      ),
+      h(
+        "tbody",
+        {},
+        state.people.map((person) => h("tr", {}, h("td", {}, person.name), Object.keys(ROLES).map((id) => box(person, id)), box(person, "admin")))
+      )
+    ),
+    h("h2", {}, "Anthropic API key"),
+    h("p", { class: "hint" }, "For AI reviews and agents that run on this server. Nothing uses it yet. It is kept on the server and never shown again."),
+    h(
+      "form",
+      {
+        class: "key-form",
+        onsubmit: (e) => {
+          e.preventDefault();
+          saveKey(input.value);
+        },
+      },
+      h("span", { class: key.set ? "key-state set" : "key-state" }, key.set ? `A key is set, ending in ${key.ending || "…"}` : "No key is set"),
+      input,
+      h("button", { type: "submit", class: "primary" }, key.set ? "Replace" : "Save"),
+      key.set && h("button", { type: "button", onclick: () => saveKey("") }, "Remove")
+    )
+  );
 }
 
 addEventListener("popstate", () => {
@@ -854,7 +1582,172 @@ makeDropTarget(
   (drag) => change("POST", "/move", { requirementId: drag.id, gateId: "" })
 );
 
-// ---- Adding a test, an AI review or an approval ----
+// ---- The template has moved on ----
+
+// openTemplateUpdate shows what the template a project was started from has
+// changed since, and starts a change that brings it over.
+async function openTemplateUpdate(p) {
+  const dialog = document.getElementById("dialog");
+  let update;
+  try {
+    update = await api("GET", `/api/projects/${p.id}/template-update`);
+  } catch (err) {
+    return toast(err.message);
+  }
+  const WHAT = { added: "Added", changed: "Changed", removed: "Removed" };
+  const STATE = {
+    take: ["passed", "Can be brought over"],
+    same: ["waiting", "You have it already"],
+    yours: ["failed", "You changed it too"],
+  };
+  const count = (state) => update.files.filter((f) => f.state === state).length;
+  const error = h("p", { class: "form-error", role: "alert", hidden: true });
+  const submit = h("button", { type: "submit", class: "primary" }, count("take") ? "Start a change with these updates" : "Mark as up to date");
+  const el = h(
+    "form",
+    {
+      class: "runs",
+      onsubmit: async (e) => {
+        e.preventDefault();
+        submit.disabled = true;
+        try {
+          const updated = await api("POST", `/api/projects/${p.id}/template-update`, { owner: state.user });
+          state.projects = state.projects.map((x) => (x.id === updated.id ? updated : x));
+          dialog.close();
+          render();
+          toast(count("take") ? "The change “Update from the template” is started. It goes through the pipeline like any other." : "The project counts as up to date with its template.");
+        } catch (err) {
+          error.textContent = err.message;
+          error.hidden = false;
+          submit.disabled = false;
+        }
+      },
+    },
+    h("h2", {}, "The template has been updated"),
+    h("p", { class: "form-note" }, `${update.template} has changed since ${p.name} last got everything from it. These are the files it changed.`),
+    update.files.length
+      ? h(
+          "div",
+          { class: "run-list" },
+          update.files.map((f) =>
+            h(
+              "div",
+              { class: "run-row file-row", title: f.path },
+              pill(STATE[f.state][0], STATE[f.state][1]),
+              h("code", { class: "pick-name" }, f.path),
+              h("span", { class: "run-when" }, WHAT[f.what])
+            )
+          )
+        )
+      : h("p", { class: "form-note" }, "None of its files hold anything new."),
+    count("take") > 0 &&
+      h("p", { class: "form-note" }, "The change gets a branch with one commit that brings over the files that can be. It then goes through the pipeline like any other change: check it out, let the tests run and open the pull request."),
+    count("yours") > 0 &&
+      h("p", { class: "form-note" }, `${count("yours") === 1 ? "One file is" : `${count("yours")} files are`} left as you have ${count("yours") === 1 ? "it" : "them"}, because this project has changed ${count("yours") === 1 ? "it" : "them"} too. Bring ${count("yours") === 1 ? "that" : "those"} over by hand if you want ${count("yours") === 1 ? "it" : "them"}.`),
+    error,
+    h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Not now"), can.start() && submit)
+  );
+  dialog.classList.add("wide");
+  dialog.replaceChildren(el);
+  dialog.showModal();
+}
+
+// ---- How a test went ----
+
+// ago says how long ago a moment was, roughly, the way people do.
+function ago(at) {
+  const minutes = Math.round((Date.now() - new Date(at)) / 60000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 60 * 24) return `${Math.round(minutes / 60)} h ago`;
+  if (minutes < 60 * 24 * 14) return `${Math.round(minutes / 60 / 24)} d ago`;
+  return new Date(at).toLocaleDateString();
+}
+
+// where says what a run ran on and for whom.
+const ranOn = (run) => [run.commit && run.commit.slice(0, 7), run.machine || run.runsOn, run.by].filter(Boolean).join(" · ");
+
+// openRuns shows the latest runs of a test, passed or failed. Each opens on
+// what it printed.
+async function openRuns(req) {
+  const dialog = document.getElementById("dialog");
+  const projectId = state.projectId;
+  const heading = (...more) => h("h2", {}, h("b", { class: "card-kind suite" }, KIND_MARK.suite), `make test-${req.name}`, more);
+  const close = () => h("button", { type: "button", onclick: () => dialog.close() }, "Close");
+
+  const list = async () => {
+    let runs;
+    try {
+      runs = await api("GET", `/api/projects/${projectId}/requirements/${encodeURIComponent(req.id)}/runs`);
+    } catch (err) {
+      return toast(err.message);
+    }
+    fill(
+      dialog,
+      h(
+        "div",
+        { class: "runs" },
+        heading(h("span", { class: "step" }, runs.length ? `The latest ${runs.length === 1 ? "run" : `${runs.length} runs`}` : null)),
+        runs.length
+          ? h(
+              "div",
+              { class: "run-list" },
+              runs.map((run) =>
+                h(
+                  "button",
+                  { type: "button", class: "run-row", onclick: () => one(run.id) },
+                  pill(run.status, STATUS_LABEL[run.status]),
+                  h("span", { class: "pick-name" }, run.change),
+                  h("span", { class: "run-when", title: new Date(run.at).toLocaleString() }, ago(run.at)),
+                  h("span", { class: "pick-about" }, [run.summary, ranOn(run)].filter(Boolean).join(" · "))
+                )
+              )
+            )
+          : h("p", { class: "form-note" }, "No run of this test has been kept yet. A run is kept when the test has run for a change on a developer's machine or on the Sprintless server. Runs on GitHub are kept by GitHub."),
+        h("div", { class: "form-buttons" }, close())
+      )
+    );
+    if (!dialog.open) dialog.showModal();
+  };
+
+  const one = async (id) => {
+    let run;
+    try {
+      run = await api("GET", `/api/projects/${projectId}/runs/${id}`);
+    } catch (err) {
+      return toast(err.message);
+    }
+    fill(
+      dialog,
+      h(
+        "div",
+        { class: "runs" },
+        heading(pill(run.status, STATUS_LABEL[run.status])),
+        h(
+          "dl",
+          { class: "run-facts" },
+          [
+            ["Change", `${run.change} (${run.ref})`],
+            ["How it went", run.summary],
+            ["Commit", run.commit],
+            ["Ran on", [run.machine, run.runsOn].filter(Boolean).join(", ")],
+            ["Started by", run.by],
+            ["When", new Date(run.at).toLocaleString()],
+          ]
+            .filter(([, value]) => value)
+            .map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)])
+        ),
+        run.log ? h("pre", { class: "run-log", tabindex: "0" }, run.log) : h("p", { class: "form-note" }, "It printed nothing."),
+        h("div", { class: "form-buttons" }, h("button", { type: "button", class: "back", onclick: list }, "‹ All runs"), close())
+      )
+    );
+  };
+
+  dialog.classList.add("wide");
+  await list();
+}
+
+// ---- Adding an AI review or an approval ----
 
 const FORMS = {
   review: {
@@ -866,25 +1759,48 @@ const FORMS = {
   },
   approval: {
     title: "Add an approval",
-    fields: [
-      { name: "name", label: "Name", placeholder: "Approval", required: true },
-      { name: "detail", label: "Who approves", placeholder: "Any maintainer" },
-    ],
+    fields: [{ name: "name", label: "Name", placeholder: "Approval", required: true }],
   },
 };
 
-function openForm(kind) {
+// whoApproves is the choice of who gives an approval: anyone with a role, or
+// one person with access to the project. read() returns it as {role} or {user}.
+function whoApproves(p, chosen = {}) {
+  const now = chosen.user ? `user:${chosen.user}` : `role:${chosen.role || "owner"}`;
+  const people = state.people.map((x) => x.name).filter((name) => p.members.includes(name));
+  // Someone who lost access since is still shown, so the choice says what is kept.
+  if (chosen.user && !people.includes(chosen.user)) people.push(chosen.user);
+  const option = (value, label) => h("option", { value, selected: value === now }, label);
+  const select = h(
+    "select",
+    { class: "who", "aria-label": "Who approves" },
+    h("optgroup", { label: "Anyone with the role" }, Object.entries(ROLES).map(([id, label]) => option(`role:${id}`, label))),
+    people.length > 0 && h("optgroup", { label: "One person" }, people.map((name) => option(`user:${name}`, name)))
+  );
+  select.read = () => {
+    const [kind, ...rest] = select.value.split(":");
+    return { [kind]: rest.join(":") };
+  };
+  return select;
+}
+
+// openForm adds an AI review or an approval. With an approval that is there
+// already, it changes who gives it.
+function openForm(kind, existing) {
   const dialog = document.getElementById("dialog");
   const form = FORMS[kind];
   const error = h("p", { class: "form-error", role: "alert", hidden: true });
+  const who = kind === "approval" && whoApproves(project(), existing);
   const el = h(
     "form",
     {
       onsubmit: async (e) => {
         e.preventDefault();
-        const body = { kind, ...Object.fromEntries(new FormData(el)) };
         try {
-          const updated = await api("POST", `/api/projects/${state.projectId}/requirements`, body);
+          const at = `/api/projects/${state.projectId}/requirements`;
+          const updated = existing
+            ? await api("PUT", `${at}/${encodeURIComponent(existing.id)}/approver`, who.read())
+            : await api("POST", at, { kind, ...Object.fromEntries(new FormData(el)), ...(who ? who.read() : {}) });
           state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
           dialog.close();
           render();
@@ -894,24 +1810,226 @@ function openForm(kind) {
         }
       },
     },
-    h("h2", {}, h("b", { class: `card-kind ${kind}` }, KIND_MARK[kind]), form.title),
-    form.fields.map((f) =>
+    h("h2", {}, h("b", { class: `card-kind ${kind}` }, KIND_MARK[kind]), existing ? existing.name : form.title),
+    !existing &&
+      form.fields.map((f) =>
+        h(
+          "label",
+          {},
+          h("span", {}, f.label),
+          h("input", { name: f.name, placeholder: f.placeholder, required: f.required, autocomplete: "off" }),
+          f.note && h("small", {}, f.note)
+        )
+      ),
+    who &&
       h(
         "label",
         {},
-        h("span", {}, f.label),
-        h("input", { name: f.name, placeholder: f.placeholder, required: f.required, autocomplete: "off" }),
-        f.note && h("small", {}, f.note)
-      )
-    ),
-    h("p", { class: "form-note" }, "It lands under “Not in a gate”. Drag it to a gate from there."),
+        h("span", {}, "Who approves"),
+        who,
+        h("small", {}, "Anyone with the role, or the one person you pick. Whoever it is sees the change under “Your tasks” when it waits for them.")
+      ),
+    !existing && h("p", { class: "form-note" }, "It lands under “Not in a gate”. Drag it to a gate from there."),
     error,
     h(
       "div",
       { class: "form-buttons" },
       h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"),
-      h("button", { type: "submit", class: "primary" }, "Add")
+      h("button", { type: "submit", class: "primary" }, existing ? "Save" : "Add")
     )
+  );
+  dialog.classList.remove("wide");
+  dialog.replaceChildren(el);
+  dialog.showModal();
+}
+
+// ---- Adding an environment ----
+
+// The kinds of environment a pipeline can get. Each says what it is for.
+const ENVIRONMENT_KINDS = [
+  {
+    id: "branch",
+    title: "Deployed from a branch",
+    text: "For Netlify, Vercel and others that publish what a branch holds. Sprintless makes the branch, and moves it forward when a change is released.",
+  },
+];
+
+// openEnvironmentForm adds an environment at the end of the pipeline. It gets
+// a gate of its own, and approvals are dragged into that gate right here.
+function openEnvironmentForm() {
+  const dialog = document.getElementById("dialog");
+  const p = project();
+  const error = h("p", { class: "form-error", role: "alert", hidden: true });
+  const approvals = []; // what is in the gate: {name, who}, the fields themselves
+
+  const gate = h("div", { class: "task-box chosen env-gate" });
+  const add = () => {
+    const row = {
+      name: h("input", { value: "Approval", "aria-label": "What the approval is called", required: true, autocomplete: "off" }),
+      who: whoApproves(p),
+    };
+    approvals.push(row);
+    draw();
+    row.who.focus();
+  };
+  function draw() {
+    fill(
+      gate,
+      approvals.map((row) =>
+        h(
+          "div",
+          { class: "env-approval" },
+          h("b", { class: "card-kind approval", title: KIND_TITLE.approval }, KIND_MARK.approval),
+          row.name,
+          row.who,
+          h(
+            "button",
+            {
+              type: "button",
+              class: "card-remove",
+              title: "Take out of the gate",
+              "aria-label": "Take the approval out of the gate",
+              onclick: () => {
+                approvals.splice(approvals.indexOf(row), 1);
+                draw();
+              },
+            },
+            "×"
+          )
+        )
+      ),
+      approvals.length === 0 && h("small", {}, "Nothing is asked for: a merged change is released right away. Drag an approval here to have someone say yes first.")
+    );
+  }
+  gate.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    gate.classList.add("drop-active");
+  });
+  gate.addEventListener("dragleave", () => gate.classList.remove("drop-active"));
+  gate.addEventListener("drop", (e) => {
+    e.preventDefault();
+    gate.classList.remove("drop-active");
+    if (e.dataTransfer.getData("text/plain") === "approval") add();
+  });
+  draw();
+
+  // The approval to drag into the gate; a click puts it there too.
+  const source = h(
+    "button",
+    {
+      type: "button",
+      class: "card approval env-source",
+      draggable: "true",
+      title: "Drag it into the gate, or click it",
+      onclick: add,
+      ondragstart: (e) => e.dataTransfer.setData("text/plain", "approval"),
+    },
+    h("span", { class: "card-top" }, h("span", { class: "card-kind" }, KIND_MARK.approval), h("span", { class: "card-name" }, "Approval")),
+    h("span", { class: "card-detail" }, "A person says yes")
+  );
+
+  const name = h("input", { name: "name", placeholder: "Production", required: true, autocomplete: "off", autofocus: true });
+  const branch = h("input", { name: "branch", placeholder: "release", required: true, autocomplete: "off", maxlength: 100, pattern: "[A-Za-z0-9][A-Za-z0-9._\\-]*" });
+  const gateName = h("span", {}, "The gate before release");
+  name.addEventListener("input", () => (gateName.textContent = name.value.trim() ? `The gate “Before release to ${name.value.trim()}”` : "The gate before release"));
+  const submit = h("button", { type: "submit", class: "primary" }, "Add environment");
+  const el = h(
+    "form",
+    {
+      class: "environment-form",
+      onsubmit: async (e) => {
+        e.preventDefault();
+        const data = new FormData(el);
+        const body = {
+          kind: data.get("kind"),
+          name: data.get("name"),
+          branch: data.get("branch"),
+          url: data.get("url"),
+          approvals: approvals.map((row) => ({ name: row.name.value, ...row.who.read() })),
+        };
+        error.hidden = true;
+        submit.disabled = true;
+        submit.textContent = "Adding…";
+        try {
+          const updated = await api("POST", `/api/projects/${p.id}/environments`, body);
+          state.projects = state.projects.map((x) => (x.id === updated.id ? updated : x));
+          dialog.close();
+          render();
+          // It lands at the far end of the pipeline, so go there.
+          document.querySelector(".new-env")?.scrollIntoView({ behavior: "smooth", inline: "end", block: "nearest" });
+          toast(state.demo ? `${body.name} is in the pipeline.` : `${body.name} is in the pipeline, and the branch ${body.branch} is on GitHub.`);
+        } catch (err) {
+          error.textContent = err.message;
+          error.hidden = false;
+          submit.disabled = false;
+          submit.textContent = "Add environment";
+        }
+      },
+    },
+    h("h2", {}, "New environment"),
+    h("div", { class: "form-label" }, "Kind"),
+    ENVIRONMENT_KINDS.map((kind, n) =>
+      h("label", { class: "choice" }, h("input", { type: "radio", name: "kind", value: kind.id, checked: n === 0 }), h("span", {}, kind.title), h("small", {}, kind.text))
+    ),
+    h(
+      "div",
+      { class: "task-columns" },
+      h("label", {}, h("span", {}, "Name"), name, h("small", {}, "What it is called in the pipeline.")),
+      h(
+        "label",
+        {},
+        h("span", {}, "Branch"),
+        branch,
+        h("small", {}, "Made on GitHub from the main branch, unless it is there already. Set it as the branch to deploy where the site is hosted.")
+      )
+    ),
+    h("label", {}, h("span", {}, "Address"), h("input", { name: "url", placeholder: "webshop.netlify.app", autocomplete: "off" }), h("small", {}, "Where it can be seen. Leave it out if you do not know yet.")),
+    h(
+      "div",
+      { class: "env-gate-columns" },
+      h("div", {}, h("div", { class: "form-label" }, "Can be asked for"), source),
+      h("div", {}, h("div", { class: "form-label" }, gateName), gate)
+    ),
+    h("p", { class: "form-note" }, "Tests are dragged into the gate in the pipeline, once the environment is there."),
+    error,
+    h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), submit)
+  );
+  dialog.classList.add("wide");
+  dialog.replaceChildren(el);
+  dialog.showModal();
+  name.focus();
+}
+
+// openRemoveEnvironment asks before an environment is taken out again.
+function openRemoveEnvironment(step) {
+  const dialog = document.getElementById("dialog");
+  const projectId = state.projectId;
+  const error = h("p", { class: "form-error", role: "alert", hidden: true });
+  const el = h(
+    "form",
+    {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        try {
+          const updated = await api("DELETE", `/api/projects/${projectId}/environments/${encodeURIComponent(step.id)}`);
+          state.projects = state.projects.map((x) => (x.id === updated.id ? updated : x));
+          dialog.close();
+          render();
+        } catch (err) {
+          error.textContent = err.message;
+          error.hidden = false;
+        }
+      },
+    },
+    h("h2", {}, `Take ${step.name} out of the pipeline?`),
+    h(
+      "p",
+      { class: "form-note" },
+      "Its gate and its release go with it. What the gate asked for is kept under “Not in a gate”, and a change that waited there goes on. ",
+      `The branch ${step.branch} is left as it is on GitHub.`
+    ),
+    error,
+    h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), h("button", { type: "submit", class: "primary" }, "Take it out"))
   );
   dialog.classList.remove("wide");
   dialog.replaceChildren(el);
@@ -924,7 +2042,7 @@ function openForm(kind) {
 function openChangeForm() {
   const dialog = document.getElementById("dialog");
   const tasks = project().epics.flatMap((e) =>
-    e.features.filter((f) => f.assignee === state.user && !f.itemId && f.status !== "done").map((f) => ({ ...f, epic: e.title }))
+    e.features.filter((f) => assignees(f).includes(state.user) && !f.itemId && f.status !== "done").map((f) => ({ ...f, epic: e.title }))
   );
   const included = new Set();
   const error = h("p", { class: "form-error", role: "alert", hidden: true });
@@ -1058,9 +2176,18 @@ function openPullRequestForm(item) {
 }
 
 // openInstall shows the one line that puts the sprintless tool on a machine.
-function openInstall() {
+async function openInstall() {
   const dialog = document.getElementById("dialog");
-  const command = `curl -fsSL ${location.origin}/install.sh | sh`;
+  let command = `curl -fsSL ${location.origin}/install.sh | sh`;
+  // Signed in, the line carries a token that says the machine is yours.
+  if (state.me.login) {
+    try {
+      const { token } = await api("POST", "/api/me/machine-token");
+      command = `curl -fsSL ${location.origin}/install.sh | SPRINTLESS_TOKEN=${token} sh`;
+    } catch (err) {
+      return toast(err.message);
+    }
+  }
   const copy = h(
     "button",
     {
@@ -1079,7 +2206,12 @@ function openInstall() {
       "div",
       {},
       h("h2", {}, "Get sprintless on your machine"),
-      h("p", { class: "form-note" }, "Run this in a terminal on the machine you develop on. Linux only."),
+      h(
+        "p",
+        { class: "form-note" },
+        "Run this in a terminal on the machine you develop on. Linux only.",
+        state.me.login && " The line is yours alone: it lets a machine act as you, so do not pass it on."
+      ),
       h("pre", { class: "command" }, command),
       h(
         "p",
@@ -1098,7 +2230,7 @@ function openInstall() {
 // server now and then and redraw when something is different.
 setInterval(async () => {
   const busy = () => state.drag || document.hidden || document.getElementById("dialog").open;
-  if (busy() || !state.projects.length) return;
+  if (busy() || !state.me.name && state.me.login) return;
   try {
     const [projects, people] = await Promise.all([api("GET", "/api/projects"), api("GET", "/api/people")]);
     if (busy() || JSON.stringify([projects, people]) === JSON.stringify([state.projects, state.people])) return;

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 
 // The front page asks the backend for a greeting, so one page shows that the
@@ -23,6 +24,9 @@ export default function Page() {
         <button onClick={greet}>Greet me</button>
       </p>
       <p role="status">{message}</p>
+      <p>
+        <Link href="/about">About this website</Link>
+      </p>
     </main>
   );
 }

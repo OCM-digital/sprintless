@@ -18,7 +18,11 @@ type Config struct {
 	Server  string `json:"server"`
 	User    string `json:"user"`
 	Machine string `json:"machine"`
-	Root    string `json:"root"` // one folder per project is kept in here
+	Root    string `json:"root"` // a project with no folder of its own is kept in here
+	// Folders are the projects the developer has picked a folder for.
+	Folders map[string]string `json:"folders,omitempty"`
+	// Token says who this machine belongs to, on a server people sign in to.
+	Token string `json:"token,omitempty"`
 }
 
 func configDir() (string, error) {
@@ -59,7 +63,7 @@ func (c Config) Save() error {
 		return err
 	}
 	data, _ := json.MarshalIndent(c, "", "  ")
-	return os.WriteFile(filepath.Join(dir, "config.json"), append(data, '\n'), 0o644)
+	return os.WriteFile(filepath.Join(dir, "config.json"), append(data, '\n'), 0o600)
 }
 
 // Lock makes sure only one agent works in the project folders at a time. With

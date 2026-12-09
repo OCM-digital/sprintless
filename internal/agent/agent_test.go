@@ -33,9 +33,9 @@ func item(t *testing.T, c *Client, project, id string) model.ItemView {
 // the folder, follows the change the developer picks, runs the tests, says
 // whether the folder is clean and notices a branch switched by hand.
 func TestAgentFollowsTheServer(t *testing.T) {
-	srv := httptest.NewServer(server.New(model.NewDemoStore()))
+	srv := httptest.NewServer(server.New(model.NewDemoStore(), nil))
 	defer srv.Close()
-	c := NewClient(srv.URL)
+	c := NewClient(srv.URL, "")
 	cfg := Config{Server: srv.URL, User: "Anna", Machine: "test-machine", Root: t.TempDir()}
 	if err := c.AddMachine(cfg.User, cfg.Machine); err != nil {
 		t.Fatal(err)

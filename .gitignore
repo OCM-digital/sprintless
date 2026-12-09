@@ -1,3 +1,4 @@
 dist/
 sprintless-*.json
 sprintless-*.json.new
+.env

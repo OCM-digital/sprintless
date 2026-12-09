@@ -72,7 +72,7 @@ func NewDemoStore() *Store {
 			env("staging", "Staging", "v2.7.3", "staging.webshop.example"),
 			gate("to-prod", "Before deploy to production",
 				suite("load", RunnerGitHub, "12 min"),
-				Requirement{ID: "release-approval", Kind: KindApproval, Name: "Approval", Detail: "Release manager", RunsOn: RunnerSprintless},
+				Requirement{ID: "release-approval", Kind: KindApproval, Name: "Approval", Role: RoleOwner, RunsOn: RunnerSprintless},
 			),
 			deploy("deploy-prod", "Deploy to production", "prod"),
 			env("prod", "Production", "v2.7.2", "webshop.example"),
@@ -110,7 +110,7 @@ func NewDemoStore() *Store {
 			}},
 			{ID: "v2.7.3", Kind: "release", Title: "Order history export", Ref: "v2.7.3", Owner: "Jonas", Gate: "to-prod", Results: map[string]Result{
 				"load":             {Status: StatusPassed, Summary: "p95 180 ms at 400 requests/s"},
-				"release-approval": {Status: StatusWaiting, Summary: "Waiting for Release manager"},
+				"release-approval": {Status: StatusWaiting, Summary: "Waiting for a product owner"},
 			}},
 		},
 	}
@@ -158,7 +158,7 @@ func NewDemoStore() *Store {
 			deploy("deploy-test", "Deploy to test", "test"),
 			env("test", "Test", "v0.9.1", "test.invoices.example"),
 			gate("to-prod", "Before deploy to production",
-				Requirement{ID: "release-approval", Kind: KindApproval, Name: "Approval", Detail: "Any maintainer", RunsOn: RunnerSprintless},
+				Requirement{ID: "release-approval", Kind: KindApproval, Name: "Approval", Role: RoleDevOps, RunsOn: RunnerSprintless},
 			),
 			deploy("deploy-prod", "Deploy to production", "prod"),
 			env("prod", "Production", "v0.9.0", "invoices.example"),

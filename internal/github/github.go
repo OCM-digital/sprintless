@@ -5,14 +5,19 @@ package github
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
+	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/OCM-digital/sprintless/internal/model"
 )
@@ -20,35 +25,93 @@ import (
 // Client talks to GitHub's API for one organization.
 type Client struct {
 	Org   string
-	Token string
+	Token string // a personal token, when there is no app
+	App   *App   // the server's GitHub App, installed on the organization
 	API   string // https://api.github.com, or a stand-in when testing
+	// Gitea is true when a Gitea stands in for GitHub, as it does when
+	// Sprintless itself is being developed. It answers to nearly the same
+	// requests; the few that differ ask for this.
+	Gitea bool
 	HTTP  *http.Client
 
-	mu     sync.Mutex
-	mainOf map[string]string // each repository's main branch
+	mu      sync.Mutex
+	mainOf  map[string]string // each repository's main branch
+	granted string            // the app's token for the organization
+	until   time.Time         // when that token stops working
 }
 
-// New returns a client for the organization.
+// New returns a client that acts on the organization as whoever owns the token.
 func New(org, token string) *Client {
 	return &Client{Org: org, Token: token, API: "https://api.github.com", HTTP: &http.Client{Timeout: 20 * time.Second}}
 }
 
-// call sends one request. A path that does not exist gives found == false
-// instead of an error when the caller can live with that.
+// NewForApp returns a client that acts on the organization as the app
+// installed on it.
+func NewForApp(org string, app *App) *Client {
+	return &Client{Org: org, App: app, API: app.API, HTTP: app.HTTP}
+}
+
+// NewForGitea returns a client that acts on an organization in the Gitea at
+// the address, as whoever owns the token.
+func NewForGitea(address, org, token string) *Client {
+	return &Client{Org: org, Token: token, API: strings.TrimRight(address, "/") + "/api/v1", Gitea: true, HTTP: &http.Client{Timeout: 20 * time.Second}}
+}
+
+// token returns what to sign a request with. The app's token for an
+// organization lasts an hour, so a new one is fetched shortly before that.
+func (c *Client) token() (string, error) {
+	if c.App == nil {
+		return c.Token, nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if time.Until(c.until) < 5*time.Minute {
+		token, until, err := c.App.installationToken(c.Org)
+		if err != nil {
+			return "", err
+		}
+		c.granted, c.until = token, until
+	}
+	return c.granted, nil
+}
+
 func (c *Client) call(method, path string, body, out any) error {
+	token, err := c.token()
+	if err != nil {
+		return err
+	}
+	return send(c.HTTP, method, c.API+path, token, body, out)
+}
+
+// Member reports whether the person is a member of the organization.
+func (c *Client) Member(login string) (bool, error) {
+	err := c.call("GET", "/orgs/"+c.Org+"/members/"+url.PathEscape(login), nil, nil)
+	if missing(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// send makes one request to GitHub, signed with the token when there is one.
+func send(client *http.Client, method, address, token string, body, out any) error {
 	var payload io.Reader
 	if body != nil {
 		data, _ := json.Marshal(body)
 		payload = bytes.NewReader(data)
 	}
-	req, err := http.NewRequest(method, c.API+path, payload)
+	req, err := http.NewRequest(method, address, payload)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	res, err := c.HTTP.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("GitHub does not answer: %w", err)
 	}
@@ -96,6 +159,20 @@ type issue struct {
 	Assignees []struct {
 		Login string `json:"login"`
 	} `json:"assignees"`
+	Labels []struct {
+		Name  string `json:"name"`
+		Color string `json:"color"`
+	} `json:"labels"`
+	Type *struct {
+		Name string `json:"name"`
+	} `json:"type"`
+	Fields []struct {
+		Name   string `json:"issue_field_name"`
+		Value  any    `json:"value"`
+		Option *struct {
+			Name string `json:"name"`
+		} `json:"single_select_option"`
+	} `json:"issue_field_values"`
 	PullRequest *struct{} `json:"pull_request"`
 	SubIssues   struct {
 		Total int `json:"total"`
@@ -107,18 +184,196 @@ func (i issue) feature() model.Feature {
 	if i.State == "closed" {
 		f.Status = "done"
 	}
-	if len(i.Assignees) > 0 {
-		f.Assignee = i.Assignees[0].Login
+	for _, a := range i.Assignees {
+		f.Assignees = append(f.Assignees, a.Login)
+	}
+	if len(f.Assignees) > 0 {
+		f.Assignee = f.Assignees[0]
+	}
+	for _, l := range i.Labels {
+		f.Labels = append(f.Labels, model.Label{Name: l.Name, Color: strings.TrimPrefix(l.Color, "#")})
+	}
+	if i.Type != nil {
+		f.Type = i.Type.Name
+	}
+	for _, v := range i.Fields {
+		if !strings.EqualFold(v.Name, priorityField) {
+			continue
+		}
+		if v.Option != nil {
+			f.Priority = v.Option.Name
+		} else if text, ok := v.Value.(string); ok {
+			f.Priority = text
+		}
 	}
 	return f
 }
 
-// A test is a Makefile target called test-<name>.
-var testTarget = regexp.MustCompile(`(?m)^test-([a-z0-9][a-z0-9-]*):`)
+// The organization's issue field that says how pressing an issue is. GitHub
+// brings one by this name; an organization without it has no priorities.
+const priorityField = "Priority"
 
-// Read returns the people in the organization and what every repository in
-// it looks like right now.
-func (c *Client) Read() (people []string, repos []model.Snapshot, err error) {
+// unavailable is GitHub saying an organization does not have something, or
+// that the server is not let near it. Either way there is none to offer.
+func unavailable(err error) bool {
+	e, ok := err.(*Error)
+	return ok && (e.Status == http.StatusNotFound || e.Status == http.StatusForbidden)
+}
+
+// priority returns the organization's priority field and what it can be set
+// to, the most pressing first. The field is 0 when there is none.
+func (c *Client) priority() (field int, options []string, err error) {
+	if c.Gitea {
+		return 0, nil, nil
+	}
+	var fields []struct {
+		ID      int    `json:"id"`
+		Name    string `json:"name"`
+		Type    string `json:"data_type"`
+		Options []struct {
+			Name     string `json:"name"`
+			Priority *int   `json:"priority"`
+		} `json:"options"`
+	}
+	if err := c.call("GET", "/orgs/"+c.Org+"/issue-fields", nil, &fields); err != nil {
+		if unavailable(err) {
+			return 0, nil, nil
+		}
+		return 0, nil, err
+	}
+	for _, f := range fields {
+		if !strings.EqualFold(f.Name, priorityField) || f.Type != "single_select" {
+			continue
+		}
+		opts := f.Options
+		// GitHub numbers the options in the order they are meant to be read.
+		slices.SortStableFunc(opts, func(a, b struct {
+			Name     string `json:"name"`
+			Priority *int   `json:"priority"`
+		}) int {
+			if a.Priority == nil || b.Priority == nil {
+				return 0
+			}
+			return *a.Priority - *b.Priority
+		})
+		for _, o := range opts {
+			options = append(options, o.Name)
+		}
+		return f.ID, options, nil
+	}
+	return 0, nil, nil
+}
+
+// IssueOptions returns what an issue in a repository can be given: the people
+// it can be assigned to, the repository's labels, and the organization's
+// issue types and priorities.
+func (c *Client) IssueOptions(name string) (model.IssueOptions, error) {
+	o := model.IssueOptions{Assignees: []string{}, Labels: []model.Label{}, Types: []string{}, Priorities: []string{}}
+	base := "/repos/" + c.Org + "/" + url.PathEscape(name)
+	var people []struct {
+		Login string `json:"login"`
+	}
+	if err := c.call("GET", base+"/assignees?per_page=100", nil, &people); err != nil {
+		return o, err
+	}
+	for _, p := range people {
+		o.Assignees = append(o.Assignees, p.Login)
+	}
+	var labels []struct {
+		Name  string `json:"name"`
+		Color string `json:"color"`
+	}
+	if err := c.call("GET", base+"/labels?per_page=100", nil, &labels); err != nil {
+		return o, err
+	}
+	for _, l := range labels {
+		o.Labels = append(o.Labels, model.Label{Name: l.Name, Color: strings.TrimPrefix(l.Color, "#")})
+	}
+	if c.Gitea {
+		// Gitea has neither issue types nor issue fields.
+		return o, nil
+	}
+	var types []struct {
+		Name    string `json:"name"`
+		Enabled *bool  `json:"is_enabled"`
+	}
+	if err := c.call("GET", "/orgs/"+c.Org+"/issue-types", nil, &types); err != nil && !unavailable(err) {
+		return o, err
+	}
+	for _, t := range types {
+		if t.Enabled == nil || *t.Enabled {
+			o.Types = append(o.Types, t.Name)
+		}
+	}
+	_, priorities, err := c.priority()
+	if err != nil {
+		return o, err
+	}
+	o.Priorities = append(o.Priorities, priorities...)
+	return o, nil
+}
+
+// CreateIssue makes an issue in a repository and returns it as GitHub has it.
+func (c *Client) CreateIssue(name string, n model.NewIssue) (model.Feature, error) {
+	base := "/repos/" + c.Org + "/" + url.PathEscape(name)
+	text := n.Body
+	if n.By != "" {
+		// The server makes the issue, so the issue says who asked for it.
+		text = strings.TrimSpace(text + "\n\n_Written in Sprintless by @" + n.By + "._")
+	}
+	body := map[string]any{"title": n.Title, "body": text}
+	if len(n.Assignees) > 0 {
+		body["assignees"] = n.Assignees
+	}
+	if len(n.Labels) > 0 {
+		body["labels"] = n.Labels
+		if c.Gitea {
+			// Gitea is told which labels by their numbers.
+			var labels []struct {
+				ID   int    `json:"id"`
+				Name string `json:"name"`
+			}
+			if err := c.call("GET", base+"/labels?per_page=100", nil, &labels); err != nil {
+				return model.Feature{}, err
+			}
+			ids := []int{}
+			for _, l := range labels {
+				if slices.Contains(n.Labels, l.Name) {
+					ids = append(ids, l.ID)
+				}
+			}
+			body["labels"] = ids
+		}
+	}
+	if !c.Gitea && n.Type != "" {
+		body["type"] = n.Type
+	}
+	if !c.Gitea && n.Priority != "" {
+		field, _, err := c.priority()
+		if err != nil {
+			return model.Feature{}, err
+		}
+		if field == 0 {
+			return model.Feature{}, fmt.Errorf("%s has no issue field called %s on GitHub: %w", c.Org, priorityField, model.ErrInvalid)
+		}
+		body["issue_field_values"] = []map[string]any{{"field_id": field, "value": n.Priority}}
+	}
+	var made issue
+	if err := c.call("POST", base+"/issues", body, &made); err != nil {
+		if e, ok := err.(*Error); ok && e.Status == http.StatusForbidden {
+			return model.Feature{}, fmt.Errorf("%w. Writing an issue takes the repository permission Issues, read and write", err)
+		}
+		return model.Feature{}, err
+	}
+	return made.feature(), nil
+}
+
+// A command is a Makefile target; a test is one called test-<name>.
+var makeTarget = regexp.MustCompile(`(?m)^([a-z0-9][a-z0-9-]*):`)
+
+// List returns the people in the organization and the repositories it has.
+// A template is what projects are started from, not one that can be a project.
+func (c *Client) List() (people []string, repos []model.Repository, err error) {
 	var members []struct {
 		Login string `json:"login"`
 	}
@@ -129,18 +384,21 @@ func (c *Client) Read() (people []string, repos []model.Snapshot, err error) {
 		people = append(people, m.Login)
 	}
 	var list []struct {
-		Name          string `json:"name"`
-		FullName      string `json:"full_name"`
-		Archived      bool   `json:"archived"`
-		IsTemplate    bool   `json:"is_template"`
-		DefaultBranch string `json:"default_branch"`
+		Name          string   `json:"name"`
+		FullName      string   `json:"full_name"`
+		Description   string   `json:"description"`
+		Archived      bool     `json:"archived"`
+		IsTemplate    bool     `json:"is_template"`
+		Template      bool     `json:"template"` // what Gitea calls it
+		DefaultBranch string   `json:"default_branch"`
+		Topics        []string `json:"topics"`
 	}
 	if err := c.call("GET", "/orgs/"+c.Org+"/repos?per_page=100&sort=full_name", nil, &list); err != nil {
 		return nil, nil, err
 	}
+	repos = []model.Repository{}
 	for _, r := range list {
-		// A template is what projects are started from, not a project itself.
-		if r.Archived || r.IsTemplate {
+		if r.Archived {
 			continue
 		}
 		c.mu.Lock()
@@ -149,16 +407,317 @@ func (c *Client) Read() (people []string, repos []model.Snapshot, err error) {
 		}
 		c.mainOf[r.FullName] = r.DefaultBranch
 		c.mu.Unlock()
-		snap, err := c.repo(r.Name, r.FullName)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", r.FullName, err)
-		}
-		repos = append(repos, snap)
+		repos = append(repos, model.Repository{
+			Name: r.Name, About: r.Description, Template: r.IsTemplate || r.Template,
+			Sprintless: slices.Contains(r.Topics, model.TemplateTopic),
+		})
 	}
 	return people, repos, nil
 }
 
-func (c *Client) repo(name, full string) (model.Snapshot, error) {
+// Create makes a new private repository in the organization from a template there.
+func (c *Client) Create(name, template string) error {
+	body := map[string]any{"owner": c.Org, "name": name, "private": true}
+	if c.Gitea {
+		// Gitea copies nothing from the template unless it is told what.
+		body["git_content"] = true
+	}
+	err := c.call("POST", "/repos/"+c.Org+"/"+url.PathEscape(template)+"/generate", body, nil)
+	if err != nil {
+		return err
+	}
+	// GitHub fills the new repository a moment after saying it is made.
+	for range 10 {
+		if c.call("GET", "/repos/"+c.Org+"/"+name+"/contents/", nil, nil) == nil {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	return nil
+}
+
+// Readme returns what a repository says about itself in its README, or
+// nothing when it has none.
+func (c *Client) Readme(name string) (string, error) {
+	path := "/readme"
+	if c.Gitea {
+		// Gitea is asked for the file by its name.
+		path = "/contents/README.md"
+	}
+	var file struct {
+		Content string `json:"content"`
+	}
+	err := c.call("GET", "/repos/"+c.Org+"/"+url.PathEscape(name)+path, nil, &file)
+	if missing(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return decode(file.Content)
+}
+
+// branch returns a repository's main branch, as GitHub last said.
+func (c *Client) branch(name string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if main := c.mainOf[c.Org+"/"+name]; main != "" {
+		return main
+	}
+	return "main"
+}
+
+// commit reads a commit by its SHA or the name of a branch.
+func (c *Client) commit(name, ref string) (sha, tree string, err error) {
+	var out struct {
+		SHA    string `json:"sha"`
+		Commit struct {
+			Tree struct {
+				SHA string `json:"sha"`
+			} `json:"tree"`
+		} `json:"commit"`
+	}
+	path := "/commits/"
+	if c.Gitea {
+		path = "/git/commits/"
+	}
+	err = c.call("GET", "/repos/"+c.Org+"/"+url.PathEscape(name)+path+url.PathEscape(ref), nil, &out)
+	return out.SHA, out.Commit.Tree.SHA, err
+}
+
+// Head returns the latest commit on a repository's main branch.
+func (c *Client) Head(name string) (string, error) {
+	sha, _, err := c.commit(name, c.branch(name))
+	return sha, err
+}
+
+// Tree returns the files a repository holds at a commit.
+func (c *Client) Tree(name, commit string) (map[string]model.File, error) {
+	_, tree, err := c.commit(name, commit)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string]model.File{}
+	// Gitea hands a large tree out in pages; GitHub gives it whole.
+	for page := 1; ; page++ {
+		var out struct {
+			Tree []struct {
+				Path string `json:"path"`
+				Mode string `json:"mode"`
+				Type string `json:"type"`
+				SHA  string `json:"sha"`
+			} `json:"tree"`
+			Truncated  bool `json:"truncated"`
+			TotalCount int  `json:"total_count"`
+		}
+		if err := c.call("GET", fmt.Sprintf("/repos/%s/%s/git/trees/%s?recursive=true&page=%d", c.Org, url.PathEscape(name), tree, page), nil, &out); err != nil {
+			return nil, err
+		}
+		for _, e := range out.Tree {
+			if e.Type == "blob" {
+				files[e.Path] = model.File{SHA: e.SHA, Mode: e.Mode}
+			}
+		}
+		if !c.Gitea && out.Truncated {
+			return nil, fmt.Errorf("%s holds more files than GitHub lists at once", name)
+		}
+		if !c.Gitea || !out.Truncated || len(out.Tree) == 0 {
+			return files, nil
+		}
+	}
+}
+
+// Blob returns what a file in a repository holds.
+func (c *Client) Blob(name, sha string) ([]byte, error) {
+	var out struct {
+		Content string `json:"content"`
+	}
+	if err := c.call("GET", "/repos/"+c.Org+"/"+url.PathEscape(name)+"/git/blobs/"+sha, nil, &out); err != nil {
+		return nil, err
+	}
+	return base64.StdEncoding.DecodeString(strings.ReplaceAll(out.Content, "\n", ""))
+}
+
+// CommitBranch makes a branch in a repository from a commit on its main
+// branch, with one commit on it that makes the changes.
+func (c *Client) CommitBranch(name, branch, from, message string, changes []model.FileChange) error {
+	base := "/repos/" + c.Org + "/" + url.PathEscape(name)
+	if c.Gitea {
+		files := []map[string]string{}
+		for _, ch := range changes {
+			f := map[string]string{"path": ch.Path, "operation": "create"}
+			if ch.Had != "" {
+				f["operation"], f["sha"] = "update", ch.Had
+			}
+			if ch.Remove {
+				f["operation"] = "delete"
+			} else {
+				f["content"] = base64.StdEncoding.EncodeToString(ch.Data)
+			}
+			files = append(files, f)
+		}
+		return c.call("POST", base+"/contents", map[string]any{"branch": c.branch(name), "new_branch": branch, "message": message, "files": files}, nil)
+	}
+	_, tree, err := c.commit(name, from)
+	if err != nil {
+		return err
+	}
+	entries := []map[string]any{}
+	for _, ch := range changes {
+		entry := map[string]any{"path": ch.Path, "mode": ch.Mode, "type": "blob"}
+		switch {
+		case ch.Remove:
+			entry["sha"] = nil
+		case utf8.Valid(ch.Data):
+			entry["content"] = string(ch.Data)
+		default:
+			var blob struct {
+				SHA string `json:"sha"`
+			}
+			if err := c.call("POST", base+"/git/blobs", map[string]string{"content": base64.StdEncoding.EncodeToString(ch.Data), "encoding": "base64"}, &blob); err != nil {
+				return err
+			}
+			entry["sha"] = blob.SHA
+		}
+		entries = append(entries, entry)
+	}
+	var made, commit struct {
+		SHA string `json:"sha"`
+	}
+	if err := c.call("POST", base+"/git/trees", map[string]any{"base_tree": tree, "tree": entries}, &made); err != nil {
+		return err
+	}
+	if err := c.call("POST", base+"/git/commits", map[string]any{"message": message, "tree": made.SHA, "parents": []string{from}}, &commit); err != nil {
+		return err
+	}
+	return c.call("POST", base+"/git/refs", map[string]string{"ref": "refs/heads/" + branch, "sha": commit.SHA}, nil)
+}
+
+// StartTemplate puts a template in an organization that has none made for
+// Sprintless, so there is always something to start a project from. It
+// reports whether it did. An organization that looks after templates of its
+// own is left as it is.
+func (c *Client) StartTemplate(name, about string, files fs.FS) (bool, error) {
+	_, repos, err := c.List()
+	if err != nil {
+		return false, err
+	}
+	if slices.ContainsFunc(repos, func(r model.Repository) bool { return r.Template && r.Sprintless }) {
+		return false, nil
+	}
+	if slices.ContainsFunc(repos, func(r model.Repository) bool { return r.Name == name }) {
+		return false, fmt.Errorf("there is already a repository called %s, and it is not a template with the topic %s. Give it that topic if projects are to be started from it, or remove it and start Sprintless again to have it made anew", name, model.TemplateTopic)
+	}
+	return true, c.CreateTemplate(name, about, files)
+}
+
+// CreateTemplate makes a private template repository in the organization out
+// of the files, and gives it the topic that says it is made for Sprintless. The topic comes last: a repository without it was not finished.
+func (c *Client) CreateTemplate(name, about string, files fs.FS) error {
+	type file struct {
+		path string
+		data []byte
+	}
+	var all []file
+	err := fs.WalkDir(files, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(files, path)
+		all = append(all, file{path, data})
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	const message = "Start from the template that comes with Sprintless"
+	base := "/repos/" + c.Org + "/" + name
+
+	if c.Gitea {
+		// Gitea takes the files of an empty repository in one request.
+		body := map[string]any{"name": name, "description": about, "private": true, "template": true, "default_branch": "main"}
+		if err := c.call("POST", "/orgs/"+c.Org+"/repos", body, nil); err != nil {
+			return err
+		}
+		changes := []map[string]string{}
+		for _, f := range all {
+			changes = append(changes, map[string]string{"operation": "create", "path": f.path, "content": base64.StdEncoding.EncodeToString(f.data)})
+		}
+		if err := c.call("POST", base+"/contents", map[string]any{"branch": "main", "message": message, "files": changes}, nil); err != nil {
+			return err
+		}
+		return c.call("PUT", base+"/topics", map[string]any{"topics": []string{model.TemplateTopic}}, nil)
+	}
+
+	// GitHub only takes files for a repository that has a commit, so it is
+	// started with one and the template is put on top of it. Nothing is
+	// forced, so an organization's rules for its main branches are kept.
+	var made struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	body := map[string]any{"name": name, "description": about, "private": true, "is_template": true, "auto_init": true}
+	if err := c.call("POST", "/orgs/"+c.Org+"/repos", body, &made); err != nil {
+		if e, ok := err.(*Error); ok && e.Status == http.StatusForbidden {
+			return fmt.Errorf("%w. Making a repository takes the repository permission Administration, read and write", err)
+		}
+		return err
+	}
+	if made.DefaultBranch == "" {
+		made.DefaultBranch = "main"
+	}
+	entries := []map[string]string{}
+	for _, f := range all {
+		entry := map[string]string{"path": f.path, "mode": "100644", "type": "blob"}
+		if utf8.Valid(f.data) {
+			entry["content"] = string(f.data)
+		} else {
+			// A picture or the like cannot be written out as text.
+			var blob struct {
+				SHA string `json:"sha"`
+			}
+			if err := c.call("POST", base+"/git/blobs", map[string]string{"content": base64.StdEncoding.EncodeToString(f.data), "encoding": "base64"}, &blob); err != nil {
+				return err
+			}
+			entry["sha"] = blob.SHA
+		}
+		entries = append(entries, entry)
+	}
+	var first struct {
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	// GitHub can say the repository is made a moment before its first commit is there.
+	for try := 0; ; try++ {
+		err := c.call("GET", base+"/git/ref/heads/"+made.DefaultBranch, nil, &first)
+		if e, ok := err.(*Error); ok && (e.Status == http.StatusConflict || e.Status == http.StatusNotFound) && try < 10 {
+			time.Sleep(time.Second)
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		break
+	}
+	var tree, commit struct {
+		SHA string `json:"sha"`
+	}
+	// Only the template's files: what the first commit held is not kept.
+	if err := c.call("POST", base+"/git/trees", map[string]any{"tree": entries}, &tree); err != nil {
+		return err
+	}
+	if err := c.call("POST", base+"/git/commits", map[string]any{"message": message, "tree": tree.SHA, "parents": []string{first.Object.SHA}}, &commit); err != nil {
+		return err
+	}
+	if err := c.call("PATCH", base+"/git/refs/heads/"+made.DefaultBranch, map[string]any{"sha": commit.SHA}, nil); err != nil {
+		return err
+	}
+	return c.call("PUT", base+"/topics", map[string]any{"names": []string{model.TemplateTopic}}, nil)
+}
+
+// Snapshot reads what a repository in the organization looks like right now.
+func (c *Client) Snapshot(name string) (model.Snapshot, error) {
+	full := c.Org + "/" + name
 	// A repository is called after-this; a project is shown as "After this".
 	title := strings.ReplaceAll(name, "-", " ")
 	if title != "" {
@@ -170,7 +729,13 @@ func (c *Client) repo(name, full string) (model.Snapshot, error) {
 	var collaborators []struct {
 		Login string `json:"login"`
 	}
-	if err := c.call("GET", base+"/collaborators?per_page=100", nil, &collaborators); err != nil {
+	who := "/collaborators?per_page=100"
+	if c.Gitea {
+		// Gitea's collaborators are only the people added by hand; this is
+		// everyone who can work on the repository, as GitHub's are.
+		who = "/assignees"
+	}
+	if err := c.call("GET", base+who, nil, &collaborators); err != nil {
 		return snap, err
 	}
 	for _, m := range collaborators {
@@ -184,8 +749,12 @@ func (c *Client) repo(name, full string) (model.Snapshot, error) {
 		return snap, err
 	}
 	if text, err := decode(makefile.Content); err == nil {
-		for _, m := range testTarget.FindAllStringSubmatch(text, -1) {
-			snap.Suites = append(snap.Suites, m[1])
+		for _, m := range makeTarget.FindAllStringSubmatch(text, -1) {
+			if suite, ok := strings.CutPrefix(m[1], "test-"); ok {
+				snap.Suites = append(snap.Suites, suite)
+			} else {
+				snap.Commands = append(snap.Commands, m[1])
+			}
 		}
 	}
 
@@ -194,6 +763,8 @@ func (c *Client) repo(name, full string) (model.Snapshot, error) {
 	if err := c.call("GET", base+"/issues?state=all&per_page=100&sort=created&direction=asc", nil, &all); err != nil {
 		return snap, err
 	}
+	// Gitea has no say in the order, and gives the newest first.
+	slices.SortFunc(all, func(a, b issue) int { return a.Number - b.Number })
 	inEpic := map[int]bool{}
 	for _, i := range all {
 		if i.PullRequest != nil || i.SubIssues.Total == 0 {
@@ -225,13 +796,19 @@ func (c *Client) repo(name, full string) (model.Snapshot, error) {
 		Number   int     `json:"number"`
 		State    string  `json:"state"`
 		MergedAt *string `json:"merged_at"`
+		Commit   string  `json:"merge_commit_sha"`
 	}
 	if err := c.call("GET", base+"/pulls?state=closed&per_page=100&sort=updated&direction=desc", nil, &pulls); err != nil {
 		return snap, err
 	}
 	for _, p := range pulls {
 		if p.MergedAt != nil {
-			snap.Merged = append(snap.Merged, fmt.Sprintf("#%d", p.Number))
+			ref := fmt.Sprintf("#%d", p.Number)
+			snap.Merged = append(snap.Merged, ref)
+			if snap.Commits == nil {
+				snap.Commits = map[string]string{}
+			}
+			snap.Commits[ref] = p.Commit
 		} else {
 			snap.Closed = append(snap.Closed, fmt.Sprintf("#%d", p.Number))
 		}
@@ -258,19 +835,121 @@ func (c *Client) OpenPullRequest(repo, branch, title, body string) (int, error) 
 }
 
 // Merge squashes a pull request into the main branch and removes its branch.
-func (c *Client) Merge(repo string, number int) error {
+// It returns the commit the pull request became.
+func (c *Client) Merge(repo string, number int) (string, error) {
 	var pull struct {
 		Head struct {
 			Ref string `json:"ref"`
 		} `json:"head"`
+		Commit string `json:"merge_commit_sha"`
 	}
-	if err := c.call("GET", fmt.Sprintf("/repos/%s/pulls/%d", repo, number), nil, &pull); err != nil {
-		return err
+	at := fmt.Sprintf("/repos/%s/pulls/%d", repo, number)
+	if err := c.call("GET", at, nil, &pull); err != nil {
+		return "", err
 	}
-	if err := c.call("PUT", fmt.Sprintf("/repos/%s/pulls/%d/merge", repo, number), map[string]string{"merge_method": "squash"}, nil); err != nil {
-		return err
+	if c.Gitea {
+		if err := c.call("POST", at+"/merge", map[string]string{"Do": "squash"}, nil); err != nil {
+			return "", err
+		}
+		c.call("DELETE", "/repos/"+repo+"/branches/"+url.PathEscape(pull.Head.Ref), nil, nil)
+		// Gitea tells the commit on the pull request, once it is merged.
+		pull.Commit = ""
+		if err := c.call("GET", at, nil, &pull); err != nil {
+			return "", err
+		}
+		return pull.Commit, nil
+	}
+	var merged struct {
+		SHA string `json:"sha"`
+	}
+	if err := c.call("PUT", at+"/merge", map[string]string{"merge_method": "squash"}, &merged); err != nil {
+		return "", err
 	}
 	// The branch has done its job. Not being able to remove it is no reason to stop.
 	c.call("DELETE", "/repos/"+repo+"/git/refs/heads/"+pull.Head.Ref, nil, nil)
-	return nil
+	return merged.SHA, nil
+}
+
+// head returns the commit a branch is at.
+func (c *Client) head(name, branch string) (string, error) {
+	base := "/repos/" + c.Org + "/" + url.PathEscape(name)
+	if c.Gitea {
+		var out struct {
+			Commit struct {
+				ID string `json:"id"`
+			} `json:"commit"`
+		}
+		err := c.call("GET", base+"/branches/"+url.PathEscape(branch), nil, &out)
+		return out.Commit.ID, err
+	}
+	var out struct {
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	err := c.call("GET", base+"/git/ref/heads/"+url.PathEscape(branch), nil, &out)
+	return out.Object.SHA, err
+}
+
+// createBranch makes a branch at a commit.
+func (c *Client) createBranch(name, branch, commit string) error {
+	base := "/repos/" + c.Org + "/" + url.PathEscape(name)
+	if c.Gitea {
+		return c.call("POST", base+"/branches", map[string]string{"new_branch_name": branch, "old_ref_name": commit}, nil)
+	}
+	return c.call("POST", base+"/git/refs", map[string]string{"ref": "refs/heads/" + branch, "sha": commit}, nil)
+}
+
+// EnsureBranch makes a branch in a repository from its main branch, or takes
+// the one that is there, and returns the commit it is at. The main branch
+// itself is refused: changes are merged into it, so it is no place to
+// release to.
+func (c *Client) EnsureBranch(name, branch string) (string, error) {
+	main := c.branch(name)
+	if branch == main {
+		return "", fmt.Errorf("%s is the branch changes are merged into. Pick another to deploy from: %w", main, model.ErrInvalid)
+	}
+	at, err := c.head(name, branch)
+	if err == nil || !missing(err) {
+		return at, err
+	}
+	if at, err = c.Head(name); err != nil {
+		return "", err
+	}
+	return at, c.createBranch(name, branch, at)
+}
+
+// MoveBranch moves a branch forward to a commit on the main branch. It
+// reports false when the branch has the commit already, and never moves a
+// branch backwards or over commits of its own.
+func (c *Client) MoveBranch(name, branch, commit string) (bool, error) {
+	base := "/repos/" + c.Org + "/" + url.PathEscape(name)
+	// How many commits the branch lacks. GitHub and Gitea count them under
+	// different names.
+	var lacks struct {
+		AheadBy int `json:"ahead_by"`
+		Total   int `json:"total_commits"`
+	}
+	err := c.call("GET", base+"/compare/"+url.PathEscape(branch)+"..."+commit, nil, &lacks)
+	if missing(err) {
+		// Someone removed the branch. It is made again where it should be.
+		if _, gone := c.head(name, branch); missing(gone) {
+			return true, c.createBranch(name, branch, commit)
+		}
+	}
+	if err != nil {
+		return false, err
+	}
+	if lacks.AheadBy+lacks.Total == 0 {
+		return false, nil
+	}
+	if c.Gitea {
+		err = c.call("PUT", base+"/branches/"+url.PathEscape(branch), map[string]any{"new_commit_id": commit, "force": false}, nil)
+	} else {
+		err = c.call("PATCH", base+"/git/refs/heads/"+url.PathEscape(branch), map[string]any{"sha": commit, "force": false}, nil)
+	}
+	if err != nil {
+		return false, fmt.Errorf("The branch %s could not be moved forward to %.7s. It may hold commits the main branch does not. %w", branch, commit, err)
+	}
+	return true, nil
 }

@@ -25,6 +25,7 @@ machine, the Sprintless server and GitHub all run it the same way.
 | `make test-unit`  | Tests the logic in `lib/` on its own                      |
 | `make test-types` | Checks that the types fit together                        |
 | `make test-e2e`   | Tests the website in a real browser, backend included     |
+| `make test-links` | Follows every link and fails on a dead or broken page     |
 | `make package`    | Builds `dist/website.tar.gz`, started with `node server.js` |
 
 Every `test-<name>` target in the Makefile is a test suite. Add one and
@@ -36,5 +37,6 @@ in Sprintless, not here.
 - `app/` holds the pages, and `app/api/` the backend routes.
 - `lib/` holds the logic, with its unit tests next to it.
 - `e2e/` holds the browser tests.
+- `crawl/` holds the test that follows every link on the website.
 - `mise.toml` pins the Node version.
 - `AGENTS.md` tells AI agents how to work here; `CLAUDE.md` points Claude Code to it.

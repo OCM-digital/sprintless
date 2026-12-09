@@ -73,8 +73,8 @@ pull request can be moved to a later gate in one drag.
 ## Principles
 
 - **Connector, not owner.** Tasks, code and access stay on GitHub. A project
-  is a repository, a member is someone with access to it, a task is an issue
-  and an epic is an issue with sub-issues. Sprintless is a layer on top of one
+  is a repository an administrator has added, a member is someone with access
+  to it, a task is an issue and an epic is an issue with sub-issues. Sprintless is a layer on top of one
   GitHub organization and can be removed without losing anything.
 - **One contract for every project.** A project answers to the same handful
   of `make` commands, so a developer's machine, your server and GitHub all run
@@ -95,9 +95,14 @@ Sprintless is an early prototype. This is what works and what does not:
 | --- | --- |
 | The visual pipeline editor | Running tests and AI reviews on the server or on GitHub |
 | Starting changes from GitHub issues | Preview environments |
-| The agent: project folders, branches, local checks, pushing | Deploys, versions and releases (drawn, not done) |
-| Draft and ready pull requests, merged when the gate is met | Login (you pick who you are) |
-| The terminal UI | A GitHub App (it uses a personal token and polls) |
+| The agent: project folders, branches, local checks, pushing | Deploys to a server, versions and releases (drawn, not done) |
+| Draft and ready pull requests, merged when the gate is met | Events from GitHub (it asks every 20 seconds) |
+| The terminal UI | Setting the GitHub App up from the website |
+| Signing in with GitHub through the server's own GitHub App | Making a project ready for Sprintless with one click |
+| Adding a repository as a project, or a new one from a template; a template comes built in | Roles carried over to GitHub |
+| Roles handed out by an administrator | Anything that uses the Anthropic API key |
+| Environments deployed from a branch (Netlify, Vercel), released when their gate is met | Other kinds of environment |
+| Approvals asked of a role or of one person, listed as your tasks on the front page | |
 
 The plan is in [docs/feature-list.html](docs/feature-list.html).
 
@@ -109,11 +114,11 @@ You need Linux, [mise](https://mise.jdx.dev) and `make`.
 git clone https://github.com/OCM-digital/sprintless.git
 cd sprintless
 make setup
-make up
+make demo
 ```
 
-Open http://127.0.0.1:7700. You get two made-up projects to play with; nothing
-is connected to anything.
+Open http://127.0.0.1:7700. You get made-up projects to play with as Anna, one
+of the made-up people; nothing is connected to anything.
 
 ### On a developer's machine
 
@@ -124,7 +129,11 @@ to the server and starts its agent in the background:
 curl -fsSL http://127.0.0.1:7700/install.sh | sh
 ```
 
-Then run `sprintless` for local development in the terminal:
+On a server people sign in to, copy the line from "Get sprintless on your
+machine" on the website. It carries a token that says the machine is yours.
+
+Then run `sprintless` for local development in the terminal. Everything on
+it can be clicked, and has a key as well:
 
 | Key | What it does |
 | --- | --- |
@@ -133,31 +142,98 @@ Then run `sprintless` for local development in the terminal:
 | `t` | Run the local checks again |
 | `p` | Open a pull request, ready or as a draft |
 | `r` | Mark a draft ready |
+| `f` | Pick the folder the project is kept in |
 | `tab` | Next project |
 
-The agent keeps one folder per project in `~/sprintless`. For the made-up
+You say where projects are checked out. `sprintless connect` asks for the
+folder they go in, `~/sprintless` unless you say otherwise, and each project
+gets a folder of its own there. `f` picks another folder for one project: a
+project that is fetched already is moved, and a folder where you fetched it
+yourself is used as it is. For the made-up
 projects, which have no repository, the folder starts as an empty git
 repository with a Makefile whose tests only print a line.
 
 ### On a GitHub organization
 
-Give the server an organization and a token, and its repositories become the
-projects:
+Every Sprintless server has its own GitHub App, owned by the organization it
+serves. People sign in through it and the server acts on the repositories as
+it. Create one under the organization's settings, Developer settings, GitHub
+Apps:
+
+- **Callback URL:** the server's address followed by `/auth/github/callback`,
+  such as `http://127.0.0.1:7700/auth/github/callback`.
+- **Webhook:** not active.
+- **Repository permissions:** Administration, Contents, Issues and Pull
+  requests with read and write.
+- **Organization permissions:** Members with read. For a requirement to be
+  given a type and a priority, also Issue types and Issue fields with read;
+  without them those two are not asked for.
+- **Where it can be installed:** only on this account.
+
+Generate a client secret and a private key for it, install it on the
+organization for all repositories, and put this in a `.env` file where the
+server is started:
 
 ```bash
-GITHUB_TOKEN=$(gh auth token) mise exec -- go run ./cmd/sprintless server -org your-org
+SPRINTLESS_GITHUB_APP_ID=123456
+SPRINTLESS_GITHUB_CLIENT_ID=Iv23...
+SPRINTLESS_GITHUB_CLIENT_SECRET=...
+SPRINTLESS_GITHUB_PRIVATE_KEY=~/.config/sprintless/github-app.pem
+SPRINTLESS_URL=http://127.0.0.1:7700
 ```
 
-- The token must be able to read the organization and write to its repositories.
-- The pipeline, the changes and their results are kept in `sprintless-<org>.json`.
-- Template repositories are not listed as projects.
+`SPRINTLESS_URL` is the address people reach the server at; without it the
+server assumes the address it listens on. Then run it on the organization:
+
+```bash
+mise exec -- go run ./cmd/sprintless server -org your-org
+```
+
+- Only members of the organization can sign in. The first one to do so
+  becomes the administrator.
+- No repository is a project until an administrator adds it: one the
+  organization already has, or a new one made from a template repository.
+- A template repository is made for Sprintless when it carries the topic
+  `sprintless-template` on GitHub: a project started from it has the make
+  commands and can be worked on right away. Give the topic to your own
+  templates when they have them. Other templates can be started from too, but
+  the project then waits for its commands.
+- A template is shown by the first heading of its README, with the README
+  beside it, so write there what the template is.
+- A project Sprintless started from a template says so next to its name when
+  the template has changed since. From there a change is started that brings
+  over the files the project has not touched itself; it goes through the
+  pipeline like any other change. Files the project changed too are left
+  alone and named.
+- Click a test to see its latest runs, passed or failed, and open one to read
+  what it printed. The 30 latest runs of each test are kept, for the tests
+  that run on a developer's machine. Runs on GitHub are not read yet.
+- When the server starts on an organization with no template made for
+  Sprintless, it puts the one it carries there, as the private repository
+  `sprintless-nextjs-template`. It is yours from then on: change it, or
+  remove the topic to put it aside. For this the app needs the repository
+  permission Administration, read and write; without it the server says so
+  when it starts and runs all the same.
+- A project whose Makefile lacks one of the commands in
+  [the project contract](#the-project-contract) is listed, but no change can
+  be started in it until they are there.
+- A project is only shown to people with access to its repository.
+- On the administration page, an administrator hands out the roles
+  (developer, DevOps, product owner, administrator) and sets the Anthropic API
+  key. Someone with no role can look but not act.
+- The pipeline, the changes, their results, the roles and the key are kept in
+  `sprintless-<org>.json`, which only the user running the server can read.
+- Without an app the server takes a personal token in `GITHUB_TOKEN`, as in
+  `GITHUB_TOKEN=$(gh auth token)`. Then nobody signs in, so keep it on your
+  own machine.
 
 Use a test organization for now. Sprintless opens and merges real pull requests.
 
 ## The project contract
 
 Every Sprintless project has a Makefile with these targets. The
-[Next.js template](templates/nextjs) is a working example.
+[Next.js template](templates/nextjs) is a working example, and the one the
+server brings to an organization.
 
 | Command | What it does |
 | --- | --- |
@@ -180,6 +256,33 @@ make test-unit  # run the tests
 make package    # build a single binary into dist/
 ```
 
+`make up` needs Docker. It never touches GitHub: it starts a
+[Gitea](https://about.gitea.com) in a container on http://127.0.0.1:7790 that
+stands in for it, and fills it the first time with what
+[dev/seed.sh](dev/seed.sh) says:
+
+- the organization `acme` with the people `ada`, `grace` and `linus`. Sign in
+  to Sprintless as any of them with the password `sprintless`; the first one
+  becomes the administrator. `ada` owns the organization.
+- the repositories `webshop` and `customer-portal`, which follow the project
+  contract and have issues to start changes from, and `legacy-api`, which has
+  no Makefile. Not everyone has access to every one of them. The server adds
+  `sprintless-nextjs-template` when it starts, as it does on GitHub.
+- the user `sprintless`, also with the password `sprintless`, which the server
+  acts as and which sees everything in the Gitea.
+
+Pull requests are opened and merged there, and a developer's machine connected
+to this server fetches from and pushes to it. The server reads its settings
+from `dev/.env`, which the script writes, and not from the `.env` a real
+installation uses. `make down` stops the server and the Gitea, and
+`make down WIPE=1` also empties the Gitea, so the next `make up` starts from
+the beginning. `make demo` runs the made-up projects, with no Gitea and nobody
+signing in.
+
+Gitea has no sub-issues, so there are no epics to see there. It has no issue
+types and no issue fields either, so a requirement written there gets
+assignees and labels but no type and no priority; `make demo` shows those.
+
 Where things are:
 
 - `cmd/sprintless` is the single binary: the server, and the tool on a developer's machine.
@@ -189,7 +292,8 @@ Where things are:
 - `internal/agent` keeps a developer's machine and the server in step.
 - `internal/tui` is what `sprintless` shows in the terminal.
 - `web` is the website in plain HTML, CSS and JavaScript, built into the binary.
-- `templates/nextjs` is a starting point for a project: a Next.js website with a backend.
+- `templates/nextjs` is a starting point for a project: a Next.js website with a
+  backend. It is built into the binary; a file added to it is named in `templates/embed.go`.
 
 ## License
 

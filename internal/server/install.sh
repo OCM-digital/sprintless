@@ -22,7 +22,11 @@ chmod +x "$bin/sprintless.new"
 mv "$bin/sprintless.new" "$bin/sprintless"
 
 # The script itself arrives on standard input, so questions are asked on the terminal.
-if [ -n "${SPRINTLESS_USER:-}" ]; then
+# On a server people sign in to, the website gives the line with a token in
+# it, and the token says whose machine this is.
+if [ -n "${SPRINTLESS_TOKEN:-}" ]; then
+  "$bin/sprintless" connect -token "$SPRINTLESS_TOKEN" "$server"
+elif [ -n "${SPRINTLESS_USER:-}" ]; then
   "$bin/sprintless" connect -as "$SPRINTLESS_USER" "$server"
 else
   "$bin/sprintless" connect "$server" </dev/tty

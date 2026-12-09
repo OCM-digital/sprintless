@@ -9,7 +9,8 @@ Sprintless server and GitHub all run the same targets.
 
 - `make setup` installs the pinned tools and the packages.
 - `make up` runs the website with its backend on http://localhost:3000.
-- `make test-unit`, `make test-types` and `make test-e2e` run the tests.
+- `make test-unit`, `make test-types`, `make test-e2e` and `make test-links`
+  run the tests.
 - `make package` builds what gets deployed.
 
 ## Changes
@@ -28,7 +29,8 @@ Sprintless server and GitHub all run the same targets.
 - A test suite is a Makefile target called `test-<name>`. To add one, add the
   target; Sprintless finds it once the change is merged.
 - Logic goes in `lib/` with its unit test next to it. What a visitor sees is
-  tested in `e2e/`.
+  tested in `e2e/`. `make test-links` follows every link from the front page,
+  so a new page is covered once something links to it.
 - Which tests a gate requires is decided in Sprintless, not in this
   repository. Do not skip or delete a test to get a change through.
 

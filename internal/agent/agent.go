@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -16,9 +15,13 @@ type Agent struct {
 	Config Config
 	Client *Client
 	Log    func(string) // told what the agent does, one line at a time
+	// Reload, when set, reads the configuration again before every look, so
+	// a folder picked in the terminal is the one the agent works in.
+	Reload func() (Config, error)
 
 	known bool              // whether the server has been told about this machine
 	demo  *bool             // whether the server's projects are made up, once known
+	git   string            // what comes before owner/name.git to fetch a repository
 	seen  map[string]string // per project: the change the server last had this machine on
 	ran   map[string]string // per change: the commit its checks were last run on
 }
@@ -31,7 +34,7 @@ func (a *Agent) say(format string, args ...any) {
 
 // Workspace returns the folder a project has on this machine.
 func (a *Agent) Workspace(projectID string) Workspace {
-	return Workspace{Dir: filepath.Join(a.Config.Root, projectID)}
+	return Workspace{Dir: a.Config.Folder(projectID)}
 }
 
 // Run looks at the server and the folders every other second until ctx ends.
@@ -42,7 +45,7 @@ func (a *Agent) Run(ctx context.Context) {
 		if !a.known {
 			a.known = a.Client.AddMachine(a.Config.User, a.Config.Machine) == nil
 		}
-		if err := a.Tick(ctx); err != nil {
+		if err := a.look(ctx); err != nil {
 			if !failing {
 				a.say("%v", err)
 			}
@@ -56,6 +59,19 @@ func (a *Agent) Run(ctx context.Context) {
 		case <-time.After(2 * time.Second):
 		}
 	}
+}
+
+// look is one Tick, with the folders held still so that nobody moves one
+// while it is worked in.
+func (a *Agent) look(ctx context.Context) error {
+	unlock, _ := lockFolders(-1)
+	defer unlock()
+	if a.Reload != nil {
+		if cfg, err := a.Reload(); err == nil {
+			a.Config = cfg
+		}
+	}
+	return a.Tick(ctx)
 }
 
 // Tick brings every project the developer has access to up to date once.
@@ -167,15 +183,15 @@ func (a *Agent) project(ctx context.Context, p model.ProjectView) error {
 
 func (a *Agent) makeFolder(ctx context.Context, p model.ProjectView, ws Workspace) error {
 	if a.demo == nil {
-		demo, err := a.Client.Demo()
+		demo, git, err := a.Client.Info()
 		if err != nil {
 			return err
 		}
-		a.demo = &demo
+		a.demo, a.git = &demo, git
 	}
 	if !*a.demo {
 		a.say("%s: fetching %s from GitHub into %s and setting it up", p.Name, p.Repo, ws.Dir)
-		if err := ws.Clone(p.Repo); err != nil {
+		if err := ws.Clone(a.git, p.Repo); err != nil {
 			return err
 		}
 		if err := ws.Setup(ctx); err != nil {
@@ -228,7 +244,9 @@ func (a *Agent) check(ctx context.Context, p model.ProjectView, ws Workspace, it
 			status = model.StatusPassed
 		}
 		a.say("%s: test-%s on %q: %s", p.Name, c.Name, it.Title, summary)
-		if _, err := a.Client.Report(p.ID, it.ID, c.RequirementID, status, summary, log); err != nil {
+		// What it printed goes along whether it passed or failed, so the run can be read afterwards.
+		res := model.Result{Status: status, Summary: summary, Log: log, Commit: head, Machine: a.Config.Machine}
+		if _, err := a.Client.ReportRun(p.ID, it.ID, c.RequirementID, res); err != nil {
 			return err
 		}
 	}

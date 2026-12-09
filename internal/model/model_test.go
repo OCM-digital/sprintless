@@ -109,16 +109,16 @@ func TestItemPassesGateWhenItIsMet(t *testing.T) {
 
 func TestApprove(t *testing.T) {
 	s := NewDemoStore()
-	if _, err := s.Approve("webshop", "v2.7.3", "load"); !errors.Is(err, ErrInvalid) {
+	if _, err := s.Approve("webshop", "v2.7.3", "load", ""); !errors.Is(err, ErrInvalid) {
 		t.Errorf("approving a test: err = %v", err)
 	}
-	if _, err := s.Approve("webshop", "pr-214", "release-approval"); !errors.Is(err, ErrInvalid) {
+	if _, err := s.Approve("webshop", "pr-214", "release-approval", ""); !errors.Is(err, ErrInvalid) {
 		t.Errorf("approving at another gate: err = %v", err)
 	}
-	if _, err := s.Approve("webshop", "nope", "release-approval"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.Approve("webshop", "nope", "release-approval", ""); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown item: err = %v", err)
 	}
-	v, err := s.Approve("webshop", "v2.7.3", "release-approval")
+	v, err := s.Approve("webshop", "v2.7.3", "release-approval", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,6 +293,26 @@ func TestReportAndSync(t *testing.T) {
 	}
 	if got := item(t, v, "suggestions"); got.Kind != "branch" || got.State != StateReady {
 		t.Errorf("suggestions = %+v (%s), want it ready and still a branch", got.Item, got.State)
+	}
+	// Every finished run is kept and can be read afterwards, the newest
+	// first, with what it printed only when one is opened.
+	s.Report("webshop", "suggestions", "unit", Result{Status: StatusRunning})
+	s.Report("webshop", "suggestions", "unit", Result{Status: StatusFailed, Summary: "Failed after 1 s", Log: "not ok", Commit: "abc", Machine: "laptop", By: "anna"})
+	runs, err := s.Runs("webshop", "unit")
+	if err != nil || len(runs) != 2 || runs[0].Status != StatusFailed || runs[0].Log != "" || runs[0].Change == "" || runs[0].Machine != "laptop" || runs[1].Summary != "Passed in 2 s" {
+		t.Fatalf("runs = %+v, %v; want the failed one, then the one that passed", runs, err)
+	}
+	if run, err := s.Run("webshop", runs[0].ID); err != nil || run.Log != "not ok" {
+		t.Fatalf("run = %+v, %v; want what it printed", run, err)
+	}
+	if _, err := s.Run("webshop", 9999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a run that is not there: %v", err)
+	}
+	for range RunsKept + 5 {
+		s.Report("webshop", "suggestions", "unit", Result{Status: StatusPassed})
+	}
+	if runs, _ := s.Runs("webshop", "unit"); len(runs) != RunsKept {
+		t.Fatalf("%d runs kept, want %d", len(runs), RunsKept)
 	}
 	if _, err := s.Report("webshop", "suggestions", "e2e-full", Result{Status: StatusPassed}); !errors.Is(err, ErrInvalid) {
 		t.Errorf("a check its gate does not ask for: err = %v, want ErrInvalid", err)
@@ -529,5 +549,34 @@ func TestAddAndDelete(t *testing.T) {
 	}
 	if _, err := s.Delete("webshop", "checkout"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("delete twice: err = %v", err)
+	}
+}
+
+// Anyone can write a requirement. In a made-up project it gets the next
+// number and is shown among the ones that are not part of an epic.
+func TestWriteRequirement(t *testing.T) {
+	s := NewDemoStore()
+	o, err := s.IssueOptions("webshop")
+	if err != nil || len(o.Assignees) == 0 || len(o.Labels) == 0 || len(o.Types) == 0 || len(o.Priorities) == 0 {
+		t.Fatalf("options = %+v, %v", o, err)
+	}
+	if _, err := s.CreateIssue("webshop", NewIssue{Title: "  "}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("no title: err = %v", err)
+	}
+	v, err := s.CreateIssue("webshop", NewIssue{Title: " Track a parcel ", Assignees: []string{"Anna", "Jonas"}, Labels: []string{"bug", "own"}, Type: "Feature", Priority: "High"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := v.Epics[len(v.Epics)-1]
+	if last.ID != LooseEpic || len(last.Features) != 1 {
+		t.Fatalf("epics end with %+v", last)
+	}
+	f := last.Features[0]
+	if f.Title != "Track a parcel" || f.Ref != "#216" || f.Status != "todo" || f.Assignee != "Anna" || !f.AssignedTo("Jonas") ||
+		len(f.Labels) != 2 || f.Labels[0].Color == "" || f.Type != "Feature" || f.Priority != "High" {
+		t.Errorf("issue = %+v", f)
+	}
+	if v, _ = s.CreateIssue("webshop", NewIssue{Title: "Another"}); len(v.Epics[len(v.Epics)-1].Features) != 2 {
+		t.Errorf("the second one did not land beside the first")
 	}
 }

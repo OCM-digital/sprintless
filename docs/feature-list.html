@@ -54,7 +54,7 @@
 
 <h1>Sprintless</h1>
 <p class="sub"><strong>Gates, not sprints.</strong></p>
-<p class="sub">Feature list, draft 3 · 4 December 2026</p>
+<p class="sub">Feature list, draft 6 · 9 December 2026</p>
 
 <p>Sprintless is one place to run your software projects from idea to production: a website on your own server plus a tool on your local machine. It connects the tools you already use and adds what is missing between them: it runs tests, controls gates and shows why something moved forward or was stopped.</p>
 <p>The premise: agile ceremonies are too slow for AI-speed development. When code is written in minutes, the pipeline, not the sprint, is what keeps quality up.</p>
@@ -77,9 +77,9 @@
   <tr><th>Part</th><th>Where</th><th>Job</th></tr>
   <tr><td>Server + website</td><td>Your server</td><td>Overview, gates, run queue, users</td></tr>
   <tr><td>Runner</td><td>Server and local PC (same program)</td><td>Executes tests, builds, deploys and agent tasks</td></tr>
-  <tr><td>CLI</td><td>Local PC</td><td><code>sprintless</code> opens a terminal view of local development on the machine you sit at: start a change from your GitHub tasks, switch between changes, run the checks, open a pull request and mark a draft ready. Installed with one line from the server: <code>curl -fsSL https://your-server/install.sh | sh</code></td></tr>
+  <tr><td>CLI</td><td>Local PC</td><td><code>sprintless</code> opens a terminal view of local development on the machine you sit at: start a change from your GitHub tasks, switch between changes, run the checks, open a pull request, mark a draft ready and pick the folder each project is checked out in. It works with the mouse as well as the keys. Installed with one line from the server: <code>curl -fsSL https://your-server/install.sh | sh</code></td></tr>
   <tr><td>Agent</td><td>Local PC (same program)</td><td>Installed with the CLI and runs in the background. Keeps one folder per project, switches it to the change picked on the website or in the terminal, runs the local checks after every commit and tells the server how they went and whether the machine is clean</td></tr>
-  <tr><td>GitHub app</td><td>GitHub</td><td>Receives events and reports results back as checks</td></tr>
+  <tr><td>GitHub app</td><td>GitHub</td><td>Signs people in, acts on repositories, receives events and reports results back as checks. Each server has its own app, owned by its home organization</td></tr>
 </table>
 </div>
 
@@ -94,6 +94,18 @@
   <ul>
     <li>Create a project with a name and an optional template; the GitHub repo is created automatically <span class="tag b">Build</span></li>
     <li>Templates are ordinary GitHub template repos <span class="tag r">Reuse: GitHub</span></li>
+    <li>A template made for Sprintless carries the GitHub topic <code>sprintless-template</code>: a project started from it has the fixed targets and can be worked on right away. They are listed first; other templates can be started from too, and the project then shows as not ready <span class="tag b">Build</span></li>
+    <li>A project is added one question at a time: which way, which repository or template, and for a new one its name. Repositories and templates are searched, not scrolled through. A template goes by the first heading of its README, and its README is shown while it is picked <span class="tag b">Build</span></li>
+    <li>A field that only takes small letters, digits and hyphens tidies what is typed: capitals become small and a space becomes a hyphen <span class="tag b">Build</span></li>
+    <li>A project started from a template remembers which commit of the template it has. When the template has changed since, the project says so next to its name; from there a change is started that brings over what the project has not touched itself, and it goes through the pipeline like any other change. Files changed on both sides are left alone and named <span class="tag b">Build</span></li>
+    <li>The web template has a test that follows every link on the website and fails on a page that is dead or breaks while it is shown <span class="tag b">Build</span></li>
+    <li>Every run of a test is kept as history, passed or failed, with what it printed. Clicking a test shows its latest runs, and a run opens on how it went. A run on a developer's machine or the Sprintless server is sent to Sprintless; a run on GitHub stays on GitHub and is read from there <span class="tag b">Build</span></li>
+    <li>Sprintless comes with a template built in. When the server starts on an organization with no template made for Sprintless, it puts that one there as a private template repository, so a project can always be started from something <span class="tag b">Build</span></li>
+    <li>No repository is a project until an administrator adds it. Signed in, you start on a front page with the projects you can open; a project is picked from a list, never shown as a row of buttons <span class="tag b">Build</span></li>
+    <li>A project whose Makefile lacks one of the fixed targets is listed as not ready: it shows which are missing, and no change can be started in it until they are there <span class="tag b">Build</span></li>
+    <li>“Add Sprintless compatibility” on a project that is not ready: an agent writes the missing targets and opens a pull request with them <span class="tag b">Build</span></li>
+    <li>Add an existing repository as a project, from the home organization or from a guest organization <span class="tag b">Build</span></li>
+    <li>New projects and templates always live in the home organization; a guest organization only lends repositories that already exist <span class="tag b">Build</span></li>
     <li>Choose the pipeline at creation: local → test → staging → prod, or local → test → prod <span class="tag b">Build</span></li>
     <li>The Makefile in the repo defines what can be run; the pipeline layout itself lives on the server and is edited in the website <span class="tag b">Build</span></li>
     <li>Every change to a pipeline is recorded with who and when, and can be undone <span class="tag b">Build</span></li>
@@ -109,6 +121,8 @@
     <li>Environments get their own domain and certificate automatically <span class="tag r">Reuse: Coolify</span></li>
     <li>Installs on a single rented server, for example at Hetzner, next to Coolify <span class="tag b">Build</span></li>
     <li>Deploy to an environment by choosing it visually in the website, or automatically once a gate passes <span class="tag b">Build</span></li>
+    <li>DevOps and administrators add an environment to a pipeline in the website. It lands at the end of the pipeline, behind a gate of its own and the action that releases to it <span class="tag b">Build</span></li>
+    <li>The first kind of environment is one deployed from a branch, for hosts such as Netlify and Vercel that publish what a branch holds. Sprintless makes the branch on GitHub, and releasing a change moves the branch forward to the commit the change was merged as. The branch is never moved backwards or over commits of its own <span class="tag b">Build</span></li>
     <li>A change is what moves through the pipeline: a developer starts it with a name and the features it covers, and it keeps that name as a branch, a pull request and a version <span class="tag b">Build</span></li>
     <li>The <code>sprintless</code> tool on each developer machine reports which change is checked out and whether it is clean, meaning the machine matches the branch on GitHub <span class="tag b">Build</span></li>
     <li>Tests are never typed into Sprintless. A developer adds a <code>test-&lt;name&gt;</code> target to the Makefile on a change; it shows on that change, and after the merge it appears for everyone, in no gate until someone places it <span class="tag b">Build</span></li>
@@ -144,6 +158,8 @@
     <li>A gate can combine requirements: these tests must have passed and a named user must approve <span class="tag b">Build</span></li>
     <li>Clear view of why a pull request or release was stopped: which requirement, which test, with log and screenshot <span class="tag b">Build</span></li>
     <li>Manual approval for rollout to prod <span class="tag b">Build</span></li>
+    <li>An approval names who gives it: anyone with a given role, or one person. Nobody else can give it, an administrator included when it names a person <span class="tag b">Build</span></li>
+    <li>Approvals are dragged into the gate of a new environment while it is being added <span class="tag b">Build</span></li>
     <li>Merging is blocked in GitHub until the Sprintless gate is green <span class="tag r">Reuse: GitHub branch protection</span></li>
   </ul>
 </section>
@@ -152,6 +168,7 @@
   <h3>5. Overview</h3>
   <ul>
     <li>All projects on one page: environments, open pull requests, latest runs <span class="tag b">Build</span></li>
+    <li>The front page starts with your tasks: every change that waits for an approval you can give, across your projects, with the way to approve it right there <span class="tag b">Build</span></li>
     <li>Live view of what is running right now on the server and the local machine <span class="tag b">Build</span></li>
     <li>Timeline per release from commit to prod <span class="tag b">Build</span></li>
     <li>Developer view for the project you are working in: file changes, agent findings, test results <span class="tag b">Build</span></li>
@@ -192,9 +209,18 @@
   <h3>9. Users and access</h3>
   <ul>
     <li>Sign in with GitHub; access to code follows GitHub <span class="tag r">Reuse: GitHub</span></li>
+    <li>Each Sprintless server has its own GitHub App, owned by its home organization. No app and no key is shared between servers <span class="tag b">Build</span></li>
+    <li>Guest organizations: another organization, such as a customer, can install the server's GitHub App on the repositories it chooses, and those repositories can then be added as projects on the same server <span class="tag b">Build</span></li>
+    <li>A guest organization's repositories only show up after an administrator has approved that organization in Sprintless. An installation nobody approved is ignored <span class="tag b">Build</span></li>
+    <li>Every project records which organization it belongs to, and Sprintless acts on it through that organization's installation; nothing assumes there is only one <span class="tag b">Build</span></li>
+    <li>Removing a guest organization, or the guest uninstalling the app, takes its projects out of Sprintless and leaves the repositories untouched <span class="tag b">Build</span></li>
     <li>Access per user and environment: who may deploy, see logs, see secrets and see data <span class="tag b">Build</span></li>
     <li>A project is only shown to people with access to its repository on GitHub, and each project has its own address <span class="tag b">Build</span></li>
     <li>Roles that can be combined: developers start changes, DevOps change the pipeline and where things run, product owners approve, administrators do everything <span class="tag b">Build</span></li>
+    <li>The first member of the organization to sign in is the administrator. Nobody picks their own roles: an administrator hands them out on an administration page, and someone with no role can look but not act <span class="tag b">Build</span></li>
+    <li>The role someone has in Sprintless is carried over to GitHub, so the two never disagree about what a person may do <span class="tag b">Build</span></li>
+    <li>The administration page also holds the server's Anthropic API key, which AI reviews and agents on the server are paid with. It is set there and never shown again <span class="tag b">Build</span></li>
+
     <li>Log of who approved and rolled out what <span class="tag b">Build</span></li>
   </ul>
 </section>
@@ -216,12 +242,14 @@
     <li>The tasks themselves live in the system you choose; Sprintless never owns them <span class="tag r">Reuse: GitHub Issues, Linear</span></li>
     <li>Preview environments: every open pull request gets its own temporary copy of the app with its own database, hosted on the Sprintless server with <code>make up</code> and removed at merge; the gate before merge tests against it <span class="tag b">Build</span></li>
     <li>Requirements view: epics with their features, read from GitHub issues and sub-issues, each feature showing where it is in the pipeline <span class="tag b">Build</span></li>
+    <li>Anyone on a project can write a requirement there; it becomes an issue in the project's repository on GitHub, with assignees, labels, type and priority. Projects and milestones come later <span class="tag b">Build</span></li>
   </ul>
 </section>
 
 <h2>Out of scope for the first version</h2>
 <ul>
   <li>Customer access to tasks (handled elsewhere)</li>
+  <li>Sign-in for people who are only members of a guest organization; signing in takes membership of the home organization</li>
   <li>More than one connector per slot (tasks, deploy, secrets, models); the interface is open so others can add them</li>
   <li>Kubernetes and scaling across many servers</li>
   <li>Code hosts other than GitHub</li>

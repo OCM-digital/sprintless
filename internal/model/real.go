@@ -7,14 +7,19 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
+	"sync"
+	"time"
 )
 
 // stored is what the file a store is kept in holds.
 type stored struct {
-	Projects []*Project
-	People   []Person
-	NextID   int
+	Projects     []*Project
+	People       []Person
+	NextID       int
+	AnthropicKey string `json:",omitempty"`
 }
 
 // OpenStore returns a store for real repositories, with what the file at
@@ -32,7 +37,7 @@ func OpenStore(path string, forge Forge) (*Store, error) {
 	if err := json.Unmarshal(data, &v); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	s.projects, s.people, s.nextID = v.Projects, v.People, v.NextID
+	s.projects, s.people, s.nextID, s.anthropicKey = v.Projects, v.People, v.NextID, v.AnthropicKey
 	return s, nil
 }
 
@@ -41,7 +46,7 @@ func (s *Store) save() {
 	if s.Path == "" {
 		return
 	}
-	data, err := json.MarshalIndent(stored{s.projects, s.people, s.nextID}, "", "  ")
+	data, err := json.MarshalIndent(stored{s.projects, s.people, s.nextID, s.anthropicKey}, "", "  ")
 	if err == nil {
 		if err = os.MkdirAll(filepath.Dir(s.Path), 0o755); err == nil {
 			// Written beside the file and moved over it, so a crash leaves the old one.
@@ -55,26 +60,401 @@ func (s *Store) save() {
 	}
 }
 
+// Repository is one the organization has on GitHub, project or not.
+type Repository struct {
+	Name     string `json:"name"`
+	About    string `json:"about,omitempty"`
+	Template bool   `json:"template,omitempty"` // new projects can be started from it
+	// Sprintless is true for a template that carries TemplateTopic.
+	Sprintless bool `json:"sprintless,omitempty"`
+	// Readme is what a template says about itself, for whoever picks one.
+	Readme string `json:"readme,omitempty"`
+}
+
+// readme is a template's README and when GitHub was asked for it.
+type readme struct {
+	text string
+	read time.Time
+}
+
+// How long a template's README is taken to still say the same, and how much
+// of a long one is passed on.
+const (
+	readmeHolds = 5 * time.Minute
+	readmeMost  = 60_000
+)
+
+// TemplateTopic is the topic a template repository carries on GitHub to say
+// it is made for Sprintless: a project started from it answers to the make
+// commands, so it can be worked on right away. Whoever looks after a template
+// gives it the topic; Sprintless gives it to the one it brings itself.
+const TemplateTopic = "sprintless-template"
+
 // Snapshot is what GitHub says about one repository right now.
 type Snapshot struct {
-	ID      string // the repository's name, used in addresses
-	Name    string
-	Repo    string   // owner/name
-	Members []string // logins with access
-	Suites  []string // the test-<name> targets in the Makefile on the main branch
-	Epics   []Epic   // issues with their sub-issues
-	Merged  []string // pull requests that are merged, as "#12"
+	ID       string // the repository's name, used in addresses
+	Name     string
+	Repo     string   // owner/name
+	Members  []string // logins with access
+	Commands []string // the targets in the Makefile on the main branch, the tests aside
+	Suites   []string // the test-<name> targets there
+	Epics    []Epic   // issues with their sub-issues
+	Merged   []string // pull requests that are merged, as "#12"
+	// The commit each merged pull request became on the main branch.
+	Commits map[string]string
 	Closed  []string // pull requests that were closed without being merged
 }
 
-// Apply brings the store up to date with GitHub: repositories become
-// projects, people with access their members, issues their tasks and Makefile
-// targets their tests. What Sprintless itself decides is left alone: the
-// pipeline, what is in which gate, the changes and their results.
-func (s *Store) Apply(people []string, repos []Snapshot) {
+// missing returns the make commands every project answers to that the
+// repository lacks.
+func (r Snapshot) missing() []string {
+	out := []string{}
+	for _, c := range []string{"setup", "up"} {
+		if !slices.Contains(r.Commands, c) {
+			out = append(out, c)
+		}
+	}
+	if len(r.Suites) == 0 {
+		out = append(out, "test-<name>")
+	}
+	if !slices.Contains(r.Commands, "package") {
+		out = append(out, "package")
+	}
+	return out
+}
+
+// ProjectIDs returns the repositories that are projects.
+func (s *Store) ProjectIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := make([]string, 0, len(s.projects))
+	for _, p := range s.projects {
+		ids = append(ids, p.ID)
+	}
+	return ids
+}
+
+// Repositories returns what a project can be made of: the repositories that
+// are not projects yet, and the templates a new one can be started from, each
+// with what it says about itself.
+func (s *Store) Repositories() (available, templates []Repository) {
+	available, templates = s.repositories()
+	if s.Forge == nil {
+		return available, templates
+	}
+	// GitHub is asked without the lock held, for all of them at once.
+	var wait sync.WaitGroup
+	for i := range templates {
+		t := &templates[i]
+		s.mu.Lock()
+		known, ok := s.readmes[t.Name]
+		s.mu.Unlock()
+		if ok && time.Since(known.read) < readmeHolds {
+			t.Readme = known.text
+			continue
+		}
+		wait.Go(func() {
+			text, err := s.Forge.Readme(t.Name)
+			if err != nil {
+				// A template can be picked without its README.
+				return
+			}
+			if len(text) > readmeMost {
+				text = strings.ToValidUTF8(text[:readmeMost], "")
+			}
+			t.Readme = text
+			s.mu.Lock()
+			if s.readmes == nil {
+				s.readmes = map[string]readme{}
+			}
+			s.readmes[t.Name] = readme{text, time.Now()}
+			s.mu.Unlock()
+		})
+	}
+	wait.Wait()
+	return available, templates
+}
+
+func (s *Store) repositories() (available, templates []Repository) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	available, templates = []Repository{}, []Repository{}
+	for _, r := range s.repos {
+		if r.Template {
+			templates = append(templates, r)
+		} else if _, err := s.project(r.Name); err != nil {
+			available = append(available, r)
+		}
+	}
+	// The ones made for Sprintless come first, each kind in GitHub's order.
+	slices.SortStableFunc(templates, func(a, b Repository) int {
+		switch {
+		case a.Sprintless == b.Sprintless:
+			return 0
+		case a.Sprintless:
+			return -1
+		}
+		return 1
+	})
+	return available, templates
+}
+
+// A repository's name on GitHub, as Sprintless makes them.
+var repoName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+// AddProject makes a repository in the organization a project. With a
+// template, the repository is first made from it.
+func (s *Store) AddProject(name, template string) (ProjectView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Forge == nil {
+		return ProjectView{}, fmt.Errorf("These projects are made up, so none can be added: %w", ErrInvalid)
+	}
+	name = strings.TrimSpace(name)
+	if _, err := s.project(name); err == nil {
+		return ProjectView{}, fmt.Errorf("%s is already a project: %w", name, ErrInvalid)
+	}
+	known := func(name string, template bool) bool {
+		return slices.ContainsFunc(s.repos, func(r Repository) bool { return r.Name == name && r.Template == template })
+	}
+	if template == "" {
+		if !known(name, false) {
+			return ProjectView{}, fmt.Errorf("repository %q: %w", name, ErrNotFound)
+		}
+	} else {
+		if !repoName.MatchString(name) {
+			return ProjectView{}, fmt.Errorf("A project's name is written in small letters, digits and hyphens, such as customer-portal: %w", ErrInvalid)
+		}
+		if !known(template, true) {
+			return ProjectView{}, fmt.Errorf("template %q: %w", template, ErrNotFound)
+		}
+		if known(name, false) || known(name, true) {
+			return ProjectView{}, fmt.Errorf("There is already a repository called %s: %w", name, ErrInvalid)
+		}
+		if err := s.Forge.Create(name, template); err != nil {
+			return ProjectView{}, err
+		}
+		s.repos = append(s.repos, Repository{Name: name})
+	}
+	snap, err := s.Forge.Snapshot(name)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	p := newProject(name)
+	p.forge = s.Forge
+	if template != "" {
+		// Remembered, so the project can be told when the template moves on.
+		// Not knowing only means it is never told.
+		if head, err := s.Forge.Head(template); err == nil && head != "" {
+			p.Template, p.TemplateCommit, p.TemplateHead = template, head, head
+		}
+	}
+	s.projects = append(s.projects, p)
+	p.apply(snap)
+	s.save()
+	return p.view(), nil
+}
+
+// Templates returns the templates that projects were started from.
+func (s *Store) Templates() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, p := range s.projects {
+		if p.Template != "" && !slices.Contains(out, p.Template) {
+			out = append(out, p.Template)
+		}
+	}
+	return out
+}
+
+// TemplateHeads records the latest commit of each template, so a project
+// started from one shows when the template has changed since.
+func (s *Store) TemplateHeads(heads map[string]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	for _, p := range s.projects {
+		if head := heads[p.Template]; head != "" && head != p.TemplateHead {
+			p.TemplateHead, changed = head, true
+		}
+	}
+	if changed {
+		s.save()
+	}
+}
+
+// TemplateFile is one file the template has changed since the project last
+// got everything from it.
+type TemplateFile struct {
+	Path string `json:"path"`
+	What string `json:"what"` // added, changed or removed, in the template
+	// Whether the project can take it as it is: "take" when the project has
+	// not touched the file, "same" when it already has the change, and
+	// "yours" when the project has changed the file too, so it is left alone.
+	State string `json:"state"`
+}
+
+// TemplateUpdate is what a template has changed since a project last got
+// everything from it.
+type TemplateUpdate struct {
+	Template string         `json:"template"`
+	From     string         `json:"from"`
+	To       string         `json:"to"`
+	Files    []TemplateFile `json:"files"`
+
+	main    string       // the project's commit it was compared with
+	changes []FileChange // what taking it means
+}
+
+// templateUpdate compares the template then and now with the project. Files
+// are told apart by their SHA, so nothing is fetched but three lists.
+func (p *Project) templateUpdate(forge Forge) (TemplateUpdate, error) {
+	u := TemplateUpdate{Template: p.Template, From: p.TemplateCommit, Files: []TemplateFile{}}
+	if forge == nil || p.Template == "" || p.TemplateCommit == "" {
+		return u, fmt.Errorf("%s was not started from a template by Sprintless: %w", p.Name, ErrInvalid)
+	}
+	var err error
+	if u.To, err = forge.Head(p.Template); err != nil {
+		return u, err
+	}
+	then, err := forge.Tree(p.Template, u.From)
+	if err != nil {
+		return u, fmt.Errorf("the template as it was when the project got it: %w", err)
+	}
+	now, err := forge.Tree(p.Template, u.To)
+	if err != nil {
+		return u, err
+	}
+	if u.main, err = forge.Head(p.ID); err != nil {
+		return u, err
+	}
+	mine, err := forge.Tree(p.ID, u.main)
+	if err != nil {
+		return u, err
+	}
+	paths := slices.Collect(maps.Keys(now))
+	for path := range then {
+		if _, still := now[path]; !still {
+			paths = append(paths, path)
+		}
+	}
+	slices.Sort(paths)
+	for _, path := range paths {
+		was, had := then[path]
+		is, has := now[path]
+		own, there := mine[path]
+		if had && has && was == is {
+			continue
+		}
+		f := TemplateFile{Path: path, What: "changed", State: "yours"}
+		switch {
+		case !had:
+			f.What = "added"
+		case !has:
+			f.What = "removed"
+		}
+		switch {
+		case has && there && own == is, !has && !there:
+			f.State = "same"
+		case has && (!there && !had || there && had && own == was):
+			f.State = "take"
+			u.changes = append(u.changes, FileChange{Path: path, Mode: is.Mode, Had: own.SHA, From: is.SHA})
+		case !has && there && own == was:
+			f.State = "take"
+			u.changes = append(u.changes, FileChange{Path: path, Remove: true, Had: own.SHA})
+		}
+		u.Files = append(u.Files, f)
+	}
+	return u, nil
+}
+
+// TemplateUpdate tells what the template a project was started from has
+// changed since, and which of it the project can take as it is.
+func (s *Store) TemplateUpdate(projectID string) (TemplateUpdate, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.project(projectID)
+	if err != nil {
+		return TemplateUpdate{}, err
+	}
+	return p.templateUpdate(s.Forge)
+}
+
+// TakeTemplateUpdate starts a change that brings a project what its template
+// has changed: a branch with one commit, waiting at the local checks like any
+// other change. A file the project has changed itself is left as it is and
+// named in the change. From then on the project counts as having the template
+// as it is now.
+func (s *Store) TakeTemplateUpdate(projectID, owner string) (ProjectView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.project(projectID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	u, err := p.templateUpdate(s.Forge)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	local := slices.IndexFunc(p.Steps, func(st Step) bool { return st.Kind == StepGate && st.Local })
+	if local < 0 {
+		return ProjectView{}, fmt.Errorf("This pipeline has no local checks to start at: %w", ErrInvalid)
+	}
+	defer s.save()
+	var left []string
+	for _, f := range u.Files {
+		if f.State == "yours" {
+			left = append(left, f.Path)
+		}
+	}
+	if len(u.changes) == 0 {
+		// Nothing to take: the project is as far as it gets by itself.
+		p.TemplateCommit, p.TemplateHead = u.To, u.To
+		return p.view(), nil
+	}
+	short := u.To
+	if len(short) > 7 {
+		short = short[:7]
+	}
+	branch := "template-update-" + short
+	if slices.ContainsFunc(p.Items, func(it Item) bool { return it.Ref == branch }) {
+		return ProjectView{}, fmt.Errorf("There is already a change on the branch %q: %w", branch, ErrInvalid)
+	}
+	for i := range u.changes {
+		if c := &u.changes[i]; !c.Remove {
+			if c.Data, err = s.Forge.Blob(u.Template, c.From); err != nil {
+				return ProjectView{}, err
+			}
+		}
+	}
+	about := fmt.Sprintf("Brings over what the template %s has changed since this project last got everything from it.", u.Template)
+	if len(left) > 0 {
+		about += " Not brought over, because this project has changed them too: " + strings.Join(left, ", ") + "."
+	}
+	if err := s.Forge.CommitBranch(p.ID, branch, u.main, "Update from the template "+u.Template+"\n\n"+about, u.changes); err != nil {
+		return ProjectView{}, err
+	}
+	s.nextID++
+	p.Items = append(p.Items, Item{
+		ID: fmt.Sprintf("change-%d", s.nextID), Kind: "branch", Title: "Update from the template", Ref: branch, Branch: branch,
+		Owner: owner, About: about, Gate: p.Steps[local].ID, Results: map[string]Result{},
+	})
+	p.TemplateCommit, p.TemplateHead = u.To, u.To
+	p.advance()
+	return p.view(), nil
+}
+
+// Apply brings the store up to date with GitHub: who is in the organization,
+// which repositories it has, and what the ones that are projects look like.
+// A snapshot is only read for a project, so one for a repository the store
+// does not know makes it a project. What Sprintless itself decides is left
+// alone: the pipeline, what is in which gate, the changes and their results.
+func (s *Store) Apply(people []string, all []Repository, repos []Snapshot) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	defer s.save()
+	s.members, s.repos = people, all
 	for _, login := range people {
 		if !slices.ContainsFunc(s.people, func(p Person) bool { return p.Name == login }) {
 			s.people = append(s.people, Person{Name: login, Machines: []string{}})
@@ -82,58 +462,68 @@ func (s *Store) Apply(people []string, repos []Snapshot) {
 	}
 	// A repository that is gone takes its project with it.
 	s.projects = slices.DeleteFunc(s.projects, func(p *Project) bool {
-		return !slices.ContainsFunc(repos, func(r Snapshot) bool { return r.ID == p.ID })
+		return !slices.ContainsFunc(all, func(r Repository) bool { return r.Name == p.ID })
 	})
 	for _, r := range repos {
+		if !slices.ContainsFunc(all, func(a Repository) bool { return a.Name == r.ID }) {
+			continue
+		}
 		p, err := s.project(r.ID)
 		if err != nil {
 			p = newProject(r.ID)
 			p.forge = s.Forge
 			s.projects = append(s.projects, p)
 		}
-		p.Name, p.Repo, p.Members = r.Name, r.Repo, r.Members
-		for _, name := range r.Suites {
-			if _, known := p.kind(name); !known {
-				p.Unassigned = append(p.Unassigned, Requirement{ID: name, Kind: KindSuite, Name: name})
-			}
-		}
-		// Which change carries a task is something only Sprintless knows.
-		carried := map[string]string{}
-		for _, e := range p.Epics {
-			for _, f := range e.Features {
-				if f.ItemID != "" {
-					carried[f.ID] = f.ItemID
-				}
-			}
-		}
-		p.Epics = r.Epics
-		for e := range p.Epics {
-			for f := range p.Epics[e].Features {
-				ft := &p.Epics[e].Features[f]
-				if ft.ItemID = carried[ft.ID]; ft.ItemID != "" && ft.Status != "done" {
-					ft.Status = "doing"
-				}
-			}
-		}
-		for i := range p.Items {
-			it := &p.Items[i]
-			switch {
-			case it.Kind != "pr" || it.Gate == "":
-			case slices.Contains(r.Merged, it.Ref):
-				// Merged on GitHub, by Sprintless or by hand: it is through.
-				it.Gate, it.Problem, it.Results = "", "", map[string]Result{}
-			case slices.Contains(r.Closed, it.Ref):
-				it.Problem = "The pull request was closed on GitHub without being merged."
-			}
-		}
-		// A change that is merged is finished; so far nothing comes after.
-		p.Items = slices.DeleteFunc(p.Items, func(it Item) bool { return it.Gate == "" })
-		maps.DeleteFunc(p.Checkouts, func(_, id string) bool {
-			return !slices.ContainsFunc(p.Items, func(it Item) bool { return it.ID == id })
-		})
-		p.advance()
-		p.Items = slices.DeleteFunc(p.Items, func(it Item) bool { return it.Gate == "" })
+		p.apply(r)
 	}
+}
+
+// apply brings one project up to date with its repository.
+func (p *Project) apply(r Snapshot) {
+	p.Name, p.Repo, p.Members, p.Missing = r.Name, r.Repo, r.Members, r.missing()
+	for _, name := range r.Suites {
+		if _, known := p.kind(name); !known {
+			p.Unassigned = append(p.Unassigned, Requirement{ID: name, Kind: KindSuite, Name: name})
+		}
+	}
+	// Which change carries a task is something only Sprintless knows.
+	carried := map[string]string{}
+	for _, e := range p.Epics {
+		for _, f := range e.Features {
+			if f.ItemID != "" {
+				carried[f.ID] = f.ItemID
+			}
+		}
+	}
+	p.Epics = r.Epics
+	for e := range p.Epics {
+		for f := range p.Epics[e].Features {
+			ft := &p.Epics[e].Features[f]
+			if ft.ItemID = carried[ft.ID]; ft.ItemID != "" && ft.Status != "done" {
+				ft.Status = "doing"
+			}
+		}
+	}
+	for i := range p.Items {
+		it := &p.Items[i]
+		switch {
+		case it.Kind != "pr" || it.Gate == "":
+		case slices.Contains(r.Merged, it.Ref):
+			// Merged on GitHub by hand: it is through the gate, and goes on
+			// to whatever the pipeline has after the merge.
+			it.Problem, it.Commit = "", r.Commits[it.Ref]
+			p.pass(it)
+		case slices.Contains(r.Closed, it.Ref):
+			it.Problem = "The pull request was closed on GitHub without being merged."
+		}
+	}
+	// A change that is through every gate is finished.
+	p.Items = slices.DeleteFunc(p.Items, func(it Item) bool { return it.Gate == "" })
+	maps.DeleteFunc(p.Checkouts, func(_, id string) bool {
+		return !slices.ContainsFunc(p.Items, func(it Item) bool { return it.ID == id })
+	})
+	p.advance()
+	p.Items = slices.DeleteFunc(p.Items, func(it Item) bool { return it.Gate == "" })
 }
 
 // newProject is the pipeline a repository starts with: local development,

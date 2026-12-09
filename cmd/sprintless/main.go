@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,20 +25,37 @@ import (
 	"github.com/OCM-digital/sprintless/internal/model"
 	"github.com/OCM-digital/sprintless/internal/server"
 	"github.com/OCM-digital/sprintless/internal/tui"
+	"github.com/OCM-digital/sprintless/templates"
 )
 
 const usage = `Sprintless: gates, not sprints.
 
 On a developer's machine:
-  sprintless                            Your changes on this machine: start one, switch, open a pull request
-  sprintless connect [-as name] <url>   Connect this machine to a Sprintless server
+  sprintless                            Your changes on this machine: start one, switch, open a pull request,
+                                        and pick the folder each project is kept in. Works with the mouse
+  sprintless connect <url>              Connect this machine to a Sprintless server. The website gives you the
+                                        whole line, with the -token that says the machine is yours
+                    [-root folder]      Where projects are checked out, unless you pick a folder for one
   sprintless agent                      Keep project folders, branches and checks in step with the server
   sprintless agent install              Run the agent in the background from now on
 
 On the server:
   sprintless server [-addr host:port]   Run the website with made-up projects
-  sprintless server -org <name>         Run it on a GitHub organization: its repositories are the projects.
-                                        Needs a token in GITHUB_TOKEN, such as GITHUB_TOKEN=$(gh auth token)
+                    [-every 20s]        How often GitHub is asked what has changed
+  sprintless server -org <name>         Run it on a GitHub organization. An administrator adds its repositories
+                                        as projects. An organization with no template made for Sprintless gets
+                                        the one that comes with it, as the repository sprintless-nextjs-template.
+                                        Reads these from the environment, or from a .env file where it is started:
+                                          SPRINTLESS_GITHUB_APP_ID, SPRINTLESS_GITHUB_CLIENT_ID,
+                                          SPRINTLESS_GITHUB_CLIENT_SECRET and SPRINTLESS_GITHUB_PRIVATE_KEY
+                                          (the path of the key file) for the server's own GitHub App, which
+                                          people then sign in through, and SPRINTLESS_URL, the address people
+                                          reach the server at.
+                                        Without an app it takes a personal token in GITHUB_TOKEN, and nobody
+                                        signs in
+                    [-env file]         Read the settings from another file than .env
+
+To develop Sprintless itself, "make up" runs the server on a Gitea in a container in place of GitHub.
 
   sprintless help                       Show this text
 `
@@ -78,41 +97,115 @@ func main() {
 
 func runServer(args []string) {
 	fs := flag.NewFlagSet("server", flag.ExitOnError)
-	// There is no login yet, so only listen on this machine by default.
+	// Only this machine by default: without a GitHub App nobody signs in.
 	addr := fs.String("addr", "127.0.0.1:7700", "address to listen on")
-	org := fs.String("org", "", "the GitHub organization whose repositories are the projects")
+	org := fs.String("org", "", "the GitHub organization whose repositories can be added as projects")
 	data := fs.String("data", "", "the file to keep pipelines, changes and results in (default: sprintless-<org>.json)")
+	// GitHub allows an app about 5,000 requests an hour, and every project costs a handful each time.
+	every := fs.Duration("every", 20*time.Second, "how often GitHub is asked what has changed; ask less often with many projects")
+	env := fs.String("env", ".env", "the file the settings are read from")
 	fs.Parse(args)
 
+	if err := loadEnv(*env); err != nil {
+		log.Fatal(err)
+	}
 	store := model.NewDemoStore()
+	var login *server.Login
 	if *org != "" {
-		token := os.Getenv("GITHUB_TOKEN")
-		if token == "" {
-			log.Fatal("Set GITHUB_TOKEN to a token that can read and write the organization, such as GITHUB_TOKEN=$(gh auth token)")
-		}
 		if *data == "" {
 			*data = "sprintless-" + *org + ".json"
 		}
-		gh := github.New(*org, token)
+		var gh *github.Client
 		var err error
+		where := "github.com/" + *org
+		address := os.Getenv("SPRINTLESS_URL")
+		if address == "" {
+			address = "http://" + *addr
+		}
+		if forge := os.Getenv("SPRINTLESS_GITEA_URL"); forge != "" {
+			// A Gitea stands in for GitHub while Sprintless itself is being
+			// developed; dev/seed.sh fills it and writes these settings.
+			where = strings.TrimRight(forge, "/") + "/" + *org
+			gh = github.NewForGitea(forge, *org, os.Getenv("SPRINTLESS_GITEA_TOKEN"))
+			id, secret := os.Getenv("SPRINTLESS_GITEA_CLIENT_ID"), os.Getenv("SPRINTLESS_GITEA_CLIENT_SECRET")
+			if id == "" || secret == "" {
+				log.Fatal("The Gitea needs SPRINTLESS_GITEA_CLIENT_ID and SPRINTLESS_GITEA_CLIENT_SECRET, of an OAuth2 application people sign in through")
+			}
+			signed := sha256.Sum256([]byte("sprintless sign-in\n" + secret))
+			login = &server.Login{Identity: github.GiteaSignIn(forge, id, secret), Member: gh.Member, Org: *org, URL: address, Secret: signed[:]}
+		} else if os.Getenv("SPRINTLESS_GITHUB_APP_ID") != "" {
+			// A .env file is not read by a shell, so ~ is spelled out here.
+			keyPath := os.Getenv("SPRINTLESS_GITHUB_PRIVATE_KEY")
+			if rest, ok := strings.CutPrefix(keyPath, "~/"); ok {
+				home, _ := os.UserHomeDir()
+				keyPath = filepath.Join(home, rest)
+			}
+			app, err := github.LoadApp(os.Getenv("SPRINTLESS_GITHUB_APP_ID"), os.Getenv("SPRINTLESS_GITHUB_CLIENT_ID"),
+				os.Getenv("SPRINTLESS_GITHUB_CLIENT_SECRET"), keyPath)
+			if err != nil {
+				log.Fatal(err)
+			}
+			gh = github.NewForApp(*org, app)
+			// Signed with the client secret, so replacing that signs everyone out.
+			secret := sha256.Sum256([]byte("sprintless sign-in\n" + app.ClientSecret))
+			login = &server.Login{Identity: app, Member: gh.Member, Org: *org, URL: address, Secret: secret[:]}
+		} else if token := os.Getenv("GITHUB_TOKEN"); token != "" {
+			gh = github.New(*org, token)
+			log.Print("No GitHub App is set up, so nobody signs in and anyone who reaches this server can use it")
+		} else {
+			log.Fatal("Set up the server's GitHub App (see sprintless help), or set GITHUB_TOKEN to a token that can read and write the organization")
+		}
 		if store, err = model.OpenStore(*data, gh); err != nil {
 			log.Fatal(err)
 		}
+		store.Git = os.Getenv("SPRINTLESS_GIT")
+		// An organization with no template made for Sprintless gets the one
+		// built into this binary, so there is always something to start a
+		// project from. Not being able to is no reason to stay down.
+		if made, err := gh.StartTemplate(templates.Name, templates.About, templates.Files()); err != nil {
+			log.Printf("The template that comes with Sprintless was not put in the organization: %v", err)
+		} else if made {
+			log.Printf("Put the template %s in the organization, which had none made for Sprintless", templates.Name)
+		}
 		// GitHub is asked now and then, not told to call back: that needs a
 		// GitHub App, which comes before this runs on a real organization.
+		// Every repository is listed, but only the ones that are projects are read.
 		sync := func() error {
-			people, repos, err := gh.Read()
-			if err == nil {
-				store.Apply(people, repos)
+			people, all, err := gh.List()
+			if err != nil {
+				return err
 			}
-			return err
+			var repos []model.Snapshot
+			for _, id := range store.ProjectIDs() {
+				if !slices.ContainsFunc(all, func(r model.Repository) bool { return r.Name == id }) {
+					continue
+				}
+				snap, err := gh.Snapshot(id)
+				if err != nil {
+					return fmt.Errorf("%s: %w", id, err)
+				}
+				repos = append(repos, snap)
+			}
+			store.Apply(people, all, repos)
+			// A project started from a template is told when the template moves on.
+			heads := map[string]string{}
+			for _, template := range store.Templates() {
+				if head, err := gh.Head(template); err == nil {
+					heads[template] = head
+				}
+			}
+			store.TemplateHeads(heads)
+			return nil
 		}
 		if err := sync(); err != nil {
 			log.Fatal(err)
 		}
-		log.Printf("Connected to github.com/%s; state is kept in %s", *org, *data)
+		log.Printf("Connected to %s; state is kept in %s", where, *data)
+		if login != nil && os.Getenv("SPRINTLESS_GITEA_URL") == "" {
+			log.Printf("People sign in with GitHub. The app must have %s as a callback URL", strings.TrimRight(login.URL, "/")+"/auth/github/callback")
+		}
 		go func() {
-			for range time.Tick(20 * time.Second) {
+			for range time.Tick(*every) {
 				if err := sync(); err != nil {
 					log.Print(err)
 				}
@@ -120,33 +213,78 @@ func runServer(args []string) {
 		}()
 	}
 	log.Printf("Sprintless is running on http://%s", *addr)
-	log.Fatal(http.ListenAndServe(*addr, server.New(store)))
+	log.Fatal(http.ListenAndServe(*addr, server.New(store, login)))
+}
+
+// loadEnv sets what a file of NAME=value lines says, for the names that are
+// not already set. A file that is not there is fine.
+func loadEnv(path string) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for line := range strings.Lines(string(data)) {
+		line = strings.TrimSpace(line)
+		name, value, ok := strings.Cut(line, "=")
+		if line == "" || strings.HasPrefix(line, "#") || !ok {
+			continue
+		}
+		name, value = strings.TrimSpace(strings.TrimPrefix(name, "export ")), strings.TrimSpace(value)
+		if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
+			value = value[1 : len(value)-1]
+		}
+		if _, set := os.LookupEnv(name); !set {
+			os.Setenv(name, value)
+		}
+	}
+	return nil
 }
 
 // runConnect remembers which server this machine belongs to and who sits at
 // it, and tells the server about the machine.
 func runConnect(args []string) error {
 	fs := flag.NewFlagSet("connect", flag.ExitOnError)
-	as := fs.String("as", "", "who you are, as the server knows you")
+	as := fs.String("as", "", "who you are, as the server knows you, on a server nobody signs in to")
+	token := fs.String("token", os.Getenv("SPRINTLESS_TOKEN"), "what the website gave you to say this machine is yours")
 	host, _ := os.Hostname()
 	machine := fs.String("machine", host, "what this machine is called")
 	home, _ := os.UserHomeDir()
-	root := fs.String("root", filepath.Join(home, "sprintless"), "the folder projects are kept in")
+	// A machine that is connected again keeps the folders it has.
+	before, _ := agent.LoadConfig()
+	if before.Root == "" {
+		before.Root = filepath.Join(home, "sprintless")
+	}
+	root := fs.String("root", before.Root, "the folder projects are checked out in")
 	fs.Parse(args)
+	asked := false
+	fs.Visit(func(f *flag.Flag) { asked = asked || f.Name == "root" })
 	if fs.NArg() != 1 {
-		return errors.New("usage: sprintless connect [-as name] <address of the server>")
+		return errors.New("usage: sprintless connect [-token token] <address of the server>")
 	}
 	address := fs.Arg(0)
 	if !strings.Contains(address, "://") {
 		address = "https://" + address
 	}
-	client := agent.NewClient(address)
-	people, err := client.People()
+	client := agent.NewClient(address, *token)
+	signIn, me, err := client.Me()
 	if err != nil {
 		return err
 	}
-	// There is no login yet, so you say who you are.
-	if *as == "" {
+	if signIn {
+		// The token says who you are.
+		if me == "" {
+			return fmt.Errorf("People sign in on %s. Open it in a browser, sign in and copy the line under \"Get sprintless on your machine\"", client.Server)
+		}
+		*as = me
+	} else if *as == "" {
+		// Nobody signs in on this server, so you say who you are.
+		people, err := client.People()
+		if err != nil {
+			return err
+		}
 		fmt.Println("Who are you?")
 		for i, p := range people {
 			fmt.Printf("  %d  %s\n", i+1, p.Name)
@@ -162,16 +300,26 @@ func runConnect(args []string) error {
 	if err := client.AddMachine(*as, *machine); err != nil {
 		return err
 	}
-	cfg := agent.Config{Server: client.Server, User: *as, Machine: *machine, Root: *root}
+	// Where projects go is the developer's to say; on a terminal they are asked.
+	if info, err := os.Stdin.Stat(); !asked && err == nil && info.Mode()&os.ModeCharDevice != 0 {
+		fmt.Printf("Where should projects be checked out? [%s]: ", agent.ShortPath(*root))
+		if line, _ := bufio.NewReader(os.Stdin).ReadString('\n'); strings.TrimSpace(line) != "" {
+			*root = line
+		}
+	}
+	before.Root, _ = filepath.Abs(before.Root)
+	cfg := agent.Config{Server: client.Server, User: *as, Machine: *machine, Root: before.Root, Folders: before.Folders, Token: client.Token}
+	cfg = cfg.WithRoot(agent.ExpandPath(*root))
 	if err := cfg.Save(); err != nil {
 		return err
 	}
-	fmt.Printf("%s is now %s's machine on %s. Projects are kept in %s.\n", cfg.Machine, cfg.User, cfg.Server, cfg.Root)
+	fmt.Printf("%s is now %s's machine on %s. Projects are checked out in %s; run sprintless to pick another folder for one.\n",
+		cfg.Machine, cfg.User, cfg.Server, agent.ShortPath(cfg.Root))
 	return nil
 }
 
 func newAgent(cfg agent.Config, say func(string)) *agent.Agent {
-	return &agent.Agent{Config: cfg, Client: agent.NewClient(cfg.Server), Log: say}
+	return &agent.Agent{Config: cfg, Client: agent.NewClient(cfg.Server, cfg.Token), Log: say, Reload: agent.LoadConfig}
 }
 
 func runAgent() error {
@@ -183,7 +331,7 @@ func runAgent() error {
 	if _, err := agent.Lock(true); err != nil {
 		return err
 	}
-	log.Printf("The agent keeps %s in step with %s as %s on %s", cfg.Root, cfg.Server, cfg.User, cfg.Machine)
+	log.Printf("The agent keeps the projects of %s on %s in step with %s", cfg.User, cfg.Machine, cfg.Server)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	newAgent(cfg, func(line string) { log.Print(line) }).Run(ctx)

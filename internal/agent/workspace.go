@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/OCM-digital/sprintless/internal/model"
 )
 
 // Workspace is one project's folder on the developer's machine: a git
@@ -34,12 +36,14 @@ func (w Workspace) Exists() bool {
 	return err == nil
 }
 
-// Clone fetches the project from GitHub into the folder.
-func (w Workspace) Clone(repo string) error {
+// Clone fetches the project from GitHub into the folder. What comes before
+// owner/name.git is the server's to say: git@github.com: unless something
+// stands in for GitHub.
+func (w Workspace) Clone(from, repo string) error {
 	if err := os.MkdirAll(filepath.Dir(w.Dir), 0o755); err != nil {
 		return err
 	}
-	out, err := exec.Command("git", "clone", "git@github.com:"+repo+".git", w.Dir).CombinedOutput()
+	out, err := exec.Command("git", "clone", "--quiet", from+repo+".git", w.Dir).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("could not fetch %s from GitHub: %s", repo, strings.TrimSpace(string(out)))
 	}
@@ -186,7 +190,7 @@ func (w Workspace) Push(branch string) error {
 }
 
 // RunSuite runs `make test-<name>` and tells how it went: a line for people
-// and, when it failed, the end of what it printed.
+// and what it printed, the end of it when that is long.
 func (w Workspace) RunSuite(ctx context.Context, name string) (passed bool, summary, log string) {
 	target := "test-" + name
 	if err := exec.CommandContext(ctx, "make", "-C", w.Dir, "--dry-run", target).Run(); err != nil {
@@ -198,12 +202,12 @@ func (w Workspace) RunSuite(ctx context.Context, name string) (passed bool, summ
 	if took > 10*time.Second {
 		took = took.Round(time.Second)
 	}
-	if err == nil {
-		return true, fmt.Sprintf("Passed in %s", took), ""
-	}
 	log = strings.TrimSpace(string(out))
-	if len(log) > 8000 {
-		log = "…" + log[len(log)-8000:]
+	if len(log) > model.LogKept {
+		log = "…" + strings.ToValidUTF8(log[len(log)-model.LogKept:], "")
+	}
+	if err == nil {
+		return true, fmt.Sprintf("Passed in %s", took), log
 	}
 	return false, fmt.Sprintf("Failed after %s", took), log
 }

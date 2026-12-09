@@ -4,7 +4,9 @@ import { defineConfig } from "@playwright/test";
 const port = process.env.PORT ?? "3000";
 
 export default defineConfig({
-  testDir: "e2e",
+  // e2e/ holds the browser tests and crawl/ the one that follows every link.
+  testDir: ".",
+  testMatch: "**/*.spec.ts",
   use: { baseURL: `http://localhost:${port}` },
   // The tests start the website themselves, or use one that is already running.
   webServer: {

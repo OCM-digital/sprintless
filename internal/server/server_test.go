@@ -18,7 +18,7 @@ func do(t *testing.T, h http.Handler, method, path, body string) *httptest.Respo
 }
 
 func TestAPI(t *testing.T) {
-	h := New(model.NewDemoStore())
+	h := New(model.NewDemoStore(), nil)
 
 	rec := do(t, h, "GET", "/api/projects", "")
 	var projects []model.ProjectView
@@ -65,6 +65,17 @@ func TestAPI(t *testing.T) {
 	rec = do(t, h, "DELETE", "/api/projects/webshop/requirements/checkout", "")
 	if rec.Code != 200 {
 		t.Errorf("delete: %d %s", rec.Code, rec.Body)
+	}
+
+	if rec = do(t, h, "GET", "/api/projects/webshop/issue-options", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"priorities":["Urgent"`) {
+		t.Errorf("issue options: %d %s", rec.Code, rec.Body)
+	}
+	rec = do(t, h, "POST", "/api/projects/webshop/issues", `{"title":"Track a parcel","assignees":["Anna"],"labels":["bug"],"type":"Feature","priority":"High"}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"title":"Track a parcel","ref":"#216"`) || !strings.Contains(rec.Body.String(), `"priority":"High"`) {
+		t.Errorf("write a requirement: %d %s", rec.Code, rec.Body)
+	}
+	if rec = do(t, h, "POST", "/api/projects/webshop/issues", `{"title":" "}`); rec.Code != 400 {
+		t.Errorf("a requirement without a title: %d", rec.Code)
 	}
 
 	rec = do(t, h, "POST", "/api/projects/webshop/items/suggestions/results", `{"requirementId":"unit","status":"passed","summary":"Passed in 2 s"}`)
@@ -137,6 +148,13 @@ func TestAPI(t *testing.T) {
 	}
 	if len(projects[0].Members) == 0 {
 		t.Error("the demo project has no members")
+	}
+	// The page asks for its script by what is in it, so an old copy kept by a proxy is never used.
+	if rec := do(t, h, "GET", "/", ""); !strings.Contains(rec.Body.String(), `src="/app.js?v=`) || !strings.Contains(rec.Body.String(), `href="/style.css?v=`) || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("the page does not name its build: %s", rec.Header())
+	}
+	if rec := do(t, h, "GET", "/app.js?v=abc", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), "function render()") {
+		t.Errorf("app.js: status %d", rec.Code)
 	}
 	if rec := do(t, h, "GET", "/", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), "Sprintless") {
 		t.Errorf("website: status %d", rec.Code)

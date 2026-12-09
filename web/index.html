@@ -9,28 +9,37 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand">
+  <a class="brand" href="/" title="All projects">
     <img class="logo-mark" src="/mark.png" alt="" width="35" height="22">
     <span class="wordmark" role="img" aria-label="Sprintless"></span>
     <span class="tagline">Gates, not sprints.</span>
-  </div>
-  <div id="devbar" class="devbar"></div>
+  </a>
   <div class="top-right">
-    <span class="projects-label">Project</span>
-    <nav id="projects" class="projects" aria-label="Projects"></nav>
-    <span class="demo" title="Nothing here is connected to a real repository yet">Demo data</span>
+    <select id="projects" class="project-picker" aria-label="Project"></select>
+    <span class="demo" title="Nothing here is connected to a real repository yet" hidden>Demo data</span>
+    <span id="me" class="me"></span>
   </div>
 </header>
 
+<section id="signin" class="signin" hidden>
+  <h1>Sign in to Sprintless</h1>
+  <p id="signin-note" class="muted"></p>
+  <a class="signin-button" href="/auth/github/login">Sign in with GitHub</a>
+</section>
+
 <main>
   <p id="denied" class="denied" hidden></p>
-  <div id="project-head" class="section-head project-head">
+  <div id="front" class="page" hidden></div>
+  <div id="administration" class="page" hidden></div>
+  <div id="project-head" class="section-head project-head" hidden>
     <h1 id="project-name"></h1>
     <span id="project-repo" class="muted"></span>
+    <button id="template-updated" class="template-updated" hidden></button>
     <nav id="tabs" class="tabs" aria-label="Views"></nav>
   </div>
+  <div id="not-ready" class="not-ready" hidden></div>
 
-  <div id="view-pipeline">
+  <div id="view-pipeline" hidden>
     <div class="pipeline-wrap">
       <div id="pipeline" class="pipeline"></div>
       <div id="minimap" class="minimap" hidden></div>
@@ -54,7 +63,10 @@
   </div>
 
   <div id="view-requirements" hidden>
-    <p class="hint">Epics and their features, read from GitHub issues and sub-issues.</p>
+    <div class="requirements-head">
+      <p class="hint">Epics and their features: the issues and sub-issues of the project's repository on GitHub.</p>
+      <button id="new-requirement" class="primary">New requirement</button>
+    </div>
     <div id="epics" class="epics"></div>
   </div>
 </main>

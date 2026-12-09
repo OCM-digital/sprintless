@@ -28,6 +28,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Step kinds.
@@ -69,12 +70,27 @@ type Requirement struct {
 	Kind     string `json:"kind"`
 	Name     string `json:"name"`
 	RunsOn   string `json:"runsOn,omitempty"`   // runner ID, in a gate only
-	Detail   string `json:"detail,omitempty"`   // approver, or agent and model
+	Detail   string `json:"detail,omitempty"`   // a note, or agent and model
 	Duration string `json:"duration,omitempty"` // typical run time, suites only
 	// The change that added this suite to the Makefile. Until that change is
 	// merged the suite only exists on its branch, so it cannot be put in a
 	// gate. Once it is in a gate it is no longer new, and this is cleared.
 	AddedBy string `json:"addedBy,omitempty"`
+	// Who gives an approval: anyone with the role, or the one person named.
+	// Only one of them is set. With neither, a product owner approves.
+	Role string `json:"role,omitempty"`
+	User string `json:"user,omitempty"`
+}
+
+// approver returns who gives an approval: the person, or else the role.
+func (r Requirement) approver() (role, user string) {
+	if r.User != "" {
+		return "", r.User
+	}
+	if r.Role == "" {
+		return RoleOwner, ""
+	}
+	return r.Role, ""
 }
 
 // Step is an environment, an action or a gate.
@@ -92,8 +108,11 @@ type Step struct {
 	From         string        `json:"from,omitempty"`         // actions: the environment the code comes from
 	To           string        `json:"to,omitempty"`           // actions: the environment it delivers to
 	Detail       string        `json:"detail,omitempty"`       // actions: how it is done; environments: a note
-	Builds       bool          `json:"builds,omitempty"`       // actions: makes a build and gives it the next version
-	Merges       bool          `json:"merges,omitempty"`       // actions: merges the pull request on GitHub
+	// Environments: the branch whatever hosts it deploys from, such as Netlify
+	// or Vercel. Actions: the branch they move to release to such an environment.
+	Branch string `json:"branch,omitempty"`
+	Builds bool   `json:"builds,omitempty"` // actions: makes a build and gives it the next version
+	Merges bool   `json:"merges,omitempty"` // actions: merges the pull request on GitHub
 }
 
 // Runner is a place that does work: it runs tests and carries out actions.
@@ -109,8 +128,34 @@ type Runner struct {
 type Result struct {
 	Status  string `json:"status"`
 	Summary string `json:"summary,omitempty"`
-	Log     string `json:"log,omitempty"`
+	Log     string `json:"log,omitempty"` // what the test printed
+	// Where and on what it ran, as whoever ran it tells.
+	Commit  string `json:"commit,omitempty"`
+	Machine string `json:"machine,omitempty"`
+	By      string `json:"by,omitempty"`
 }
+
+// Run is one time a test was run for a change, passed or failed. A project
+// keeps the latest runs of each test, so anyone can read afterwards how one
+// went. Runs made on GitHub are kept by GitHub and are not among them.
+type Run struct {
+	ID            int    `json:"id"`
+	RequirementID string `json:"requirementId"`
+	Name          string `json:"name"`   // the test, as in make test-<name>
+	ItemID        string `json:"itemId"` // the change it ran for
+	Change        string `json:"change"` // what the change was called then
+	Ref           string `json:"ref"`
+	RunsOn        string `json:"runsOn,omitempty"` // the runner's name
+	Result
+	At time.Time `json:"at"`
+}
+
+// How many runs of each test a project keeps, and how much of what a run
+// printed: the end of it, where a failure shows.
+const (
+	RunsKept = 30
+	LogKept  = 60_000
+)
 
 // Item is a change on its way through the pipeline.
 type Item struct {
@@ -120,6 +165,8 @@ type Item struct {
 	Ref   string `json:"ref"`   // branch name, pull request number or version
 	// The branch the change is developed on. It keeps it when Ref moves on.
 	Branch string `json:"branch,omitempty"`
+	// The commit on the main branch the change was merged as.
+	Commit string `json:"commit,omitempty"`
 	Owner  string `json:"owner,omitempty"`
 	About  string `json:"about,omitempty"` // the developer's description of the change
 	// What the developer's machine has that the branch on GitHub does not,
@@ -144,6 +191,9 @@ type Check struct {
 	Status        string `json:"status"`
 	Summary       string `json:"summary,omitempty"`
 	Log           string `json:"log,omitempty"`
+	// Approvals: who gives it, a role or a person.
+	Role string `json:"role,omitempty"`
+	User string `json:"user,omitempty"`
 }
 
 // ItemView is an item evaluated against the gate it is waiting at.
@@ -171,6 +221,16 @@ type Feature struct {
 	Status   string `json:"status"` // todo, doing or done
 	Assignee string `json:"assignee,omitempty"`
 	ItemID   string `json:"itemId,omitempty"` // the branch, pull request or release carrying it
+	// What the issue carries on GitHub. Assignee is the first of Assignees.
+	Assignees []string `json:"assignees,omitempty"`
+	Labels    []Label  `json:"labels,omitempty"`
+	Type      string   `json:"type,omitempty"`     // the organization's issue type, such as Bug
+	Priority  string   `json:"priority,omitempty"` // the organization's issue field Priority
+}
+
+// AssignedTo reports whether the feature is one of the person's.
+func (f Feature) AssignedTo(name string) bool {
+	return f.Assignee == name || slices.Contains(f.Assignees, name)
 }
 
 // Project is one repository and its pipeline.
@@ -185,16 +245,72 @@ type Project struct {
 	Items      []Item
 	Epics      []Epic
 	Checkouts  map[string]string // which change is checked out on which developer machine
+	// The make commands every project answers to that this one lacks. While
+	// any is missing, no change can be started.
+	Missing []string
+	// The template the project was started from, when Sprintless started it,
+	// and the commit of the template it has everything from. TemplateHead is
+	// the template's latest commit, as GitHub last said.
+	Template       string `json:",omitempty"`
+	TemplateCommit string `json:",omitempty"`
+	TemplateHead   string `json:",omitempty"`
+	// The latest runs of each test, oldest first.
+	Runs    []Run
+	NextRun int
 
 	forge Forge // GitHub, when the project is a real repository
 }
 
-// Forge is what the pipeline asks of GitHub.
+// Forge is what Sprintless asks of GitHub.
 type Forge interface {
 	// OpenPullRequest opens a pull request for a pushed branch and returns its number.
 	OpenPullRequest(repo, branch, title, body string) (int, error)
-	// Merge merges a pull request.
-	Merge(repo string, number int) error
+	// Merge merges a pull request and returns the commit it became on the
+	// main branch.
+	Merge(repo string, number int) (string, error)
+	// EnsureBranch makes a branch in a repository from its main branch, or
+	// takes the one that is there, and returns the commit it is at.
+	EnsureBranch(name, branch string) (string, error)
+	// MoveBranch moves a branch forward to a commit on the main branch. It
+	// reports false when the branch has the commit already.
+	MoveBranch(name, branch, commit string) (bool, error)
+	// Snapshot reads what a repository in the organization looks like right now.
+	Snapshot(name string) (Snapshot, error)
+	// Create makes a new repository in the organization from a template there.
+	Create(name, template string) error
+	// Readme returns what a repository says about itself in its README, or
+	// nothing when it has none.
+	Readme(name string) (string, error)
+	// Head returns the latest commit on a repository's main branch.
+	Head(name string) (string, error)
+	// Tree returns the files a repository holds at a commit.
+	Tree(name, commit string) (map[string]File, error)
+	// Blob returns what a file in a repository holds.
+	Blob(name, sha string) ([]byte, error)
+	// CommitBranch makes a branch in a repository from a commit on its main
+	// branch, with one commit on it that makes the changes.
+	CommitBranch(name, branch, from, message string, changes []FileChange) error
+	// IssueOptions returns what an issue in a repository can be given.
+	IssueOptions(name string) (IssueOptions, error)
+	// CreateIssue makes an issue in a repository and returns it.
+	CreateIssue(name string, issue NewIssue) (Feature, error)
+}
+
+// File is a file in a repository at one commit. Two files hold the same when
+// their SHA is the same, in any repository.
+type File struct {
+	SHA  string
+	Mode string // 100644, or 100755 for one that can be run
+}
+
+// FileChange puts a file in a commit, or takes it out.
+type FileChange struct {
+	Path   string
+	Mode   string
+	Data   []byte
+	Remove bool
+	Had    string // the SHA of the file it replaces or removes, if there was one
+	From   string // the SHA of the file whose content it is, where that is yet to be fetched
 }
 
 // ProjectView is what the website receives.
@@ -209,6 +325,11 @@ type ProjectView struct {
 	Items      []ItemView        `json:"items"`
 	Epics      []Epic            `json:"epics"`
 	Checkouts  map[string]string `json:"checkouts"`
+	Missing    []string          `json:"missing"`
+	// The template the project was started from, and whether the template
+	// has changed since the project last got everything from it.
+	Template        string `json:"template,omitempty"`
+	TemplateUpdated bool   `json:"templateUpdated,omitempty"`
 }
 
 // Evaluate decides whether the gate an item is waiting at lets it through.
@@ -233,10 +354,23 @@ func Evaluate(p *Project, it Item) ItemView {
 		default:
 			waiting = true
 		}
-		v.Checks = append(v.Checks, Check{
+		// The pipeline is fetched often, so it only carries the end of what
+		// a failed test printed. The whole of it is in the test's runs.
+		log := ""
+		if res.Status == StatusFailed {
+			log = res.Log
+			if len(log) > 8000 {
+				log = "…" + strings.ToValidUTF8(log[len(log)-8000:], "")
+			}
+		}
+		c := Check{
 			RequirementID: r.ID, Kind: r.Kind, Name: r.Name, RunsOn: r.RunsOn,
-			Status: res.Status, Summary: res.Summary, Log: res.Log,
-		})
+			Status: res.Status, Summary: res.Summary, Log: log,
+		}
+		if r.Kind == KindApproval {
+			c.Role, c.User = r.approver()
+		}
+		v.Checks = append(v.Checks, c)
 	}
 	switch {
 	case failed:
@@ -258,7 +392,12 @@ func (p *Project) view() ProjectView {
 		ID: p.ID, Name: p.Name, Repo: p.Repo,
 		Members: p.Members, Runners: p.Runners, Steps: p.Steps, Unassigned: p.Unassigned,
 		Items: make([]ItemView, 0, len(p.Items)),
-		Epics: p.Epics, Checkouts: p.Checkouts,
+		Epics: p.Epics, Checkouts: p.Checkouts, Missing: p.Missing,
+		Template:        p.Template,
+		TemplateUpdated: p.TemplateCommit != "" && p.TemplateHead != "" && p.TemplateHead != p.TemplateCommit,
+	}
+	if v.Missing == nil {
+		v.Missing = []string{}
 	}
 	if v.Checkouts == nil {
 		v.Checkouts = map[string]string{}
@@ -361,8 +500,8 @@ func (p *Project) advance() {
 	for i := range p.Items {
 		it := &p.Items[i]
 		for Evaluate(p, *it).State == StateReady && !p.gate(it.Gate).Local {
-			// When GitHub will not merge, the change stays where it is and says why.
-			if err := p.merge(it); err != nil {
+			// When GitHub will not do it, the change stays where it is and says why.
+			if err := p.act(it); err != nil {
 				it.Problem = err.Error()
 				break
 			}
@@ -372,26 +511,55 @@ func (p *Project) advance() {
 	}
 }
 
-// merge asks GitHub to merge an item's pull request, if merging is what
-// happens behind the gate it is at.
-func (p *Project) merge(it *Item) error {
-	if p.forge == nil || it.Kind != "pr" {
+// act asks GitHub to do what happens behind the gate an item is at: merge its
+// pull request, and move the branch an environment is deployed from.
+func (p *Project) act(it *Item) error {
+	if p.forge == nil {
 		return nil
 	}
 	at := slices.IndexFunc(p.Steps, func(s Step) bool { return s.Kind == StepGate && s.ID == it.Gate })
 	for _, s := range p.Steps[at+1:] {
-		if s.Kind == StepGate {
-			break
-		}
-		if s.Merges {
+		switch {
+		case s.Kind == StepGate:
+			return nil
+		case s.Kind != StepAction:
+		case s.Merges && it.Kind == "pr":
 			var n int
 			if _, err := fmt.Sscanf(it.Ref, "#%d", &n); err != nil {
 				return fmt.Errorf("%q has no pull request on GitHub", it.Title)
 			}
-			return p.forge.Merge(p.Repo, n)
+			commit, err := p.forge.Merge(p.Repo, n)
+			if err != nil {
+				return err
+			}
+			it.Commit = commit
+		case s.Branch != "":
+			if it.Commit == "" {
+				return fmt.Errorf("Sprintless does not know which commit %q was merged as, so it cannot be released to the branch %s", it.Title, s.Branch)
+			}
+			moved, err := p.forge.MoveBranch(p.ID, s.Branch, it.Commit)
+			if err != nil {
+				return err
+			}
+			// A branch that was further ahead already holds the change.
+			if moved {
+				for i := range p.Steps {
+					if p.Steps[i].Kind == StepEnvironment && p.Steps[i].ID == s.To {
+						p.Steps[i].Version = short(it.Commit)
+					}
+				}
+			}
 		}
 	}
 	return nil
+}
+
+// short is a commit the way people write one.
+func short(commit string) string {
+	if len(commit) > 7 {
+		return commit[:7]
+	}
+	return commit
 }
 
 // number gives a change its pull request: a real one on GitHub when the
@@ -443,6 +611,14 @@ func (p *Project) pass(it *Item) {
 			it.Kind = "pr"
 		case s.Builds:
 			it.Kind, it.Ref = "release", p.nextVersion()
+		case s.Merges:
+			// Merged without a version of its own, it goes by its commit.
+			it.Kind = "release"
+			if it.Commit != "" {
+				it.Ref = short(it.Commit)
+			}
+		case s.Branch != "" && p.forge != nil:
+			// What the branch is at was recorded when GitHub moved it.
 		case s.To != "" && it.Kind == "release":
 			for i := range p.Steps {
 				if p.Steps[i].Kind == StepEnvironment && p.Steps[i].ID == s.To {
@@ -487,6 +663,8 @@ func (p *Project) nextVersion() string {
 var (
 	ErrNotFound = errors.New("not found")
 	ErrInvalid  = errors.New("invalid")
+	// ErrForbidden is for what a person may not do, though it can be done.
+	ErrForbidden = errors.New("forbidden")
 )
 
 // Store keeps the projects in memory. It will be backed by a database later.
@@ -499,14 +677,132 @@ type Store struct {
 	Demo bool
 	// Forge is GitHub, when the projects are real repositories.
 	Forge Forge
+	// Git is what a developer's machine puts before owner/name.git to fetch a
+	// repository. Empty is GitHub; it is set when something stands in for it.
+	Git string
 	// Path is the file everything is kept in between runs. Empty keeps nothing.
 	Path string
+	// Who is in the organization, as GitHub last said. Nil before it has.
+	members []string
+	// The organization's repositories, as GitHub last said. A repository is
+	// only a project once an administrator has added it.
+	repos []Repository
+	// The key AI reviews and agents are paid with. Only an administrator
+	// sets it, and it is never shown again.
+	anthropicKey string
+	// What the templates say about themselves, kept for a while so GitHub is
+	// not asked every time someone is about to pick one.
+	readmes map[string]readme
+}
+
+// InOrganization reports whether the person was a member of the organization
+// the last time GitHub was asked.
+func (s *Store) InOrganization(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Contains(s.members, name)
 }
 
 // Person is someone who uses Sprintless. A developer can have several machines.
 type Person struct {
 	Name     string   `json:"name"`
 	Machines []string `json:"machines"`
+	Admin    bool     `json:"admin,omitempty"` // an administrator may do everything
+	// What the person may do, set by an administrator: any of the Role values.
+	Roles []string `json:"roles,omitempty"`
+}
+
+// The roles a person can have. An administrator has them all.
+const (
+	RoleDeveloper = "developer" // starts changes and opens pull requests
+	RoleDevOps    = "devops"    // changes the pipeline and where things run
+	RoleOwner     = "owner"     // approves what waits at a gate
+)
+
+// Roles is every role, in the order they are shown.
+var Roles = []string{RoleDeveloper, RoleDevOps, RoleOwner}
+
+// May reports whether the person has one of the roles. An administrator does.
+func (p Person) May(roles ...string) bool {
+	return p.Admin || slices.ContainsFunc(roles, func(r string) bool { return slices.Contains(p.Roles, r) })
+}
+
+// SetRoles is an administrator deciding what a person may do. There is
+// always at least one administrator.
+func (s *Store) SetRoles(name string, roles []string, admin bool) ([]Person, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.IndexFunc(s.people, func(p Person) bool { return p.Name == name })
+	if i < 0 {
+		return nil, fmt.Errorf("person %q: %w", name, ErrNotFound)
+	}
+	kept := []string{}
+	for _, r := range Roles {
+		if slices.Contains(roles, r) {
+			kept = append(kept, r)
+		}
+	}
+	if len(kept) != len(roles) {
+		return nil, fmt.Errorf("The roles are %s: %w", strings.Join(Roles, ", "), ErrInvalid)
+	}
+	others := slices.ContainsFunc(s.people, func(p Person) bool { return p.Admin && p.Name != name })
+	if !admin && s.people[i].Admin && !others {
+		return nil, fmt.Errorf("%s is the only administrator. Make someone else one first: %w", name, ErrInvalid)
+	}
+	s.people[i].Roles, s.people[i].Admin = kept, admin
+	s.save()
+	return slices.Clone(s.people), nil
+}
+
+// AnthropicKey returns the key AI reviews and agents are paid with.
+func (s *Store) AnthropicKey() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.anthropicKey
+}
+
+// SetAnthropicKey replaces the key. An empty key removes it.
+func (s *Store) SetAnthropicKey(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.anthropicKey = strings.TrimSpace(key)
+	s.save()
+}
+
+// SignIn records that the person has signed in and returns them. The first
+// person to sign in becomes the administrator.
+func (s *Store) SignIn(name string) Person {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.IndexFunc(s.people, func(p Person) bool { return p.Name == name })
+	if i < 0 {
+		s.people = append(s.people, Person{Name: name, Machines: []string{}})
+		i = len(s.people) - 1
+	}
+	if !slices.ContainsFunc(s.people, func(p Person) bool { return p.Admin }) {
+		s.people[i].Admin = true
+		s.save()
+	}
+	return s.people[i]
+}
+
+// Person returns the person with the name, if Sprintless knows them.
+func (s *Store) Person(name string) (Person, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.IndexFunc(s.people, func(p Person) bool { return p.Name == name })
+	if i < 0 {
+		return Person{}, false
+	}
+	return s.people[i], true
+}
+
+// Member reports whether the person has access to the project's repository.
+func (s *Store) Member(projectID, name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.project(projectID)
+	return err == nil && slices.Contains(p.Members, name)
 }
 
 // People returns everyone, with their machines.
@@ -628,6 +924,9 @@ func (s *Store) Start(projectID string, c Change) (ProjectView, error) {
 	if err != nil {
 		return ProjectView{}, err
 	}
+	if len(p.Missing) > 0 {
+		return ProjectView{}, fmt.Errorf("%s is not ready for Sprintless yet. Its Makefile lacks: %s: %w", p.Name, strings.Join(p.Missing, ", "), ErrInvalid)
+	}
 	name := strings.TrimSpace(c.Name)
 	branch := strings.Trim(notBranchSafe.ReplaceAllString(strings.ToLower(name), "-"), "-")
 	if branch == "" {
@@ -652,7 +951,7 @@ func (s *Store) Start(projectID string, c Change) (ProjectView, error) {
 			return ProjectView{}, fmt.Errorf("feature %q: %w", id, ErrNotFound)
 		case f.ItemID != "" || f.Status == "done":
 			return ProjectView{}, fmt.Errorf("%s %q is already done or part of another change: %w", f.Ref, f.Title, ErrInvalid)
-		case f.Assignee != c.Owner:
+		case !f.AssignedTo(c.Owner):
 			return ProjectView{}, fmt.Errorf("%s %q is not assigned to %s: %w", f.Ref, f.Title, c.Owner, ErrInvalid)
 		}
 		features = append(features, f)
@@ -729,8 +1028,10 @@ func (p *Project) unmerged(reqID string) *Item {
 	return nil
 }
 
-// Approve records a person's approval of an item at the gate it is waiting at.
-func (s *Store) Approve(projectID, itemID, reqID string) (ProjectView, error) {
+// Approve records a person's approval of an item at the gate it is waiting
+// at. An approval is given by the person it names, or by anyone with the role
+// it names. An empty by is a server nobody signs in to, where anyone may.
+func (s *Store) Approve(projectID, itemID, reqID, by string) (ProjectView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	defer s.save()
@@ -744,14 +1045,87 @@ func (s *Store) Approve(projectID, itemID, reqID string) (ProjectView, error) {
 	}
 	it := &p.Items[i]
 	g := p.gate(it.Gate)
-	if g == nil || !slices.ContainsFunc(g.Requirements, func(r Requirement) bool { return r.ID == reqID && r.Kind == KindApproval }) {
+	at := -1
+	if g != nil {
+		at = slices.IndexFunc(g.Requirements, func(r Requirement) bool { return r.ID == reqID && r.Kind == KindApproval })
+	}
+	if at < 0 {
 		return ProjectView{}, fmt.Errorf("%s is not waiting for that approval: %w", it.Ref, ErrInvalid)
+	}
+	res := Result{Status: StatusPassed, Summary: "Approved", By: by}
+	if by != "" {
+		role, user := g.Requirements[at].approver()
+		who := slices.IndexFunc(s.people, func(x Person) bool { return x.Name == by })
+		switch {
+		case user != "" && user != by:
+			return ProjectView{}, fmt.Errorf("Only %s can give that approval: %w", user, ErrForbidden)
+		case user == "" && (who < 0 || !s.people[who].May(role)):
+			return ProjectView{}, fmt.Errorf("That approval is given by someone with the role %s: %w", role, ErrForbidden)
+		}
+		res.Summary = "Approved by " + by
 	}
 	if it.Results == nil {
 		it.Results = map[string]Result{}
 	}
-	it.Results[reqID] = Result{Status: StatusPassed, Summary: "Approved"}
+	it.Results[reqID] = res
 	p.advance()
+	return p.view(), nil
+}
+
+// approval checks who is to give an approval and returns it as it is kept:
+// a role, or a person with access to the project. With neither, a product
+// owner approves.
+func (s *Store) approval(p *Project, role, user string) (string, string, error) {
+	role, user = strings.TrimSpace(role), strings.TrimSpace(user)
+	switch {
+	case role != "" && user != "":
+		return "", "", fmt.Errorf("An approval is given by a role or by one person, not both: %w", ErrInvalid)
+	case user != "":
+		if !slices.ContainsFunc(s.people, func(x Person) bool { return x.Name == user }) || !slices.Contains(p.Members, user) {
+			return "", "", fmt.Errorf("%s is not someone with access to %s: %w", user, p.Name, ErrInvalid)
+		}
+		return "", user, nil
+	case role == "":
+		return RoleOwner, "", nil
+	case !slices.Contains(Roles, role):
+		return "", "", fmt.Errorf("The roles are %s: %w", strings.Join(Roles, ", "), ErrInvalid)
+	}
+	return role, "", nil
+}
+
+// SetApprover changes who gives an approval, wherever the approval is. What
+// has been approved already stays approved.
+func (s *Store) SetApprover(projectID, reqID, role, user string) (ProjectView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.save()
+	p, err := s.project(projectID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	var req *Requirement
+	for si := range p.Steps {
+		for ri := range p.Steps[si].Requirements {
+			if r := &p.Steps[si].Requirements[ri]; r.ID == reqID {
+				req = r
+			}
+		}
+	}
+	for i := range p.Unassigned {
+		if r := &p.Unassigned[i]; r.ID == reqID {
+			req = r
+		}
+	}
+	if req == nil {
+		return ProjectView{}, fmt.Errorf("requirement %q: %w", reqID, ErrNotFound)
+	}
+	if req.Kind != KindApproval {
+		return ProjectView{}, fmt.Errorf("%q is not an approval: %w", req.Name, ErrInvalid)
+	}
+	if role, user, err = s.approval(p, role, user); err != nil {
+		return ProjectView{}, err
+	}
+	req.Role, req.User = role, user
 	return p.view(), nil
 }
 
@@ -797,6 +1171,12 @@ func (s *Store) Add(projectID string, r Requirement) (ProjectView, error) {
 	r = Requirement{
 		Kind: r.Kind, Name: strings.TrimSpace(r.Name),
 		Detail: strings.TrimSpace(r.Detail), Duration: strings.TrimSpace(r.Duration),
+		Role: r.Role, User: r.User,
+	}
+	if r.Kind != KindApproval {
+		r.Role, r.User = "", ""
+	} else if r.Role, r.User, err = s.approval(p, r.Role, r.User); err != nil {
+		return ProjectView{}, err
 	}
 	switch r.Kind {
 	case KindSuite:
@@ -925,9 +1305,78 @@ func (s *Store) Report(projectID, itemID, reqID string, res Result) (ProjectView
 	if it.Results == nil {
 		it.Results = map[string]Result{}
 	}
+	if len(res.Log) > LogKept {
+		res.Log = "…" + strings.ToValidUTF8(res.Log[len(res.Log)-LogKept:], "")
+	}
 	it.Results[reqID] = res
+	if res.Status == StatusPassed || res.Status == StatusFailed {
+		p.record(*it, g.Requirements[slices.IndexFunc(g.Requirements, func(r Requirement) bool { return r.ID == reqID })], res)
+	}
 	p.advance()
 	return p.view(), nil
+}
+
+// record keeps a finished run of a test, and lets go of the oldest when
+// there are more of that test than are kept.
+func (p *Project) record(it Item, r Requirement, res Result) {
+	if r.Kind != KindSuite {
+		return
+	}
+	p.NextRun++
+	run := Run{ID: p.NextRun, RequirementID: r.ID, Name: r.Name, ItemID: it.ID, Change: it.Title, Ref: it.Ref, Result: res, At: time.Now().UTC()}
+	if i := slices.IndexFunc(p.Runners, func(n Runner) bool { return n.ID == r.RunsOn }); i >= 0 {
+		run.RunsOn = p.Runners[i].Name
+	}
+	p.Runs = append(p.Runs, run)
+	if n := len(p.runs(r.ID)); n > RunsKept {
+		oldest := slices.IndexFunc(p.Runs, func(x Run) bool { return x.RequirementID == r.ID })
+		p.Runs = slices.Delete(p.Runs, oldest, oldest+1)
+	}
+}
+
+func (p *Project) runs(reqID string) []Run {
+	var out []Run
+	for _, x := range p.Runs {
+		if x.RequirementID == reqID {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// Runs returns the latest runs of a test, newest first, without what they printed.
+func (s *Store) Runs(projectID, reqID string) ([]Run, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.project(projectID)
+	if err != nil {
+		return nil, err
+	}
+	out := p.runs(reqID)
+	slices.Reverse(out)
+	for i := range out {
+		out[i].Log = ""
+	}
+	if out == nil {
+		out = []Run{}
+	}
+	return out, nil
+}
+
+// Run returns one run of a test, with what it printed.
+func (s *Store) Run(projectID string, id int) (Run, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.project(projectID)
+	if err != nil {
+		return Run{}, err
+	}
+	for _, x := range p.Runs {
+		if x.ID == id {
+			return x, nil
+		}
+	}
+	return Run{}, fmt.Errorf("run %d: %w", id, ErrNotFound)
 }
 
 // Sync records what a developer's machine has that the branch on GitHub does

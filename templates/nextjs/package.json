@@ -7,7 +7,8 @@
     "build": "next build",
     "test:unit": "node --test \"lib/**/*.test.ts\"",
     "test:types": "tsc --noEmit",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test e2e/",
+    "test:links": "playwright test crawl/"
   },
   "dependencies": {
     "next": "^16.5.0",

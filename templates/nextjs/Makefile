@@ -5,7 +5,7 @@
 
 NPM := mise exec -- npm
 
-.PHONY: setup up test-unit test-types test-e2e package
+.PHONY: setup up test-unit test-types test-e2e test-links package
 
 # Install the tools and packages the project needs.
 setup:
@@ -28,6 +28,10 @@ test-types:
 # The website in a real browser, backend included.
 test-e2e:
 	$(NPM) run test:e2e
+
+# Every link on the website leads to a page that works.
+test-links:
+	$(NPM) run test:links
 
 # Build what gets deployed: dist/website.tar.gz, started with `node server.js`.
 package:

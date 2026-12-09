@@ -1,18 +1,22 @@
 // Package tui is what `sprintless` shows in the terminal: local development
 // on the machine you are sitting at. It is the same as the Local development
 // box on the website, and does the same things: start a change from your
-// tasks, switch between changes and open a pull request.
+// tasks, switch between changes and open a pull request. It also is where
+// the developer says which folder a project is kept in. Everything on it can
+// be clicked, and has a key as well.
 package tui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 
 	"github.com/OCM-digital/sprintless/internal/agent"
 	"github.com/OCM-digital/sprintless/internal/model"
@@ -41,6 +45,7 @@ const (
 	screenMain = iota
 	screenNew
 	screenOpen
+	screenFolder
 )
 
 // The parts of the new-change screen, top to bottom.
@@ -63,6 +68,15 @@ type app struct {
 	message  string // the answer to the last thing the developer did
 	loaded   bool
 	width    int
+	height   int
+	frame    int // counts up a few times a second, for what moves
+
+	// Pointing: what can be clicked on the screen as it was last drawn.
+	ids     []string
+	zones   []zone
+	hover   string
+	clicked string
+	clickAt time.Time
 
 	// Starting a change.
 	tasks  []task
@@ -75,11 +89,26 @@ type app struct {
 	// Opening a pull request.
 	opening model.ItemView
 	draft   bool
+
+	// Picking the folder a project is kept in.
+	path     string   // as it is typed
+	base     string   // the folder whose folders are listed
+	entries  []folder // the folders in base that match what is typed
+	pick     int
+	alsoNew  bool
+	place    agent.Placement
+	placeErr error
 }
 
 type task struct {
 	model.Feature
 	epic string
+}
+
+// folder is one to click into when picking where a project is kept.
+type folder struct {
+	name string
+	repo bool
 }
 
 type (
@@ -93,18 +122,23 @@ type (
 		say     string
 		err     error
 	}
+	placedMsg struct {
+		cfg agent.Config
+		say string
+		err error
+	}
 )
 
 // Run shows the terminal UI until the developer quits.
 func Run(cfg agent.Config, notes *Notes, agentIs string) error {
-	_, err := tea.NewProgram(&app{cfg: cfg, client: agent.NewClient(cfg.Server), notes: notes, agent: agentIs}).Run()
+	_, err := tea.NewProgram(&app{cfg: cfg, client: agent.NewClient(cfg.Server, cfg.Token), notes: notes, agent: agentIs}).Run()
 	return err
 }
 
-func (a *app) Init() tea.Cmd { return tea.Batch(a.load, tick()) }
+func (a *app) Init() tea.Cmd { return tea.Batch(a.load, tick(), tea.RequestBackgroundColor) }
 
 func tick() tea.Cmd {
-	return tea.Tick(time.Second, func(time.Time) tea.Msg { return tickMsg{} })
+	return tea.Tick(125*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
 }
 
 func (a *app) load() tea.Msg {
@@ -118,8 +152,8 @@ func (a *app) load() tea.Msg {
 	return loadedMsg{mine, err}
 }
 
-// do runs one request to the server and shows what came of it.
-func (a *app) do(say string, fn func() (model.ProjectView, error)) tea.Cmd {
+// run makes one request to the server and shows what came of it.
+func (a *app) run(say string, fn func() (model.ProjectView, error)) tea.Cmd {
 	return func() tea.Msg {
 		p, err := fn()
 		return doneMsg{p, say, err}
@@ -164,9 +198,15 @@ func (a *app) selected() *model.ItemView {
 func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		a.width = msg.Width
+		a.width, a.height = msg.Width, msg.Height
+	case tea.BackgroundColorMsg:
+		setTheme(msg.IsDark())
 	case tickMsg:
-		return a, tea.Batch(a.load, tick())
+		a.frame++
+		if a.frame%8 == 0 {
+			return a, tea.Batch(a.load, tick())
+		}
+		return a, tick()
 	case loadedMsg:
 		if msg.err != nil {
 			a.message = msg.err.Error()
@@ -191,51 +231,213 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.cursor = len(after) - 1
 		}
 		a.clamp()
+	case placedMsg:
+		if msg.err != nil {
+			a.message = msg.err.Error()
+			break
+		}
+		a.cfg, a.message = msg.cfg, msg.say
+	case tea.MouseMotionMsg:
+		a.hover = zoneAt(a.zones, msg.X, msg.Y)
+	case tea.MouseClickMsg:
+		id := zoneAt(a.zones, msg.X, msg.Y)
+		if msg.Button != tea.MouseLeft || id == "" {
+			break
+		}
+		twice := id == a.clicked && time.Since(a.clickAt) < 400*time.Millisecond
+		a.clicked, a.clickAt = id, time.Now()
+		return a, a.click(id, twice)
+	case tea.MouseWheelMsg:
+		switch msg.Button {
+		case tea.MouseWheelUp:
+			return a, a.key("up", "")
+		case tea.MouseWheelDown:
+			return a, a.key("down", "")
+		}
+	case tea.PasteMsg:
+		if s := a.input(); s != nil {
+			*s += strings.Join(strings.Fields(msg.Content), " ")
+			a.typed()
+		}
 	case tea.KeyPressMsg:
 		if msg.String() == "ctrl+c" {
 			return a, tea.Quit
 		}
-		switch a.screen {
-		case screenNew:
-			return a, a.keyNew(msg)
-		case screenOpen:
-			return a, a.keyOpen(msg)
-		}
-		return a, a.keyMain(msg)
+		return a, a.key(msg.String(), msg.Key().Text)
 	}
 	return a, nil
 }
 
 func (a *app) clamp() {
 	changes, pulls := a.rows()
+	a.project = max(0, min(a.project, len(a.projects)-1))
 	a.cursor = max(0, min(a.cursor, len(changes)+len(pulls)-1))
 }
 
-func (a *app) keyMain(msg tea.KeyPressMsg) tea.Cmd {
-	p := a.current()
-	changes, pulls := a.rows()
-	sel := a.selected()
+// input is the text being typed into, when there is one.
+func (a *app) input() *string {
+	switch {
+	case a.screen == screenNew && a.field == fieldName:
+		return &a.name
+	case a.screen == screenNew && a.field == fieldAbout:
+		return &a.about
+	case a.screen == screenFolder:
+		return &a.path
+	}
+	return nil
+}
+
+// typed is called when the text being typed into has changed.
+func (a *app) typed() {
+	if a.screen == screenFolder {
+		a.pick = 0
+		a.browse()
+	}
+}
+
+// click is the mouse pressed on something: a tab, a row, or a button.
+func (a *app) click(id string, twice bool) tea.Cmd {
+	kind, number, numbered := strings.Cut(id, ":")
+	n, _ := strconv.Atoi(number)
+	if !numbered {
+		return a.do(id)
+	}
 	a.message = ""
-	switch msg.String() {
-	case "q", "esc":
-		return tea.Quit
-	case "up", "k":
-		a.cursor = max(0, a.cursor-1)
-	case "down", "j":
-		a.cursor = min(len(changes)+len(pulls)-1, a.cursor+1)
-		a.cursor = max(0, a.cursor)
+	switch kind {
 	case "tab":
-		if len(a.projects) > 0 {
-			a.project, a.cursor = (a.project+1)%len(a.projects), 0
+		a.project, a.cursor = n, 0
+	case "row":
+		a.cursor = n
+		if twice {
+			return a.do("switch")
 		}
-	case "n":
-		if p == nil {
-			break
+	case "task":
+		a.field, a.task = fieldTasks, n
+		return a.do("new.toggle")
+	case "field":
+		a.field = n
+	case "entry":
+		a.pick = n
+		return a.do("folder.into")
+	}
+	return nil
+}
+
+// key is a key pressed; text is what it types, when it types something.
+func (a *app) key(key, text string) tea.Cmd {
+	// Whatever is being typed into takes the letters.
+	if s := a.input(); s != nil {
+		switch {
+		case key == "backspace":
+			if r := []rune(*s); len(r) > 0 {
+				*s = string(r[:len(r)-1])
+			}
+			a.typed()
+			return nil
+		case text != "":
+			*s += text
+			a.typed()
+			return nil
 		}
+	}
+	var keys map[string]string
+	switch a.screen {
+	case screenNew:
+		keys = map[string]string{"esc": "cancel", "shift+tab": "new.back", "tab": "new.next", "enter": "new.next"}
+		if a.field == fieldAbout {
+			keys["enter"] = "new.start"
+		}
+		if a.field == fieldTasks {
+			keys["up"], keys["k"], keys["down"], keys["j"] = "new.up", "new.up", "new.down", "new.down"
+			keys["space"], keys["x"] = "new.toggle", "new.toggle"
+		}
+	case screenOpen:
+		keys = map[string]string{"esc": "cancel", "q": "cancel", "enter": "open.confirm", "d": "open.draft", "r": "open.ready"}
+		for _, k := range []string{"up", "down", "left", "right", "tab", "j", "k", "space"} {
+			keys[k] = "open.other"
+		}
+	case screenFolder:
+		keys = map[string]string{"esc": "cancel", "enter": "folder.use", "tab": "folder.into", "right": "folder.into",
+			"up": "folder.prev", "down": "folder.next", "ctrl+w": "folder.up", "alt+backspace": "folder.up", "left": "folder.up"}
+	default:
+		keys = map[string]string{"q": "quit", "esc": "quit", "up": "up", "k": "up", "down": "down", "j": "down", "tab": "project",
+			"n": "new", "enter": "switch", "p": "open", "r": "ready", "t": "checks", "f": "folder"}
+	}
+	if id, ok := keys[key]; ok {
+		return a.do(id)
+	}
+	return nil
+}
+
+// can says why something cannot be done to the change the cursor is on, or
+// nothing when it can. The buttons that cannot be used are greyed out by it.
+func (a *app) can(id string) string {
+	p, sel := a.current(), a.selected()
+	if p == nil {
+		return "There is no project to do that in."
+	}
+	here := sel != nil && p.Checkouts[a.cfg.Machine] == sel.ID
+	switch id {
+	case "switch":
+		switch {
+		case sel == nil || sel.Kind != "branch":
+			return "Pick one of your changes to switch to."
+		case here:
+			return fmt.Sprintf("%s is already working on %q.", a.cfg.Machine, sel.Title)
+		}
+	case "open":
+		switch {
+		case sel == nil || sel.Kind != "branch":
+			return "Pick one of your changes to open a pull request for."
+		case sel.State != model.StateReady:
+			return "Not passed yet: " + strings.Join(notPassed(*sel), ", ")
+		}
+	case "ready":
+		if sel == nil || !sel.Draft {
+			return "Pick a draft pull request to mark ready."
+		}
+	case "checks":
+		switch {
+		case sel == nil || sel.Kind != "branch":
+			return "Pick one of your changes to run the checks for."
+		case !here:
+			return fmt.Sprintf("The checks run on the change %s is working on. Switch to %q first.", a.cfg.Machine, sel.Title)
+		}
+	}
+	return ""
+}
+
+// do is one thing the developer asked for, with a key or with the mouse.
+func (a *app) do(id string) tea.Cmd {
+	p := a.current()
+	a.message = ""
+	if id == "quit" {
+		return tea.Quit
+	}
+	if p == nil {
+		return nil
+	}
+	if a.message = a.can(id); a.message != "" {
+		return nil
+	}
+	sel := a.selected()
+	changes, pulls := a.rows()
+	switch id {
+	case "cancel":
+		a.screen = screenMain
+
+	// ---- Local development ----
+	case "up":
+		a.cursor = max(0, a.cursor-1)
+	case "down":
+		a.cursor = max(0, min(len(changes)+len(pulls)-1, a.cursor+1))
+	case "project":
+		a.project, a.cursor = (a.project+1)%len(a.projects), 0
+	case "new":
 		a.screen, a.field, a.task, a.name, a.about, a.picked, a.tasks = screenNew, fieldTasks, 0, "", "", map[string]bool{}, nil
 		for _, e := range p.Epics {
 			for _, f := range e.Features {
-				if f.Assignee == a.cfg.User && f.ItemID == "" && f.Status != "done" {
+				if f.AssignedTo(a.cfg.User) && f.ItemID == "" && f.Status != "done" {
 					a.tasks = append(a.tasks, task{f, e.Title})
 				}
 			}
@@ -243,46 +445,20 @@ func (a *app) keyMain(msg tea.KeyPressMsg) tea.Cmd {
 		if len(a.tasks) == 0 {
 			a.field = fieldName
 		}
-	case "enter":
-		if sel == nil || sel.Kind != "branch" {
-			break
-		}
-		if p.Checkouts[a.cfg.Machine] == sel.ID {
-			a.message = fmt.Sprintf("%s is already working on %q.", a.cfg.Machine, sel.Title)
-			break
-		}
-		id, title := sel.ID, sel.Title
-		return a.do(fmt.Sprintf("Switching to %q.", title), func() (model.ProjectView, error) {
-			return a.client.Checkout(p.ID, a.cfg.Machine, id)
+	case "switch":
+		itemID, title := sel.ID, sel.Title
+		return a.run(fmt.Sprintf("Switching to %q.", title), func() (model.ProjectView, error) {
+			return a.client.Checkout(p.ID, a.cfg.Machine, itemID)
 		})
-	case "p":
-		switch {
-		case sel == nil || sel.Kind != "branch":
-			a.message = "Pick one of your changes to open a pull request for."
-		case sel.State != model.StateReady:
-			a.message = "Not passed yet: " + strings.Join(notPassed(*sel), ", ")
-		default:
-			a.screen, a.opening, a.draft = screenOpen, *sel, false
-		}
-	case "r":
-		if sel == nil || !sel.Draft {
-			a.message = "Pick a draft pull request to mark ready."
-			break
-		}
-		id, ref := sel.ID, sel.Ref
-		return a.do(fmt.Sprintf("%s is ready to merge.", ref), func() (model.ProjectView, error) { return a.client.Ready(p.ID, id) })
-	case "t":
-		if sel == nil || sel.Kind != "branch" {
-			a.message = "Pick one of your changes to run the checks for."
-			break
-		}
-		if p.Checkouts[a.cfg.Machine] != sel.ID {
-			a.message = fmt.Sprintf("The checks run on the change %s is working on. Switch to %q first.", a.cfg.Machine, sel.Title)
-			break
-		}
+	case "open":
+		a.screen, a.opening, a.draft = screenOpen, *sel, false
+	case "ready":
+		itemID, ref := sel.ID, sel.Ref
+		return a.run(fmt.Sprintf("%s is ready to merge.", ref), func() (model.ProjectView, error) { return a.client.Ready(p.ID, itemID) })
+	case "checks":
 		it := *sel
 		// A check that waits is one the agent runs; so ask by making them wait.
-		return a.do("Running the checks again.", func() (v model.ProjectView, err error) {
+		return a.run("Running the checks again.", func() (v model.ProjectView, err error) {
 			for _, c := range it.Checks {
 				if c.Kind == model.KindSuite {
 					if v, err = a.client.Report(p.ID, it.ID, c.RequirementID, model.StatusWaiting, "", ""); err != nil {
@@ -292,8 +468,161 @@ func (a *app) keyMain(msg tea.KeyPressMsg) tea.Cmd {
 			}
 			return v, nil
 		})
+	case "folder":
+		a.screen, a.pick, a.alsoNew = screenFolder, 0, false
+		a.path = agent.ShortPath(filepath.Dir(a.cfg.Folder(p.ID))) + "/"
+		a.browse()
+
+	// ---- A new change ----
+	case "new.back":
+		a.field = max(a.field-1, 0)
+	case "new.next":
+		a.field = (a.field + 1) % (fieldAbout + 1)
+	case "new.up":
+		a.task = max(0, a.task-1)
+	case "new.down":
+		a.task = max(0, min(len(a.tasks)-1, a.task+1))
+	case "new.toggle":
+		if a.task < len(a.tasks) {
+			taskID := a.tasks[a.task].ID
+			a.picked[taskID] = !a.picked[taskID]
+		}
+	case "new.start":
+		if strings.TrimSpace(a.name) == "" {
+			a.message, a.field = "A change needs a name.", fieldName
+			break
+		}
+		change := model.Change{Name: a.name, About: a.about, Owner: a.cfg.User, Machine: a.cfg.Machine}
+		for _, t := range a.tasks {
+			if a.picked[t.ID] {
+				change.Features = append(change.Features, t.ID)
+			}
+		}
+		a.screen = screenMain
+		return a.run(fmt.Sprintf("Started %q.", strings.TrimSpace(a.name)), func() (model.ProjectView, error) { return a.client.Start(p.ID, change) })
+
+	// ---- Opening a pull request ----
+	case "open.other":
+		a.draft = !a.draft
+	case "open.draft":
+		a.draft = true
+	case "open.ready":
+		a.draft = false
+	case "open.confirm":
+		it, draft := a.opening, a.draft
+		a.screen = screenMain
+		ws := agent.Workspace{Dir: a.cfg.Folder(p.ID)}
+		say := fmt.Sprintf("Opened a pull request for %q.", it.Title)
+		if draft {
+			say = fmt.Sprintf("Opened a draft pull request for %q.", it.Title)
+		}
+		return a.run(say, func() (model.ProjectView, error) {
+			// The pull request is made of what GitHub has, so the branch goes there first.
+			if ws.Exists() {
+				if err := ws.Push(it.Ref); err != nil {
+					return model.ProjectView{}, err
+				}
+			}
+			return a.client.OpenPullRequest(p.ID, it.ID, draft)
+		})
+
+	// ---- The folder a project is kept in ----
+	case "folder.prev":
+		a.pick = max(0, a.pick-1)
+	case "folder.next":
+		a.pick = max(0, min(len(a.entries)-1, a.pick+1))
+	case "folder.into":
+		if a.pick < len(a.entries) {
+			a.path = agent.ShortPath(filepath.Join(a.base, a.entries[a.pick].name)) + "/"
+			a.pick = 0
+			a.browse()
+		}
+	case "folder.up":
+		a.path, a.pick = strings.TrimSuffix(agent.ShortPath(filepath.Dir(agent.ExpandPath(a.path))), "/")+"/", 0
+		a.browse()
+	case "folder.home":
+		a.path, a.pick = "~/", 0
+		a.browse()
+	case "folder.also":
+		a.alsoNew = !a.alsoNew
+	case "folder.use":
+		return a.useFolder(*p)
 	}
 	return nil
+}
+
+// browse lists the folders to click into for what is typed so far, and works
+// out where the project would end up. A path that is not there yet is taken
+// as the start of a name: the folders next to it that begin the same way are
+// the ones listed.
+func (a *app) browse() {
+	abs := agent.ExpandPath(a.path)
+	a.base, a.entries = abs, nil
+	start := ""
+	if info, err := os.Stat(abs); err != nil || !info.IsDir() {
+		a.base, start = filepath.Dir(abs), strings.ToLower(filepath.Base(abs))
+	}
+	found, _ := os.ReadDir(a.base)
+	for _, e := range found {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") != strings.HasPrefix(start, ".") || !strings.HasPrefix(strings.ToLower(name), start) {
+			continue
+		}
+		// A link to a folder is a folder too.
+		if info, err := os.Stat(filepath.Join(a.base, name)); err != nil || !info.IsDir() {
+			continue
+		}
+		a.entries = append(a.entries, folder{name, agent.Workspace{Dir: filepath.Join(a.base, name)}.Exists()})
+	}
+	a.pick = max(0, min(a.pick, len(a.entries)-1))
+	if p := a.current(); p != nil {
+		a.place, a.placeErr = a.cfg.Place(p.ID, p.Repo, abs)
+	}
+}
+
+// useFolder keeps the project in the folder that was picked.
+func (a *app) useFolder(p model.ProjectView) tea.Cmd {
+	a.browse() // the folders may have changed since the last key
+	pl, also, cfg := a.place, a.alsoNew, a.cfg
+	if a.placeErr != nil {
+		a.message = a.placeErr.Error()
+		return nil
+	}
+	to := agent.ShortPath(pl.Dir)
+	var say string
+	switch pl.How {
+	case agent.PlaceSame:
+		a.screen = screenMain
+		if !also {
+			a.message = fmt.Sprintf("%s is kept in %s already.", p.Name, to)
+			return nil
+		}
+	case agent.PlaceMove:
+		for _, it := range agent.Local(p, cfg.User) {
+			for _, c := range it.Checks {
+				if c.Status == model.StatusRunning {
+					a.message = "Checks are running in the folder. Move it when they are done."
+					return nil
+				}
+			}
+		}
+		say = fmt.Sprintf("Moved %s to %s.", p.Name, to)
+	case agent.PlaceAdopt:
+		say = fmt.Sprintf("%s is now worked on in %s.", p.Name, to)
+		if (agent.Workspace{Dir: pl.From}).Exists() {
+			say += fmt.Sprintf(" The folder in %s is left as it is.", agent.ShortPath(pl.From))
+		}
+	default:
+		say = fmt.Sprintf("%s is fetched into %s when you work on its first change.", p.Name, to)
+	}
+	if also {
+		say = strings.TrimSpace(say + fmt.Sprintf(" Projects with no folder yet are kept in %s too.", agent.ShortPath(filepath.Dir(pl.Dir))))
+	}
+	a.screen = screenMain
+	return func() tea.Msg {
+		cfg, err := cfg.Put(p.ID, pl, also)
+		return placedMsg{cfg, say, err}
+	}
 }
 
 func notPassed(it model.ItemView) []string {
@@ -304,326 +633,4 @@ func notPassed(it model.ItemView) []string {
 		}
 	}
 	return names
-}
-
-func (a *app) keyNew(msg tea.KeyPressMsg) tea.Cmd {
-	key := msg.String()
-	text := msg.Key().Text
-	edit := func(s *string) {
-		switch {
-		case key == "backspace":
-			if r := []rune(*s); len(r) > 0 {
-				*s = string(r[:len(r)-1])
-			}
-		case text != "":
-			*s += text
-		}
-	}
-	switch {
-	case key == "esc":
-		a.screen = screenMain
-	case key == "shift+tab":
-		a.field = max(a.field-1, 0)
-	case key == "tab" || (key == "enter" && a.field != fieldAbout):
-		a.field++
-		if a.field > fieldAbout {
-			a.field = fieldTasks
-		}
-	case key == "enter":
-		if strings.TrimSpace(a.name) == "" {
-			a.message, a.field = "A change needs a name.", fieldName
-			break
-		}
-		p := a.current()
-		change := model.Change{Name: a.name, About: a.about, Owner: a.cfg.User, Machine: a.cfg.Machine}
-		for _, t := range a.tasks {
-			if a.picked[t.ID] {
-				change.Features = append(change.Features, t.ID)
-			}
-		}
-		a.screen = screenMain
-		return a.do(fmt.Sprintf("Started %q.", strings.TrimSpace(a.name)), func() (model.ProjectView, error) { return a.client.Start(p.ID, change) })
-	case a.field == fieldTasks:
-		switch key {
-		case "up", "k":
-			a.task = max(0, a.task-1)
-		case "down", "j":
-			a.task = max(0, min(len(a.tasks)-1, a.task+1))
-		case "space", "x":
-			if a.task < len(a.tasks) {
-				id := a.tasks[a.task].ID
-				a.picked[id] = !a.picked[id]
-			}
-		}
-	case a.field == fieldName:
-		edit(&a.name)
-	case a.field == fieldAbout:
-		edit(&a.about)
-	}
-	return nil
-}
-
-func (a *app) keyOpen(msg tea.KeyPressMsg) tea.Cmd {
-	switch msg.String() {
-	case "esc", "q":
-		a.screen = screenMain
-	case "up", "down", "left", "right", "tab", "j", "k", "space":
-		a.draft = !a.draft
-	case "d":
-		a.draft = true
-	case "r":
-		a.draft = false
-	case "enter":
-		p, it, draft := a.current(), a.opening, a.draft
-		a.screen = screenMain
-		ws := (&agent.Agent{Config: a.cfg}).Workspace(p.ID)
-		say := fmt.Sprintf("Opened a pull request for %q.", it.Title)
-		if draft {
-			say = fmt.Sprintf("Opened a draft pull request for %q.", it.Title)
-		}
-		return a.do(say, func() (model.ProjectView, error) {
-			// The pull request is made of what GitHub has, so the branch goes there first.
-			if ws.Exists() {
-				if err := ws.Push(it.Ref); err != nil {
-					return model.ProjectView{}, err
-				}
-			}
-			return a.client.OpenPullRequest(p.ID, it.ID, draft)
-		})
-	}
-	return nil
-}
-
-// ---- Drawing ----
-
-var (
-	bold   = lipgloss.NewStyle().Bold(true)
-	faint  = lipgloss.NewStyle().Faint(true)
-	label  = lipgloss.NewStyle().Faint(true).Bold(true)
-	accent = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
-	colors = map[string]lipgloss.Style{
-		model.StatusPassed:  lipgloss.NewStyle().Foreground(lipgloss.Color("2")),
-		model.StatusFailed:  lipgloss.NewStyle().Foreground(lipgloss.Color("1")),
-		model.StatusRunning: lipgloss.NewStyle().Foreground(lipgloss.Color("3")),
-		model.StatusWaiting: lipgloss.NewStyle().Faint(true),
-		model.StateBlocked:  lipgloss.NewStyle().Foreground(lipgloss.Color("1")),
-		model.StateReady:    lipgloss.NewStyle().Foreground(lipgloss.Color("2")),
-	}
-	kindMark   = map[string]string{model.KindSuite: "T ", model.KindReview: "AI", model.KindApproval: "A "}
-	statusWord = map[string]string{model.StatusPassed: "Passed", model.StatusFailed: "Failed", model.StatusRunning: "Running", model.StatusWaiting: "Waiting"}
-)
-
-func (a *app) View() tea.View {
-	var b strings.Builder
-	switch {
-	case !a.loaded:
-		b.WriteString(a.header() + "\n\n" + faint.Render("Asking "+a.cfg.Server+" …") + "\n")
-	case a.current() == nil:
-		b.WriteString(a.header() + "\n\n" + fmt.Sprintf("%s has no access to any project on this server.", a.cfg.User) + "\n")
-	case a.screen == screenNew:
-		a.viewNew(&b)
-	case a.screen == screenOpen:
-		a.viewOpen(&b)
-	default:
-		a.viewMain(&b)
-	}
-	if a.message != "" {
-		b.WriteString("\n" + bold.Render(a.message) + "\n")
-	}
-	content := b.String()
-	if a.width > 0 {
-		content = lipgloss.NewStyle().MaxWidth(a.width).Render(content)
-	}
-	v := tea.NewView(content)
-	v.AltScreen = true
-	v.WindowTitle = "Sprintless"
-	return v
-}
-
-func (a *app) header() string {
-	return bold.Render("Sprintless") + faint.Render("  "+a.cfg.User+" on "+a.cfg.Machine+"  ·  "+a.cfg.Server)
-}
-
-func (a *app) viewMain(b *strings.Builder) {
-	p := a.current()
-	b.WriteString(a.header() + "\n")
-	var names []string
-	for i, x := range a.projects {
-		if i == a.project {
-			names = append(names, accent.Render(x.Name))
-		} else {
-			names = append(names, faint.Render(x.Name))
-		}
-	}
-	b.WriteString(label.Render("PROJECT  ") + strings.Join(names, faint.Render("  ·  ")) + faint.Render("   "+p.Repo) + "\n\n")
-	b.WriteString(label.Render("LOCAL DEVELOPMENT  ") + (&agent.Agent{Config: a.cfg}).Workspace(p.ID).Dir + "\n\n")
-
-	changes, pulls := a.rows()
-	here := p.Checkouts[a.cfg.Machine]
-	row := func(n int, it model.ItemView, extra string) {
-		cursor := "  "
-		title := fmt.Sprintf("%-28s", it.Title)
-		if n == a.cursor {
-			cursor, title = accent.Render("▸ "), bold.Render(title)
-		}
-		var refs []string
-		for _, f := range it.Features {
-			refs = append(refs, f.Ref)
-		}
-		meta := it.Ref
-		if len(refs) > 0 {
-			meta += " · " + strings.Join(refs, " ")
-		}
-		fmt.Fprintf(b, "%s%s %s  %s  %s\n", cursor, dot(it.State), title, faint.Render(fmt.Sprintf("%-30s", meta)), extra)
-	}
-
-	b.WriteString(label.Render("YOUR CHANGES") + "\n")
-	if len(changes) == 0 {
-		b.WriteString(faint.Render("  Nothing yet. Press n to start a change.") + "\n")
-	}
-	for n, it := range changes {
-		var extra []string
-		if it.ID == here {
-			extra = append(extra, colors[model.StatusPassed].Render("Working on"))
-			if it.Unsynced != "" {
-				extra = append(extra, colors[model.StatusRunning].Render("Not clean · "+it.Unsynced))
-			} else {
-				extra = append(extra, faint.Render("Clean"))
-			}
-		}
-		row(n, it, strings.Join(extra, "  "))
-	}
-
-	// The checks of the change the cursor is on; on a pull request, of the one being worked on.
-	shown := a.selected()
-	if shown == nil || shown.Kind != "branch" {
-		shown = nil
-		for i := range changes {
-			if changes[i].ID == here {
-				shown = &changes[i]
-			}
-		}
-	}
-	b.WriteString("\n" + label.Render("CHECKS BEFORE A PULL REQUEST"))
-	if shown != nil {
-		b.WriteString(faint.Render("  " + shown.Title))
-	}
-	b.WriteString("\n")
-	if shown == nil {
-		b.WriteString(faint.Render("  No change is checked out on "+a.cfg.Machine+".") + "\n")
-	} else {
-		for _, c := range shown.Checks {
-			name := c.Name
-			if c.Kind == model.KindSuite {
-				name = "make test-" + c.Name
-			}
-			fmt.Fprintf(b, "  %s %-24s %s  %s\n", faint.Render(kindMark[c.Kind]), name, colors[c.Status].Render(fmt.Sprintf("%-8s", statusWord[c.Status])), faint.Render(c.Summary))
-			if c.Status == model.StatusFailed && c.Log != "" {
-				lines := strings.Split(c.Log, "\n")
-				for _, line := range lines[max(0, len(lines)-6):] {
-					b.WriteString(faint.Render("       "+line) + "\n")
-				}
-			}
-		}
-		if len(shown.Checks) == 0 {
-			b.WriteString(faint.Render("  None.") + "\n")
-		}
-	}
-
-	b.WriteString("\n" + label.Render("YOUR PULL REQUESTS") + "\n")
-	if len(pulls) == 0 {
-		b.WriteString(faint.Render("  None open.") + "\n")
-	}
-	for n, it := range pulls {
-		where := ""
-		for _, s := range p.Steps {
-			if s.Kind == model.StepGate && s.ID == it.Gate {
-				where = s.Name
-			}
-		}
-		extra := faint.Render(where)
-		if it.Draft {
-			extra += "  " + bold.Render("Draft")
-		}
-		row(len(changes)+n, it, extra)
-	}
-
-	if note := a.notes.get(); note != "" {
-		b.WriteString("\n" + faint.Render("Agent: "+note) + "\n")
-	}
-	b.WriteString("\n" + faint.Render("n new change · enter switch to · t run checks · p open pull request · r mark ready · tab project · q quit") + "\n")
-	b.WriteString(faint.Render("The agent runs in "+a.agent+".") + "\n")
-}
-
-func dot(state string) string {
-	style, ok := colors[state]
-	if !ok {
-		style = faint
-	}
-	return style.Render("●")
-}
-
-func (a *app) viewNew(b *strings.Builder) {
-	p := a.current()
-	b.WriteString(a.header() + "\n\n" + bold.Render("New change") + faint.Render("  in "+p.Name) + "\n\n")
-	head := func(field int, text string) string {
-		if a.field == field {
-			return accent.Render(text)
-		}
-		return label.Render(text)
-	}
-	b.WriteString(head(fieldTasks, "TASKS ASSIGNED TO YOU") + faint.Render("  from GitHub · space puts one in the change") + "\n")
-	if len(a.tasks) == 0 {
-		b.WriteString(faint.Render("  No tasks are assigned to you.") + "\n")
-	}
-	for i, t := range a.tasks {
-		cursor, box := "  ", "[ ]"
-		if a.field == fieldTasks && i == a.task {
-			cursor = accent.Render("▸ ")
-		}
-		if a.picked[t.ID] {
-			box = colors[model.StatusPassed].Render("[x]")
-		}
-		fmt.Fprintf(b, "%s%s %-6s %-36s %s\n", cursor, box, t.Ref, t.Title, faint.Render(t.epic))
-	}
-	input := func(field int, value, placeholder string) string {
-		switch {
-		case a.field == field:
-			return value + accent.Render("▏")
-		case value == "":
-			return faint.Render(placeholder)
-		}
-		return value
-	}
-	b.WriteString("\n" + head(fieldName, "NAME") + "\n  " + input(fieldName, a.name, "Gift card balance") + "\n")
-	b.WriteString(faint.Render("  It keeps this name all the way to production, and becomes a branch on "+a.cfg.Machine+".") + "\n")
-	b.WriteString("\n" + head(fieldAbout, "DESCRIPTION") + "\n  " + input(fieldAbout, a.about, "What this change does, in a sentence or two.") + "\n")
-	b.WriteString("\n" + faint.Render("tab next · shift+tab back · enter on the description starts the change · esc cancel") + "\n")
-}
-
-func (a *app) viewOpen(b *strings.Builder) {
-	it := a.opening
-	b.WriteString(a.header() + "\n\n" + bold.Render("Open pull request") + "\n\n")
-	b.WriteString("  " + bold.Render(it.Title) + faint.Render("  "+it.Ref))
-	if len(it.Features) > 0 {
-		var refs []string
-		for _, f := range it.Features {
-			refs = append(refs, f.Ref)
-		}
-		b.WriteString(faint.Render("  closes " + strings.Join(refs, " ")))
-	}
-	b.WriteString("\n\n")
-	choice := func(on bool, title, text string) {
-		mark := "( ) "
-		if on {
-			mark, title = accent.Render("(•) "), bold.Render(title)
-		}
-		b.WriteString("  " + mark + title + "\n      " + faint.Render(text) + "\n")
-	}
-	choice(!a.draft, "Ready to merge", "It is merged by itself as soon as everything in the next gate is met.")
-	choice(a.draft, "Draft", "It stays in Sprintless: tested and previewed, and a pull request on GitHub once you mark it ready.")
-	if it.Unsynced != "" {
-		b.WriteString("\n  " + colors[model.StatusRunning].Render(a.cfg.Machine+" is not clean: "+it.Unsynced+".") + "\n  Only what is committed goes into the pull request.\n")
-	}
-	b.WriteString("\n" + faint.Render("↑↓ choose · enter open the pull request · esc cancel") + "\n")
 }
