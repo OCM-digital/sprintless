@@ -626,9 +626,9 @@ code.catalog-command { font-family: var(--mono); }
    left corner and partly outside it. */
 main:has(> #front:not([hidden])) { position: relative; }
 main:has(> #front:not([hidden]))::before {
-  content: ""; position: absolute; top: -3vw; left: -9vw; z-index: 0; pointer-events: none;
-  width: max(62vw, 620px); aspect-ratio: 1862 / 845; opacity: 0.2;
-  background: url(/track.webp) left top / contain no-repeat;
+  /* It fills the page and is cut off at its edges, so it never adds a scrollbar. */
+  content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none; opacity: 0.1;
+  background: url(/track.webp) -18vw -6vw / max(124vw, 1240px) auto no-repeat;
 }
 #front { position: relative; z-index: 1; }
 .page .section-head { justify-content: space-between; margin-bottom: 16px; }
@@ -792,7 +792,7 @@ main:has(> #front:not([hidden]))::before {
 .my-task-about { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .my-task-rest { color: var(--muted); font-size: 0.85rem; }
 .my-task .primary:disabled { opacity: 0.45; cursor: default; }
-.no-tasks { color: var(--muted); border: 1px dashed var(--line); border-radius: 10px; padding: 16px; margin: 0; }
+.no-tasks { color: var(--muted); background: var(--surface); border: 1px dashed var(--line); border-radius: 10px; padding: 16px; margin: 0; }
 .page .projects-head { margin-top: 36px; }
 
 /* A new environment */

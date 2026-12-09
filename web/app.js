@@ -1586,7 +1586,8 @@ function openAddProject() {
         h("small", {}, text),
         h("span", { class: "way-arrow", "aria-hidden": "true" }, "›")
       );
-    const projects = visible();
+    // The ones that are open have a tab already, so they are left out here.
+    const projects = visible().filter((p) => !state.open.includes(p.id));
     return page("Projects", null, () => {}, [
       projects.length
         ? h(
@@ -1605,11 +1606,11 @@ function openAddProject() {
                   },
                 },
                 h("span", { class: "pick-name" }, p.name),
-                h("span", { class: "pick-about" }, [p.repo, state.open.includes(p.id) && "Open"].filter(Boolean).join(" · "))
+                h("span", { class: "pick-about" }, p.repo)
               )
             )
           )
-        : h("p", { class: "form-note" }, "No projects yet."),
+        : h("p", { class: "form-note" }, visible().length ? "No unopened projects." : "No projects yet."),
       can.add() && [
         h("div", { class: "form-label add-label" }, "Add a project"),
         way("A repository you already have", `Bring one of ${org}'s repositories under Sprintless.`, existing),
