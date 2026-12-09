@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/OCM-digital/sprintless/internal/model"
+	"github.com/OCM-digital/sprintless/internal/netlify"
 	"github.com/OCM-digital/sprintless/web"
 )
 
@@ -120,7 +121,10 @@ func New(store *model.Store, login *Login) http.Handler {
 		if len(key) > 8 {
 			ending = key[len(key)-4:]
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"anthropicKey": map[string]any{"set": key != "", "ending": ending}})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"anthropicKey": map[string]any{"set": key != "", "ending": ending},
+			"netlify":      store.NetlifyAccounts(),
+		})
 	}
 	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) {
 		if may(w, r) {
@@ -136,6 +140,65 @@ func New(store *model.Store, login *Login) http.Handler {
 		}
 		store.SetAnthropicKey(body.Key)
 		settings(w)
+	})
+
+	// An administrator adds an account on Netlify, with a token Sprintless
+	// acts there with, and takes one away again.
+	mux.HandleFunc("POST /api/settings/netlify", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Name  string `json:"name"`
+			Token string `json:"token"`
+		}
+		if !may(w, r) || !readJSON(w, r, &body) {
+			return
+		}
+		if err := store.AddNetlify(body.Name, body.Token); err != nil {
+			writeError(w, err)
+			return
+		}
+		settings(w)
+	})
+	mux.HandleFunc("DELETE /api/settings/netlify/{account}", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r) {
+			return
+		}
+		if err := store.RemoveNetlify(r.PathValue("account")); err != nil {
+			writeError(w, err)
+			return
+		}
+		settings(w)
+	})
+
+	// What a subsite can be put on: the accounts on Netlify, by name only,
+	// and the sites in one, with whether each is ready to host subsites.
+	mux.HandleFunc("GET /api/netlify", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r, model.RoleDevOps) {
+			return
+		}
+		accounts := store.NetlifyAccounts()
+		for i := range accounts {
+			accounts[i].Ending = ""
+		}
+		writeJSON(w, http.StatusOK, accounts)
+	})
+	mux.HandleFunc("GET /api/netlify/{account}/sites", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r, model.RoleDevOps) {
+			return
+		}
+		sites, err := store.HostSites(r.PathValue("account"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, sites)
+	})
+
+	// What a site on Netlify needs to host subsites: an edge function, put
+	// in its repository once.
+	mux.HandleFunc("GET /netlify/sprintless-subsites.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="sprintless-subsites.js"`)
+		w.Write(netlify.EdgeFunction)
 	})
 
 	// A project is only shown to people with access to its repository.
@@ -306,6 +369,40 @@ func New(store *model.Store, login *Login) http.Handler {
 		reply(w)(store.Add(r.PathValue("project"), model.Requirement{
 			Kind: body.Kind, Name: body.Name, Detail: body.Detail, Duration: body.Duration, Role: body.Role, User: body.User,
 		}))
+	})
+
+	// What Sprintless knows how to test: the technologies, and the tests it
+	// comes with for each and for any project.
+	mux.HandleFunc("GET /api/catalog", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"techs": model.Techs, "tests": model.Catalog})
+	})
+
+	// Say what a project is made of.
+	mux.HandleFunc("PUT /api/projects/{project}/tech", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r, model.RoleDeveloper, model.RoleDevOps) {
+			return
+		}
+		var body struct {
+			Tech []string `json:"tech"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+		reply(w)(store.SetTech(r.PathValue("project"), body.Tech))
+	})
+
+	// Give a project one of the tests Sprintless comes with.
+	mux.HandleFunc("POST /api/projects/{project}/catalog", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r, model.RoleDeveloper, model.RoleDevOps) {
+			return
+		}
+		var body struct {
+			ID string `json:"id"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+		reply(w)(store.AddFromCatalog(r.PathValue("project"), body.ID))
 	})
 
 	mux.HandleFunc("DELETE /api/projects/{project}/requirements/{requirement}", func(w http.ResponseWriter, r *http.Request) {

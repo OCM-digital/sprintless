@@ -15,13 +15,14 @@
     <span class="tagline">Gates, not sprints.</span>
   </a>
   <div class="top-right">
-    <select id="projects" class="project-picker" aria-label="Project"></select>
     <span class="demo" title="Nothing here is connected to a real repository yet" hidden>Demo data</span>
+    <nav id="projects" class="project-tabs" aria-label="Open projects"></nav>
     <span id="me" class="me"></span>
   </div>
 </header>
 
 <section id="signin" class="signin" hidden>
+  <img class="signin-intro" src="/intro.jpg" width="1862" height="845" alt="Sprintless. Gates over sprints. Human judgment where it matters, over rituals on a calendar.">
   <h1>Sign in to Sprintless</h1>
   <p id="signin-note" class="muted"></p>
   <a class="signin-button" href="/auth/github/login">Sign in with GitHub</a>
@@ -45,9 +46,9 @@
       <div id="minimap" class="minimap" hidden></div>
       <div id="tray-wrap" class="tray-wrap">
         <div class="tray-head">
-          <h2>Not in a gate</h2>
+          <h2>Tests not in pipeline</h2>
           <span class="tray-hint">
-            Every test in the Makefile can be run by hand. Drag one to a gate to make it required there.
+            Every test here can be run by hand. Drag one to a gate to make it required there.
             <span class="legend">
               <span><b class="card-kind suite">T</b> Test</span>
               <span><b class="card-kind review">AI</b> AI review</span>
@@ -69,6 +70,8 @@
     </div>
     <div id="epics" class="epics"></div>
   </div>
+
+  <div id="view-tech" class="tech" hidden></div>
 </main>
 
 <dialog id="dialog" class="dialog"></dialog>

@@ -2,7 +2,9 @@ package model
 
 import (
 	"errors"
+	"slices"
 	"testing"
+	"time"
 )
 
 func item(t *testing.T, v ProjectView, id string) ItemView {
@@ -578,5 +580,22 @@ func TestWriteRequirement(t *testing.T) {
 	}
 	if v, _ = s.CreateIssue("webshop", NewIssue{Title: "Another"}); len(v.Epics[len(v.Epics)-1].Features) != 2 {
 		t.Errorf("the second one did not land beside the first")
+	}
+}
+
+// A machine is online once its tool has been heard from, and only that one.
+func TestOnline(t *testing.T) {
+	s := NewDemoStore()
+	s.Demo = false
+	if on := s.People()[0].Online; len(on) != 0 {
+		t.Fatalf("online before any machine was heard from: %v", on)
+	}
+	people, err := s.AddMachine("Anna", "anna-workstation")
+	if err != nil || !slices.Equal(people[0].Online, []string{"anna-workstation"}) {
+		t.Fatalf("online after anna-workstation was heard from: %v, %v", people[0].Online, err)
+	}
+	s.heard["anna-workstation"] = time.Now().Add(-2 * onlineFor)
+	if on := s.People()[0].Online; len(on) != 0 {
+		t.Fatalf("still online long after it was last heard from: %v", on)
 	}
 }

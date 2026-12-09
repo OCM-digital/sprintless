@@ -190,14 +190,21 @@ func (w Workspace) Push(branch string) error {
 }
 
 // RunSuite runs `make test-<name>` and tells how it went: a line for people
-// and what it printed, the end of it when that is long.
-func (w Workspace) RunSuite(ctx context.Context, name string) (passed bool, summary, log string) {
+// and what it printed, the end of it when that is long. A test Sprintless
+// comes with has a command of its own, which is run when the Makefile has no
+// such target: a project that writes one has the say over how it is tested.
+func (w Workspace) RunSuite(ctx context.Context, name, command string) (passed bool, summary, log string) {
 	target := "test-" + name
+	run := exec.CommandContext(ctx, "make", "-C", w.Dir, "--no-print-directory", target)
 	if err := exec.CommandContext(ctx, "make", "-C", w.Dir, "--dry-run", target).Run(); err != nil {
-		return false, "The Makefile has no " + target + " target", ""
+		if command == "" {
+			return false, "The Makefile has no " + target + " target", ""
+		}
+		run = exec.CommandContext(ctx, "sh", "-c", command)
+		run.Dir = w.Dir
 	}
 	began := time.Now()
-	out, err := exec.CommandContext(ctx, "make", "-C", w.Dir, "--no-print-directory", target).CombinedOutput()
+	out, err := run.CombinedOutput()
 	took := time.Since(began).Round(10 * time.Millisecond)
 	if took > 10*time.Second {
 		took = took.Round(time.Second)

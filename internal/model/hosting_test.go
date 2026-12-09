@@ -1,0 +1,167 @@
+package model
+
+import (
+	"errors"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+// fakeHosting is a Netlify with one account's sites in it.
+type fakeHosting struct {
+	sites   map[string]HostSite
+	pages   map[string]bool              // the addresses that answer already
+	made    []string                     // the subsites made: name, repository, branch and path
+	routes  map[string]map[string]string // per host site, what it was last told
+	refuse  error                        // what the token is met with
+	routing error                        // what handing paths over is met with
+}
+
+func (f *fakeHosting) Sites(token string) ([]HostSite, error) {
+	sites := []HostSite{}
+	for _, s := range f.sites {
+		sites = append(sites, s)
+	}
+	return sites, f.refuse
+}
+
+func (f *fakeHosting) Site(token, id string) (HostSite, error) {
+	s, ok := f.sites[id]
+	if !ok {
+		return HostSite{}, ErrNotFound
+	}
+	return s, nil
+}
+
+func (f *fakeHosting) Answers(address string) (bool, error) { return f.pages[address], nil }
+
+func (f *fakeHosting) CreateSubsite(token string, host HostSite, name, repo, branch, path string) (HostSite, error) {
+	f.made = append(f.made, name+" "+repo+" "+branch+" "+path)
+	return HostSite{ID: "id-" + name, Name: name, URL: "https://" + name + ".netlify.app"}, nil
+}
+
+func (f *fakeHosting) SetRoutes(token, siteID string, routes map[string]string) error {
+	if f.routing != nil {
+		return f.routing
+	}
+	if f.routes == nil {
+		f.routes = map[string]map[string]string{}
+	}
+	f.routes[siteID] = routes
+	return nil
+}
+
+// A subsite gets a site of its own on Netlify, and the site that hosts it
+// hands the path over; taking it out of the pipeline takes the path back.
+func TestNetlifySubsite(t *testing.T) {
+	forge := &fakeForge{}
+	hosting := &fakeHosting{
+		sites: map[string]HostSite{
+			"main":  {ID: "main", Name: "acme", URL: "https://acme.example", Ready: true, Installation: 7, Repo: "org/website", AccountSlug: "acme"},
+			"plain": {ID: "plain", Name: "plain", URL: "https://plain.example", Installation: 7},
+		},
+		pages: map[string]bool{"https://acme.example/about": true},
+	}
+	path := filepath.Join(t.TempDir(), "state.json")
+	s, err := OpenStore(path, forge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Hosting = hosting
+	for _, name := range []string{"podcast", "shop"} {
+		snap := Snapshot{ID: name, Name: name, Repo: "org/" + name, Members: []string{"anna"}, Suites: []string{"unit"}, Commands: []string{"setup", "up", "package"}}
+		s.Apply([]string{"anna"}, []Repository{{Name: "podcast"}, {Name: "shop"}}, []Snapshot{snap})
+	}
+	if len(s.Projects()) != 2 {
+		t.Fatalf("the projects were not added: %+v", s.Projects())
+	}
+
+	// A token Netlify does not take is never kept.
+	hosting.refuse = errors.New("no")
+	if err := s.AddNetlify("Acme", "nfp_wrong"); err == nil || len(s.NetlifyAccounts()) != 0 {
+		t.Fatalf("a token that does not work was kept: %v", err)
+	}
+	hosting.refuse = nil
+	if err := s.AddNetlify("Acme", "nfp_0123456789"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.NetlifyAccounts(); len(got) != 1 || got[0].ID != "acme" || got[0].Ending != "6789" {
+		t.Fatalf("the account: %+v", got)
+	}
+
+	env := Environment{Kind: EnvNetlifySubsite, Name: "Production", Branch: "release", Netlify: "acme", Site: "main", Path: "/podcast"}
+	for what, e := range map[string]Environment{
+		"an account nobody added":       {Kind: env.Kind, Name: "Production", Branch: "release", Netlify: "other", Site: "main", Path: "/podcast"},
+		"a site that is not ready":      {Kind: env.Kind, Name: "Production", Branch: "release", Netlify: "acme", Site: "plain", Path: "/podcast"},
+		"a path of two parts":           {Kind: env.Kind, Name: "Production", Branch: "release", Netlify: "acme", Site: "main", Path: "/pod/cast"},
+		"a path the site has a page at": {Kind: env.Kind, Name: "Production", Branch: "release", Netlify: "acme", Site: "main", Path: "/about"},
+	} {
+		if _, err := s.AddEnvironment("podcast", e); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s was taken: %v", what, err)
+		}
+	}
+	if len(forge.branches) != 0 || len(hosting.made) != 0 {
+		t.Fatalf("something was made for an environment that was refused: %v %v", forge.branches, hosting.made)
+	}
+
+	// Typed without its slash, the path is the same.
+	env.Path = "podcast"
+	v, err := s.AddEnvironment("podcast", env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := v.Steps[len(v.Steps)-1]
+	want := &Subsite{Netlify: "acme", Host: "main", HostName: "acme", Path: "/podcast", Site: "id-acme-podcast", Target: "https://acme-podcast.netlify.app"}
+	if last.URL != "acme.example/podcast" || last.Branch != "release" || !reflect.DeepEqual(last.Subsite, want) {
+		t.Errorf("the environment: %+v %+v", last, last.Subsite)
+	}
+	if !reflect.DeepEqual(hosting.made, []string{"acme-podcast org/podcast release /podcast"}) {
+		t.Errorf("the site that was made: %v", hosting.made)
+	}
+	if !reflect.DeepEqual(hosting.routes["main"], map[string]string{"/podcast": "https://acme-podcast.netlify.app"}) {
+		t.Errorf("the paths handed over: %v", hosting.routes)
+	}
+
+	// The path is taken now, also for another project.
+	if _, err := s.AddEnvironment("shop", Environment{Kind: env.Kind, Name: "Production", Branch: "release", Netlify: "acme", Site: "main", Path: "/podcast"}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a path was handed to two subsites: %v", err)
+	}
+	if _, err := s.AddEnvironment("shop", Environment{Kind: env.Kind, Name: "Production", Branch: "release", Netlify: "acme", Site: "main", Path: "/shop"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(hosting.routes["main"]) != 2 {
+		t.Errorf("the second subsite took the place of the first: %v", hosting.routes)
+	}
+
+	// An account a subsite is on stays, and the token is kept between runs.
+	if err := s.RemoveNetlify("acme"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("an account in use was removed: %v", err)
+	}
+	again, err := OpenStore(path, forge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again.Hosting = hosting
+	if got := again.NetlifyAccounts(); len(got) != 1 || got[0].Ending != "6789" {
+		t.Errorf("the account was not kept: %+v", got)
+	}
+
+	// When Netlify will not take the paths back, the environment stays.
+	hosting.routing = errors.New("down")
+	if _, err := s.RemoveEnvironment("podcast", "production"); err == nil {
+		t.Error("the environment was taken out though its path was not taken back")
+	}
+	hosting.routing = nil
+	if _, err := s.RemoveEnvironment("podcast", "production"); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(hosting.routes["main"], map[string]string{"/shop": "https://acme-shop.netlify.app"}) {
+		t.Errorf("the paths after one was taken back: %v", hosting.routes)
+	}
+	if _, err := s.RemoveEnvironment("shop", "production"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveNetlify("acme"); err != nil {
+		t.Errorf("an account nothing is on could not be removed: %v", err)
+	}
+}

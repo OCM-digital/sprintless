@@ -1,11 +1,6 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.png">
-    <img src="docs/logo-light.png" alt="Sprintless" width="340">
-  </picture>
+  <img src="web/intro.jpg" alt="Sprintless. Gates over sprints. Human judgment where it matters, over rituals on a calendar." width="100%">
 </p>
-
-<h3 align="center">Gates over sprints.<br>Human judgment where it matters, over rituals on a calendar.</h3>
 
 <p align="center">
   The pipeline for teams that build with AI. Open source, MIT, one binary on your own server.
@@ -100,9 +95,12 @@ Sprintless is an early prototype. This is what works and what does not:
 | The terminal UI | Setting the GitHub App up from the website |
 | Signing in with GitHub through the server's own GitHub App | Making a project ready for Sprintless with one click |
 | Adding a repository as a project, or a new one from a template; a template comes built in | Roles carried over to GitHub |
-| Roles handed out by an administrator | Anything that uses the Anthropic API key |
+| Roles handed out by an administrator | AI reviews other than the one below |
 | Environments deployed from a branch (Netlify, Vercel), released when their gate is met | Other kinds of environment |
+| Netlify subsites: a project served under a path of another site, set up from Sprintless | |
 | Approvals asked of a role or of one person, listed as your tasks on the front page | |
+| A Tech page per project: what it is made of, and tests that come with Sprintless for that, added with a click | Tests that drive the running site in a browser |
+| The AI review "Check changes against requirements": Claude holds a change's diff up against the issues it covers, on the Sprintless server | |
 
 The plan is in [docs/feature-list.html](docs/feature-list.html).
 
@@ -221,13 +219,44 @@ mise exec -- go run ./cmd/sprintless server -org your-org
 - On the administration page, an administrator hands out the roles
   (developer, DevOps, product owner, administrator) and sets the Anthropic API
   key. Someone with no role can look but not act.
-- The pipeline, the changes, their results, the roles and the key are kept in
-  `sprintless-<org>.json`, which only the user running the server can read.
+- The pipeline, the changes, their results, the roles, the key and the tokens
+  for Netlify are kept in `sprintless-<org>.json`, which only the user running
+  the server can read.
 - Without an app the server takes a personal token in `GITHUB_TOKEN`, as in
   `GITHUB_TOKEN=$(gh auth token)`. Then nobody signs in, so keep it on your
   own machine.
 
 Use a test organization for now. Sprintless opens and merges real pull requests.
+
+## Netlify subsites
+
+A subsite is a project with a site of its own on Netlify that is served under
+a path of another site there: the repository `podcast` at
+`example.com/podcast`, while `example.com` is built from another repository
+and is not deployed again when a subsite comes or goes.
+
+- An administrator adds the account on Netlify on the administration page,
+  with a personal access token made there.
+- The site that hosts subsites is made ready once: run
+  `npm install @netlify/blobs` in its repository, add
+  [sprintless-subsites.js](internal/netlify/sprintless-subsites.js) as
+  `netlify/edge-functions/sprintless-subsites.js`, and deploy it. The server
+  hands the file out at `/netlify/sprintless-subsites.js`. The site must be
+  built from GitHub through Netlify's app there.
+- In the project's pipeline, someone with the DevOps role adds an environment
+  of the kind Netlify subsite: the site to be served under, the path and the
+  branch to deploy from. Sprintless makes the branch and the subsite's own
+  site on Netlify, built from that branch, and has the other site hand the
+  path over within a minute. A path the site has a page at is refused.
+- The subsite's build is told its path in `BASE_PATH`, and has to put its
+  pages and files under it; in Next.js that is `basePath`. The template that
+  comes with Sprintless does.
+- A change is released to it like to any environment deployed from a branch,
+  and Netlify shows each pull request on an address of its own.
+- Taking the environment out of the pipeline gives the path back. The
+  subsite's site on Netlify is left as it is.
+
+This has been tried against a stand-in for Netlify, not against Netlify itself.
 
 ## The project contract
 

@@ -39,6 +39,17 @@ func (a *Agent) Workspace(projectID string) Workspace {
 
 // Run looks at the server and the folders every other second until ctx ends.
 func (a *Agent) Run(ctx context.Context) {
+	// Checks can take minutes, so the machine says it is there on its own.
+	go func(user, machine string) {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+				a.Client.AddMachine(user, machine)
+			}
+		}
+	}(a.Config.User, a.Config.Machine)
 	failing := false
 	for {
 		// A server that was started again may have forgotten this machine.
@@ -237,7 +248,11 @@ func (a *Agent) check(ctx context.Context, p model.ProjectView, ws Workspace, it
 			return err
 		}
 		runCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
-		passed, summary, log := ws.RunSuite(runCtx, c.Name)
+		// A test Sprintless comes with is run the way this binary knows it,
+		// not the way the server says, so the server cannot have a machine
+		// run whatever it likes.
+		entry, _ := model.CatalogEntry(c.Catalog)
+		passed, summary, log := ws.RunSuite(runCtx, c.Name, entry.Command)
 		cancel()
 		status := model.StatusFailed
 		if passed {

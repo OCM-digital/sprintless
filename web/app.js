@@ -30,6 +30,7 @@ const state = {
   people: [], // everyone, with their machines
   user: null,
   machines: load("sprintless.machines", {}), // the machine each person is sitting at
+  open: load("sprintless.open", []), // the projects that have a tab in the top bar
   itemId: null, // the item whose results are shown on the pipeline
   drag: null, // what is being dragged: {id, kind}, kind being a requirement kind or "action"
 };
@@ -60,7 +61,7 @@ const CONTRACT = [
 ];
 // The topic a template repository carries on GitHub when it is made for Sprintless.
 const TEMPLATE_TOPIC = "sprintless-template";
-const TABS = { pipeline: "Pipeline", requirements: "Requirements" };
+const TABS = { pipeline: "Pipeline", requirements: "Requirements", tech: "Tech" };
 const FEATURE_STATUS = { todo: ["waiting", "To do"], doing: ["running", "In progress"], done: ["passed", "Done"] };
 const STATUS_LABEL = { passed: "Passed", failed: "Failed", running: "Running", waiting: "Waiting" };
 
@@ -143,6 +144,8 @@ const project = () => state.projects.find((p) => p.id === state.projectId);
 // A developer can have several machines; machine() is the one they are at.
 const myMachines = () => state.people.find((x) => x.name === state.user)?.machines ?? [];
 const machine = () => (myMachines().includes(state.machines[state.user]) ? state.machines[state.user] : myMachines()[0]);
+// A machine is online while the sprintless tool on it keeps telling the server so.
+const online = (m) => Boolean(state.people.find((x) => x.name === state.user)?.online?.includes(m));
 const selectedItem = () => project().items.find((i) => i.id === state.itemId);
 
 const gates = (p) => p.steps.filter((s) => s.kind === "gate");
@@ -219,6 +222,8 @@ function card(req, check, where = "gate") {
   const movable = can.pipeline() || (where !== "gate" && can.local());
   const removable = inTray ? can.pipeline() : movable;
   const editable = req.kind === "approval" && can.pipeline();
+  // Runs are kept of tests, and of the reviews Sprintless carries out itself.
+  const kept = req.kind === "suite" || (req.kind === "review" && req.catalog);
   // A suite that a merged change added, and nobody has put in a gate yet.
   const addedBy = req.addedBy && project().items.find((i) => i.id === req.addedBy);
   const el = h(
@@ -229,8 +234,8 @@ function card(req, check, where = "gate") {
       "data-req": req.id,
       // A test opens on how it went the latest times it ran, an approval on
       // who gives it.
-      title: req.kind === "suite" ? "See the latest runs" : editable ? "Change who approves" : null,
-      onclick: req.kind === "suite" ? (e) => e.target.closest("button") || openRuns(req) : editable ? (e) => e.target.closest("button") || openForm("approval", req) : null,
+      title: kept ? "See the latest runs" : editable ? "Change who approves" : null,
+      onclick: kept ? (e) => e.target.closest("button") || openRuns(req) : editable ? (e) => e.target.closest("button") || openForm("approval", req) : null,
       ondragstart: (e) => startDrag(el, e, { id: req.id, kind: req.kind }),
       ondragend: () => endDrag(el),
     },
@@ -255,7 +260,9 @@ function card(req, check, where = "gate") {
     )
   );
   if (req.kind === "suite") {
-    el.append(h("div", { class: "card-detail" }, `make test-${req.name}`, req.duration ? ` · ${req.duration}` : ""));
+    // A test Sprintless comes with needs no target in the Makefile.
+    const how = req.catalog ? h("span", { title: `Comes with Sprintless. A test-${req.name} target in the Makefile takes its place.` }, req.detail) : `make test-${req.name}`;
+    el.append(h("div", { class: "card-detail" }, how, req.duration ? ` · ${req.duration}` : ""));
   } else if (req.kind === "approval") {
     el.append(h("div", { class: "card-detail", title: req.user ? `Only ${req.user} can give it` : `Anyone with the role ${approver(req)} can give it` }, `Approves: ${approver(req)}`));
   } else if (req.detail) {
@@ -267,6 +274,8 @@ function card(req, check, where = "gate") {
         "div",
         { class: "card-status" },
         pill(check.status, STATUS_LABEL[check.status]),
+        // What an AI review found, in the line it gives.
+        req.kind === "review" && check.summary && h("span", { class: "card-summary", title: check.summary }, check.summary),
         req.kind === "approval" &&
           check.status === "waiting" &&
           mayApprove(check) &&
@@ -333,7 +342,11 @@ function environmentEl(step, column) {
     step.detail && h("span", { class: "env-url" }, step.detail),
     step.version && h("span", { class: "env-version", title: step.branch ? `The commit the branch ${step.branch} is at` : null }, step.version),
     (step.branch || step.url) &&
-      h("span", { class: "env-url", title: step.branch ? `Deployed from the branch ${step.branch}` : null }, [step.branch && `Branch ${step.branch}`, step.url].filter(Boolean).join(" · "))
+      h(
+        "span",
+        { class: "env-url", title: step.subsite ? `A subsite of ${step.subsite.hostName} on Netlify, deployed from the branch ${step.branch}` : step.branch ? `Deployed from the branch ${step.branch}` : null },
+        [step.branch && `Branch ${step.branch}`, step.url].filter(Boolean).join(" · ")
+      )
   );
 }
 
@@ -434,6 +447,74 @@ function itemEl(i) {
   );
 }
 
+// lamp is lit while the machine's sprintless tool answers.
+const lamp = (m) =>
+  h("span", {
+    class: `lamp${online(m) ? " on" : ""}`,
+    role: "img",
+    "aria-label": online(m) ? "Online" : "Offline",
+    title: online(m) ? `${m} is online` : `${m} is offline: sprintless is not running on it`,
+  });
+
+// devEnvPicker chooses the machine the developer is at. Each one has a lamp,
+// which a plain select cannot show.
+let devEnvOpen = false;
+function devEnvPicker() {
+  const pick = (m) => {
+    devEnvOpen = false;
+    state.machines[state.user] = m;
+    save("sprintless.machines", state.machines);
+    render();
+  };
+  return h(
+    "div",
+    {
+      class: "dev-env-pick",
+      onkeydown: (e) => {
+        if (e.key !== "Escape" || !devEnvOpen) return;
+        devEnvOpen = false;
+        render();
+        document.querySelector(".dev-env-button")?.focus();
+      },
+    },
+    h(
+      "button",
+      {
+        class: "dev-env-button",
+        "aria-haspopup": "listbox",
+        "aria-expanded": String(devEnvOpen),
+        "aria-labelledby": "dev-env-label",
+        onclick: () => {
+          devEnvOpen = !devEnvOpen;
+          render();
+        },
+      },
+      machine() ? [lamp(machine()), h("span", { class: "dev-env-name" }, machine())] : h("span", { class: "dev-env-name none" }, "No machine connected yet"),
+      h("span", { class: "dev-env-chevron", "aria-hidden": "true" }, "▾")
+    ),
+    devEnvOpen &&
+      h(
+        "div",
+        { class: "dev-env-menu", role: "listbox", "aria-labelledby": "dev-env-label" },
+        myMachines().map((m) =>
+          h(
+            "button",
+            { class: "dev-env-option", role: "option", "aria-selected": String(m === machine()), onclick: () => pick(m) },
+            lamp(m),
+            h("span", { class: "dev-env-name" }, m),
+            h("span", { class: "dev-env-state" }, online(m) ? "Online" : "Offline")
+          )
+        )
+      )
+  );
+}
+// A click anywhere else closes the list of machines.
+document.addEventListener("click", (e) => {
+  if (!devEnvOpen || e.target.closest(".dev-env-pick")) return;
+  devEnvOpen = false;
+  render();
+});
+
 // localEl draws local development as one box in front of the pipeline. There,
 // where the software lives and who does the work are the same place: the
 // developer's machine. It holds the changes being worked on and the checks
@@ -471,26 +552,16 @@ function localEl(p, gate, runner, env) {
           h(
             "div",
             { class: "local-head" },
-            h(
-              "div",
-              {},
-              h("div", { class: "step-label" }, "Local development"),
-              h(
-                "select",
-                {
-                  class: "machine",
-                  "aria-label": "Your machine",
-                  onchange: (e) => {
-                    state.machines[state.user] = e.target.value;
-                    save("sprintless.machines", state.machines);
-                    render();
-                  },
-                },
-                myMachines().map((m) => h("option", { value: m, selected: m === machine() }, m))
-              ),
-              env?.url && h("div", { class: "env-url" }, env.url)
-            ),
+            h("h3", { class: "local-title" }, "Development"),
             h("button", { class: "new-change", onclick: openChangeForm }, "+ New change")
+          ),
+          // The machine the developer sits at, and whether its agent answers.
+          h(
+            "div",
+            { class: "dev-env" },
+            h("span", { class: "step-label", id: "dev-env-label" }, "Dev environment"),
+            devEnvPicker(),
+            env?.url && h("span", { class: "env-url" }, env.url)
           ),
           h("div", { class: "step-label" }, "Your changes"),
           h(
@@ -539,7 +610,7 @@ function localEl(p, gate, runner, env) {
     ]
   );
   el.dataset.step = "local";
-  el.dataset.name = developer ? "Local" : "In development";
+  el.dataset.name = developer ? "Development" : "In development";
   return el;
 }
 
@@ -683,7 +754,7 @@ function renderPipeline(whole) {
   const hasEnv = (step) => step && step.kind === "action" && Boolean(step.to);
   const tracks = [];
   if (localGate) {
-    tracks.push("340px");
+    tracks.push("380px");
     const from = p.steps.find((s) => s.kind === "action" && s.from);
     parts.push(localEl(p, localGate, machine, p.steps.find((s) => s.kind === "environment" && s.id === from?.from)));
   }
@@ -739,6 +810,101 @@ function renderPipeline(whole) {
     ...(loose.length
       ? loose.map((r) => card(r, null, "tray"))
       : [h("div", { class: "tray-empty" }, "Everything is in a gate. Drop something here to take it out.")])
+  );
+}
+
+// ---- Tech ----
+//
+// What the project is made of, and the tests Sprintless comes with for that.
+// One that is added lands under “Tests not in pipeline” on the pipeline page.
+
+// whereIs says where in the project a test Sprintless comes with is, or
+// nothing when the project does not have it.
+function whereIs(p, test) {
+  const own = (r) => r.catalog === test.id || (test.kind === "suite" && r.kind === "suite" && r.name === test.name);
+  const loose = p.unassigned.find(own);
+  if (loose) return { req: loose, text: "Not in the pipeline yet" };
+  for (const g of gates(p)) {
+    const req = (g.requirements ?? []).find(own);
+    if (req) return { req, text: `In the gate “${g.name}”` };
+  }
+  return null;
+}
+
+function catalogRow(p, test) {
+  const there = whereIs(p, test);
+  // A test of the same name that the project wrote itself.
+  const theirs = there && there.req.catalog !== test.id;
+  return h(
+    "div",
+    { class: "catalog-row" },
+    h("b", { class: `card-kind ${test.kind}`, title: KIND_TITLE[test.kind] }, KIND_MARK[test.kind]),
+    h(
+      "div",
+      { class: "catalog-what" },
+      h("span", { class: "catalog-name" }, test.name),
+      h("span", { class: "catalog-about" }, test.about),
+      test.command && h("code", { class: "catalog-command", title: `Run in the project's folder. A test-${test.name} target in the Makefile takes its place.` }, test.command),
+      test.kind === "review" && h("span", { class: "catalog-command" }, "Runs on the Sprintless server, with the Anthropic key an administrator has set")
+    ),
+    there
+      ? h("span", { class: "catalog-there" }, theirs ? `The project has its own test-${test.name}` : there.text)
+      : can.local() && h("button", { class: "catalog-add", onclick: () => addFromCatalog(test) }, "Add to project")
+  );
+}
+
+async function addFromCatalog(test) {
+  try {
+    const updated = await api("POST", `/api/projects/${state.projectId}/catalog`, { id: test.id });
+    state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
+    toast(`“${test.name}” is under “Tests not in pipeline” on the pipeline page.`);
+  } catch (err) {
+    toast(err.message);
+  }
+  render();
+}
+
+async function renderTech(p) {
+  const view = document.getElementById("view-tech");
+  if (!state.catalog) {
+    try {
+      state.catalog = await api("GET", "/api/catalog");
+    } catch (err) {
+      return toast(err.message);
+    }
+    // Someone may have gone elsewhere while it was fetched.
+    if (state.tab !== "tech" || project() !== p) return;
+  }
+  const { techs, tests } = state.catalog;
+  const chosen = techs.filter((t) => p.tech.includes(t.id));
+  const toggle = (t) => change("PUT", "/tech", { tech: p.tech.includes(t.id) ? p.tech.filter((id) => id !== t.id) : [...p.tech, t.id] });
+  const group = (title, hint, list) =>
+    h("section", { class: "catalog" }, h("h2", {}, title), hint && h("p", { class: "hint" }, hint), h("div", { class: "catalog-list" }, list.map((t) => catalogRow(p, t))));
+  fill(
+    view,
+    h(
+      "section",
+      { class: "catalog" },
+      h("h2", {}, "Made of"),
+      h("p", { class: "hint" }, "What this project is built with. It decides which tests Sprintless has to offer below."),
+      h(
+        "div",
+        { class: "tech-list" },
+        techs.map((t) =>
+          h(
+            "button",
+            { class: "tech-pick", "aria-pressed": String(p.tech.includes(t.id)), disabled: can.local() ? null : "", onclick: () => toggle(t) },
+            h("span", { class: "tech-name" }, t.name),
+            h("span", { class: "tech-about" }, t.about)
+          )
+        )
+      )
+    ),
+    chosen.map((t) =>
+      group(`Tests for ${t.name}`, "They come with Sprintless, so the Makefile needs nothing for them. Add one and it is on the pipeline page, ready to be dragged to a gate.", tests.filter((x) => x.tech === t.id))
+    ),
+    !chosen.length && h("p", { class: "muted tech-none" }, "Pick what the project is made of to see the tests Sprintless comes with for it."),
+    group("Tests for any project", "These do not depend on what the project is made of.", tests.filter((x) => !x.tech))
   );
 }
 
@@ -930,26 +1096,46 @@ const visible = () => state.projects.filter((p) => p.members.includes(state.user
 
 // showSignIn replaces the page with the way in.
 function showSignIn() {
-  for (const el of document.querySelectorAll("main, .top-right")) el.hidden = true;
+  for (const el of document.querySelectorAll("main, .top-right, .project-tabs")) el.hidden = true;
   document.getElementById("signin-note").textContent = `For members of ${state.me.org} on GitHub.`;
   document.getElementById("signin").hidden = false;
 }
 
-// The top bar: the project you are in, picked from a list, and who you are.
+// closeTab takes a project out of the top bar. Closing the one you are in
+// opens the tab next to it, or the front page when it was the last.
+function closeTab(id) {
+  const at = state.open.indexOf(id);
+  state.open = state.open.filter((x) => x !== id);
+  save("sprintless.open", state.open);
+  if (id === state.projectId) go(state.open[Math.min(at, state.open.length - 1)] ?? null);
+  else renderTop();
+}
+
+// The top bar: the projects you have open, each as a tab, the way to open
+// another, and who you are.
 function renderTop() {
-  const picker = document.getElementById("projects");
+  const known = visible();
+  const open = state.open.filter((id) => known.some((p) => p.id === id));
+  if (known.some((p) => p.id === state.projectId) && !open.includes(state.projectId)) open.push(state.projectId);
+  // Before the projects are read there is nothing to hold the list up against.
+  if (state.projects.length) {
+    state.open = open;
+    save("sprintless.open", open);
+  }
   fill(
-    picker,
-    h("option", { value: "", selected: !state.projectId }, visible().length ? "Open a project…" : "No projects yet"),
-    visible().map((x) => h("option", { value: x.id, selected: x.id === state.projectId }, x.name)),
-    can.add() && h("option", { value: "+" }, "Add a project…")
+    document.getElementById("projects"),
+    open.map((id) => {
+      const p = known.find((x) => x.id === id);
+      const current = id === state.projectId;
+      return h(
+        "div",
+        { class: "project-tab", "aria-current": String(current) },
+        h("button", { class: "project-tab-name", title: p.name, onclick: () => current || go(id) }, p.name),
+        h("button", { class: "project-tab-close", title: `Close ${p.name}`, "aria-label": `Close ${p.name}`, onclick: () => closeTab(id) }, "×")
+      );
+    }),
+    h("button", { class: "project-tab-add", title: "Open or add a project", "aria-label": "Open or add a project", onclick: openAddProject }, "+")
   );
-  picker.onchange = () => {
-    if (picker.value === "+") {
-      picker.value = state.projectId ?? "";
-      openAddProject();
-    } else go(picker.value || null);
-  };
   fill(
     document.getElementById("me"),
     state.me.login && state.me.admin && h("button", { "aria-current": String(state.page === "administration"), onclick: () => goPage("administration") }, "Administration"),
@@ -1124,6 +1310,7 @@ function render() {
       .replaceChildren(...(p.epics.length ? p.epics.map((e) => epicEl(e, p)) : [h("p", { class: "muted" }, "No requirements yet. Write the first one.")]));
     return;
   }
+  if (state.tab === "tech") return renderTech(p);
   // Only those who may change the pipeline get the tools for it.
   for (const el of document.querySelectorAll("[data-add]")) el.hidden = !can.pipeline();
   document.querySelector(".tray-hint").hidden = !can.local();
@@ -1289,19 +1476,18 @@ function pickList({ groups, chosen, placeholder, onpick, onenter }) {
     }
   });
   draw();
-  return h("div", { class: "pick" }, search, list);
+  return h("div", { class: "pick-box" }, search, list);
 }
 
-// openAddProject makes a repository a project: one the organization already
-// has, or a new one made from a template. It asks one thing on each page.
-async function openAddProject() {
+// openAddProject opens a project that is there already, or makes a
+// repository a project: one the organization already has, or a new one made
+// from a template. Adding asks one thing on each page.
+function openAddProject() {
   const dialog = document.getElementById("dialog");
-  let repos;
-  try {
-    repos = await api("GET", "/api/repositories");
-  } catch (err) {
-    return toast(err.message);
-  }
+  // The repositories are asked for right away and waited for when adding starts.
+  let repos, templates;
+  const asked = can.add() ? api("GET", "/api/repositories") : null;
+  asked?.catch(() => {});
   const org = state.me.org ?? "the organization";
   // What has been answered so far; going back keeps it.
   const answer = { repository: null, template: null, name: "" };
@@ -1354,13 +1540,64 @@ async function openAddProject() {
     }
   };
 
-  const way = (title, text, to) =>
-    h("button", { type: "button", class: "way", onclick: () => show(to) }, h("span", {}, title), h("small", {}, text), h("span", { class: "way-arrow", "aria-hidden": "true" }, "›"));
-  const start = () =>
-    page("Add a project", null, () => {}, [
-      way("A repository you already have", `Bring one of ${org}'s repositories under Sprintless.`, existing),
-      way("A new one from a template", "Sprintless makes the repository on GitHub.", template),
-    ], cancel());
+  const start = () => {
+    const error = h("p", { class: "form-error", role: "alert", hidden: true });
+    const way = (title, text, to) =>
+      h(
+        "button",
+        {
+          type: "button",
+          class: "way",
+          onclick: async () => {
+            error.hidden = true;
+            try {
+              repos ??= await asked;
+              // A template goes by what its README calls it, which says more
+              // than the name of its repository.
+              templates ??= repos.templates.map((r) => ({ ...r, title: headingOf(r.readme) }));
+              show(to);
+            } catch (err) {
+              error.textContent = err.message;
+              error.hidden = false;
+            }
+          },
+        },
+        h("span", {}, title),
+        h("small", {}, text),
+        h("span", { class: "way-arrow", "aria-hidden": "true" }, "›")
+      );
+    const projects = visible();
+    return page("Projects", null, () => {}, [
+      projects.length
+        ? h(
+            "div",
+            { class: "project-rows" },
+            projects.map((p) =>
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "pick-row",
+                  "aria-current": String(p.id === state.projectId),
+                  onclick: () => {
+                    dialog.close();
+                    go(p.id);
+                  },
+                },
+                h("span", { class: "pick-name" }, p.name),
+                h("span", { class: "pick-about" }, [p.repo, state.open.includes(p.id) && "Open"].filter(Boolean).join(" · "))
+              )
+            )
+          )
+        : h("p", { class: "form-note" }, "No projects yet."),
+      can.add() && [
+        h("div", { class: "form-label add-label" }, "Add a project"),
+        way("A repository you already have", `Bring one of ${org}'s repositories under Sprintless.`, existing),
+        way("A new one from a template", "Sprintless makes the repository on GitHub.", template),
+        error,
+      ],
+    ], h("button", { type: "button", onclick: () => dialog.close() }, "Close"));
+  };
 
   const existing = () => {
     if (!repos.available.length) {
@@ -1391,9 +1628,6 @@ async function openAddProject() {
   // A template made for Sprintless carries a topic on GitHub that says so.
   // The others can be started from too, but the project then waits for its
   // make commands.
-  // A template goes by what its README calls it, which says more than the
-  // name of its repository.
-  const templates = repos.templates.map((r) => ({ ...r, title: headingOf(r.readme) }));
   const template = () => {
     if (!templates.length) {
       return page(
@@ -1525,6 +1759,18 @@ async function renderAdministration() {
     }
     render();
   };
+  const netlifyName = h("input", { name: "name", placeholder: "Name, such as Acme", autocomplete: "off", required: true });
+  const netlifyToken = h("input", { type: "password", name: "token", placeholder: "Personal access token", autocomplete: "off", required: true });
+  const netlifyAdd = h("button", { type: "submit", class: "primary" }, "Add");
+  const setNetlify = async (method, path, body) => {
+    netlifyAdd.disabled = true;
+    try {
+      settings = await api(method, `/api/settings/netlify${path}`, body);
+    } catch (err) {
+      toast(err.message);
+    }
+    render();
+  };
   page.replaceChildren(
     h("div", { class: "section-head" }, h("h1", {}, "Administration")),
     h("h2", {}, "People and roles"),
@@ -1566,7 +1812,37 @@ async function renderAdministration() {
       input,
       h("button", { type: "submit", class: "primary" }, key.set ? "Replace" : "Save"),
       key.set && h("button", { type: "button", onclick: () => saveKey("") }, "Remove")
-    )
+    ),
+    h("h2", {}, "Netlify"),
+    h(
+      "p",
+      { class: "hint" },
+      "An account on Netlify, for environments that are a Netlify subsite: Sprintless makes the subsite's site there and has another site hand a path over to it. The token is made on Netlify under User settings, Applications, Personal access tokens. It is kept on the server and never shown again."
+    ),
+    ...(settings.netlify ?? []).map((a) =>
+      h(
+        "div",
+        { class: "key-form" },
+        h("span", { class: "key-state set" }, `${a.name}, with a token ending in ${a.ending || "…"}`),
+        h("button", { type: "button", onclick: () => setNetlify("DELETE", `/${encodeURIComponent(a.id)}`) }, "Remove")
+      )
+    ),
+    state.demo
+      ? h("p", { class: "hint" }, "Made-up projects are not hosted anywhere, so there is nothing to add here.")
+      : h(
+          "form",
+          {
+            class: "key-form",
+            onsubmit: (e) => {
+              e.preventDefault();
+              setNetlify("POST", "", { name: netlifyName.value, token: netlifyToken.value });
+            },
+          },
+          netlifyName,
+          netlifyToken,
+          netlifyAdd
+        ),
+    h("p", { class: "hint" }, subsitesHelp())
   );
 }
 
@@ -1672,7 +1948,7 @@ const ranOn = (run) => [run.commit && run.commit.slice(0, 7), run.machine || run
 async function openRuns(req) {
   const dialog = document.getElementById("dialog");
   const projectId = state.projectId;
-  const heading = (...more) => h("h2", {}, h("b", { class: "card-kind suite" }, KIND_MARK.suite), `make test-${req.name}`, more);
+  const heading = (...more) => h("h2", {}, h("b", { class: `card-kind ${req.kind}` }, KIND_MARK[req.kind]), req.kind === "suite" && !req.catalog ? `make test-${req.name}` : req.name, more);
   const close = () => h("button", { type: "button", onclick: () => dialog.close() }, "Close");
 
   const list = async () => {
@@ -1703,7 +1979,7 @@ async function openRuns(req) {
                 )
               )
             )
-          : h("p", { class: "form-note" }, "No run of this test has been kept yet. A run is kept when the test has run for a change on a developer's machine or on the Sprintless server. Runs on GitHub are kept by GitHub."),
+          : h("p", { class: "form-note" }, req.kind === "review" ? "It has not reviewed a change yet. It does when a change waits at the gate it is in." : "No run of this test has been kept yet. A run is kept when the test has run for a change on a developer's machine or on the Sprintless server. Runs on GitHub are kept by GitHub."),
         h("div", { class: "form-buttons" }, close())
       )
     );
@@ -1829,7 +2105,7 @@ function openForm(kind, existing) {
         who,
         h("small", {}, "Anyone with the role, or the one person you pick. Whoever it is sees the change under “Your tasks” when it waits for them.")
       ),
-    !existing && h("p", { class: "form-note" }, "It lands under “Not in a gate”. Drag it to a gate from there."),
+    !existing && h("p", { class: "form-note" }, "It lands under “Tests not in pipeline”. Drag it to a gate from there."),
     error,
     h(
       "div",
@@ -1852,86 +2128,88 @@ const ENVIRONMENT_KINDS = [
     title: "Deployed from a branch",
     text: "For Netlify, Vercel and others that publish what a branch holds. Sprintless makes the branch, and moves it forward when a change is released.",
   },
+  {
+    id: "netlify-subsite",
+    title: "Netlify subsite",
+    text: "A site of its own, served under a path of another site on Netlify, such as /podcast. Sprintless makes its site on Netlify and has the other site hand the path over; that site is not deployed again.",
+  },
 ];
 
-// openEnvironmentForm adds an environment at the end of the pipeline. It gets
-// a gate of its own, and approvals are dragged into that gate right here.
-function openEnvironmentForm() {
-  const dialog = document.getElementById("dialog");
-  const p = project();
-  const error = h("p", { class: "form-error", role: "alert", hidden: true });
-  const approvals = []; // what is in the gate: {name, who}, the fields themselves
-
-  const gate = h("div", { class: "task-box chosen env-gate" });
-  const add = () => {
-    const row = {
-      name: h("input", { value: "Approval", "aria-label": "What the approval is called", required: true, autocomplete: "off" }),
-      who: whoApproves(p),
-    };
-    approvals.push(row);
-    draw();
-    row.who.focus();
-  };
-  function draw() {
-    fill(
-      gate,
-      approvals.map((row) =>
-        h(
-          "div",
-          { class: "env-approval" },
-          h("b", { class: "card-kind approval", title: KIND_TITLE.approval }, KIND_MARK.approval),
-          row.name,
-          row.who,
-          h(
-            "button",
-            {
-              type: "button",
-              class: "card-remove",
-              title: "Take out of the gate",
-              "aria-label": "Take the approval out of the gate",
-              onclick: () => {
-                approvals.splice(approvals.indexOf(row), 1);
-                draw();
-              },
-            },
-            "×"
-          )
-        )
-      ),
-      approvals.length === 0 && h("small", {}, "Nothing is asked for: a merged change is released right away. Drag an approval here to have someone say yes first.")
-    );
-  }
-  gate.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    gate.classList.add("drop-active");
-  });
-  gate.addEventListener("dragleave", () => gate.classList.remove("drop-active"));
-  gate.addEventListener("drop", (e) => {
-    e.preventDefault();
-    gate.classList.remove("drop-active");
-    if (e.dataTransfer.getData("text/plain") === "approval") add();
-  });
-  draw();
-
-  // The approval to drag into the gate; a click puts it there too.
-  const source = h(
-    "button",
-    {
-      type: "button",
-      class: "card approval env-source",
-      draggable: "true",
-      title: "Drag it into the gate, or click it",
-      onclick: add,
-      ondragstart: (e) => e.dataTransfer.setData("text/plain", "approval"),
-    },
-    h("span", { class: "card-top" }, h("span", { class: "card-kind" }, KIND_MARK.approval), h("span", { class: "card-name" }, "Approval")),
-    h("span", { class: "card-detail" }, "A person says yes")
+// What a site on Netlify needs before it can host subsites.
+const subsitesHelp = () =>
+  h(
+    "small",
+    {},
+    "A site is ready when it runs the edge function from Sprintless. To make one ready, run npm install @netlify/blobs in its repository, add ",
+    h("a", { href: "/netlify/sprintless-subsites.js" }, "sprintless-subsites.js"),
+    " as netlify/edge-functions/sprintless-subsites.js and deploy it. That is done once."
   );
 
+// openEnvironmentForm adds an environment at the end of the pipeline. It gets
+// a gate of its own, which is filled in the pipeline afterwards.
+async function openEnvironmentForm() {
+  const dialog = document.getElementById("dialog");
+  const p = project();
+  // The accounts on Netlify a subsite can be put on. Made-up projects have none.
+  let accounts = [];
+  if (!state.demo) {
+    try {
+      accounts = await api("GET", "/api/netlify");
+    } catch {
+      // Without them a subsite just cannot be picked.
+    }
+  }
+  const account = h("select", { name: "netlify" }, accounts.map((a) => h("option", { value: a.id }, a.name)));
+  const site = h("select", { name: "site" });
+  const path = h("input", { name: "path", placeholder: "/podcast", autocomplete: "off", maxlength: 41, pattern: "/?[a-z0-9][a-z0-9\\-]*" });
+  const address = h("label", {}, h("span", {}, "Address"), h("input", { name: "url", placeholder: "webshop.netlify.app", autocomplete: "off" }), h("small", {}, "Where it can be seen. Leave it out if you do not know yet."));
+  // The sites in the account that is picked, asked for when it is.
+  const loadSites = async () => {
+    fill(site, h("option", { value: "" }, "Asking Netlify…"));
+    site.disabled = true;
+    try {
+      const sites = await api("GET", `/api/netlify/${encodeURIComponent(account.value)}/sites`);
+      sites.sort((a, b) => b.ready - a.ready || a.name.localeCompare(b.name));
+      fill(
+        site,
+        !sites.some((x) => x.ready) && h("option", { value: "" }, "No site here is ready for subsites"),
+        sites.map((x) => h("option", { value: x.id, disabled: !x.ready }, x.ready ? `${x.name} · ${x.url.replace(/^https?:\/\//, "")}` : `${x.name} · not ready`))
+      );
+      site.disabled = false;
+    } catch (err) {
+      fill(site, h("option", { value: "" }, err.message));
+    }
+  };
+  account.addEventListener("change", loadSites);
+  const subsite = h(
+    "div",
+    { hidden: true },
+    h(
+      "div",
+      { class: "task-columns" },
+      accounts.length > 1 && h("label", {}, h("span", {}, "Netlify account"), account),
+      h("label", {}, h("span", {}, "Site"), site, h("small", {}, "The site it is served under a path of.")),
+      h("label", {}, h("span", {}, "Path"), path, h("small", {}, "One word after a slash. The site must have no page there."))
+    ),
+    h("div", { class: "form-note" }, subsitesHelp())
+  );
+  const BRANCH_HELP = "Made on GitHub from the main branch, unless it is there already. ";
+  const branchHelp = h("small", {}, BRANCH_HELP + "Set it as the branch to deploy where the site is hosted.");
+  let asked = false;
+  const pickKind = (id) => {
+    const on = id === "netlify-subsite";
+    branchHelp.textContent = BRANCH_HELP + (on ? "The subsite is deployed from it." : "Set it as the branch to deploy where the site is hosted.");
+    subsite.hidden = !on;
+    address.hidden = on;
+    site.required = path.required = on;
+    if (on && !asked) {
+      asked = true;
+      loadSites();
+    }
+  };
+  const error = h("p", { class: "form-error", role: "alert", hidden: true });
   const name = h("input", { name: "name", placeholder: "Production", required: true, autocomplete: "off", autofocus: true });
   const branch = h("input", { name: "branch", placeholder: "release", required: true, autocomplete: "off", maxlength: 100, pattern: "[A-Za-z0-9][A-Za-z0-9._\\-]*" });
-  const gateName = h("span", {}, "The gate before release");
-  name.addEventListener("input", () => (gateName.textContent = name.value.trim() ? `The gate “Before release to ${name.value.trim()}”` : "The gate before release"));
   const submit = h("button", { type: "submit", class: "primary" }, "Add environment");
   const el = h(
     "form",
@@ -1945,11 +2223,12 @@ function openEnvironmentForm() {
           name: data.get("name"),
           branch: data.get("branch"),
           url: data.get("url"),
-          approvals: approvals.map((row) => ({ name: row.name.value, ...row.who.read() })),
         };
+        const sub = body.kind === "netlify-subsite";
+        if (sub) Object.assign(body, { url: "", netlify: account.value, site: site.value, path: path.value });
         error.hidden = true;
         submit.disabled = true;
-        submit.textContent = "Adding…";
+        submit.textContent = sub ? "Setting it up on Netlify…" : "Adding…";
         try {
           const updated = await api("POST", `/api/projects/${p.id}/environments`, body);
           state.projects = state.projects.map((x) => (x.id === updated.id ? updated : x));
@@ -1957,7 +2236,13 @@ function openEnvironmentForm() {
           render();
           // It lands at the far end of the pipeline, so go there.
           document.querySelector(".new-env")?.scrollIntoView({ behavior: "smooth", inline: "end", block: "nearest" });
-          toast(state.demo ? `${body.name} is in the pipeline.` : `${body.name} is in the pipeline, and the branch ${body.branch} is on GitHub.`);
+          toast(
+            sub
+              ? `${body.name} is in the pipeline. Its site is being built on Netlify, and ${body.path} is handed over within a minute.`
+              : state.demo
+                ? `${body.name} is in the pipeline.`
+                : `${body.name} is in the pipeline, and the branch ${body.branch} is on GitHub.`
+          );
         } catch (err) {
           error.textContent = err.message;
           error.hidden = false;
@@ -1968,9 +2253,17 @@ function openEnvironmentForm() {
     },
     h("h2", {}, "New environment"),
     h("div", { class: "form-label" }, "Kind"),
-    ENVIRONMENT_KINDS.map((kind, n) =>
-      h("label", { class: "choice" }, h("input", { type: "radio", name: "kind", value: kind.id, checked: n === 0 }), h("span", {}, kind.title), h("small", {}, kind.text))
-    ),
+    ENVIRONMENT_KINDS.map((kind, n) => {
+      // A subsite needs an account on Netlify to be put on.
+      const off = kind.id === "netlify-subsite" && !accounts.length;
+      return h(
+        "label",
+        { class: "choice" },
+        h("input", { type: "radio", name: "kind", value: kind.id, checked: n === 0, disabled: off, onchange: () => pickKind(kind.id) }),
+        h("span", {}, kind.title),
+        h("small", {}, kind.text, off && (state.demo ? " Not for made-up projects." : " An administrator adds an account on Netlify on the administration page first."))
+      );
+    }),
     h(
       "div",
       { class: "task-columns" },
@@ -1980,17 +2273,12 @@ function openEnvironmentForm() {
         {},
         h("span", {}, "Branch"),
         branch,
-        h("small", {}, "Made on GitHub from the main branch, unless it is there already. Set it as the branch to deploy where the site is hosted.")
+        branchHelp
       )
     ),
-    h("label", {}, h("span", {}, "Address"), h("input", { name: "url", placeholder: "webshop.netlify.app", autocomplete: "off" }), h("small", {}, "Where it can be seen. Leave it out if you do not know yet.")),
-    h(
-      "div",
-      { class: "env-gate-columns" },
-      h("div", {}, h("div", { class: "form-label" }, "Can be asked for"), source),
-      h("div", {}, h("div", { class: "form-label" }, gateName), gate)
-    ),
-    h("p", { class: "form-note" }, "Tests are dragged into the gate in the pipeline, once the environment is there."),
+    address,
+    subsite,
+    h("p", { class: "form-note" }, "It gets a gate of its own in the pipeline. Add approvals and drag tests into that gate once the environment is there; until then a merged change is released right away."),
     error,
     h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), submit)
   );
@@ -2025,8 +2313,9 @@ function openRemoveEnvironment(step) {
     h(
       "p",
       { class: "form-note" },
-      "Its gate and its release go with it. What the gate asked for is kept under “Not in a gate”, and a change that waited there goes on. ",
-      `The branch ${step.branch} is left as it is on GitHub.`
+      "Its gate and its release go with it. What the gate asked for is kept under “Tests not in pipeline”, and a change that waited there goes on. ",
+      `The branch ${step.branch} is left as it is on GitHub.`,
+      step.subsite && ` ${step.subsite.hostName} takes ${step.subsite.path} back within a minute; the subsite's own site is left as it is on Netlify.`
     ),
     error,
     h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), h("button", { type: "submit", class: "primary" }, "Take it out"))

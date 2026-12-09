@@ -1,0 +1,215 @@
+package model
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// Hosting is Netlify, when an administrator has added an account there.
+type Hosting interface {
+	// Sites returns every site a token can see, each with whether it is ready
+	// to host subsites.
+	Sites(token string) ([]HostSite, error)
+	// Site returns one site, with whether it is ready to host subsites.
+	Site(token, id string) (HostSite, error)
+	// Answers reports whether there is a page at an address already.
+	Answers(address string) (bool, error)
+	// CreateSubsite makes the site a subsite is deployed to, beside the site
+	// that hosts it: built from a branch of a repository, and told the path
+	// it is served under. Asked again, it returns the site it made.
+	CreateSubsite(token string, host HostSite, name, repo, branch, path string) (HostSite, error)
+	// SetRoutes tells a host site which paths it hands to which subsite: each
+	// path with the address the subsite is at. It replaces what was there.
+	SetRoutes(token, siteID string, routes map[string]string) error
+}
+
+// HostSite is a site on Netlify.
+type HostSite struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	URL   string `json:"url"`
+	Ready bool   `json:"ready"` // it can host subsites
+	// The account it is in, the repository it is built from and the
+	// connection to GitHub it is built through. A subsite is made with the same.
+	Account      string `json:"-"`
+	AccountSlug  string `json:"-"`
+	Repo         string `json:"-"`
+	Installation int    `json:"-"`
+}
+
+// Netlify is an account on Netlify that an administrator has added, with the
+// token Sprintless acts there with.
+type Netlify struct {
+	ID    string
+	Name  string
+	Token string
+}
+
+// NetlifyView is an account on Netlify without its token.
+type NetlifyView struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Ending string `json:"ending,omitempty"` // how the token ends, for telling them apart
+}
+
+// Subsite is what an environment that is a subsite on Netlify remembers.
+type Subsite struct {
+	Netlify  string `json:"netlify"`  // the account, as an administrator added it
+	Host     string `json:"host"`     // the site it is served under a path of
+	HostName string `json:"hostName"` // what that site is called
+	Path     string `json:"path"`     // the path, such as /podcast
+	Site     string `json:"site"`     // the site it is deployed to itself
+	Target   string `json:"target"`   // that site's own address
+}
+
+// A subsite's path is one part of an address, in small letters.
+var subsitePath = regexp.MustCompile(`^/[a-z0-9][a-z0-9-]{0,39}$`)
+
+// NetlifyAccounts returns the accounts on Netlify an administrator has added.
+func (s *Store) NetlifyAccounts() []NetlifyView {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	views := []NetlifyView{}
+	for _, n := range s.netlify {
+		v := NetlifyView{ID: n.ID, Name: n.Name}
+		if len(n.Token) > 8 {
+			v.Ending = n.Token[len(n.Token)-4:]
+		}
+		views = append(views, v)
+	}
+	return views
+}
+
+// AddNetlify is an administrator adding an account on Netlify. The token is
+// tried first, so one that does not work is never kept.
+func (s *Store) AddNetlify(name, token string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	name, token = strings.TrimSpace(name), strings.TrimSpace(token)
+	id := strings.Trim(notBranchSafe.ReplaceAllString(strings.ToLower(name), "-"), "-")
+	switch {
+	case s.Hosting == nil:
+		return fmt.Errorf("This server has made-up projects, and they are not hosted anywhere: %w", ErrInvalid)
+	case id == "":
+		return fmt.Errorf("The account needs a name: %w", ErrInvalid)
+	case token == "":
+		return fmt.Errorf("The account needs a token. Make one on Netlify under User settings, Applications, Personal access tokens: %w", ErrInvalid)
+	case slices.ContainsFunc(s.netlify, func(n Netlify) bool { return n.ID == id }):
+		return fmt.Errorf("There is already an account called %s: %w", name, ErrInvalid)
+	}
+	if _, err := s.Hosting.Sites(token); err != nil {
+		return err
+	}
+	s.netlify = append(s.netlify, Netlify{ID: id, Name: name, Token: token})
+	s.save()
+	return nil
+}
+
+// RemoveNetlify takes an account on Netlify away again. One that a subsite
+// is on stays, since the subsite could not be taken out without it.
+func (s *Store) RemoveNetlify(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at := slices.IndexFunc(s.netlify, func(n Netlify) bool { return n.ID == id })
+	if at < 0 {
+		return fmt.Errorf("Netlify account %q: %w", id, ErrNotFound)
+	}
+	for _, p := range s.projects {
+		for _, st := range p.Steps {
+			if st.Subsite != nil && st.Subsite.Netlify == id {
+				return fmt.Errorf("%s in %s is a subsite on %s. Take it out of the pipeline first: %w", st.Name, p.Name, s.netlify[at].Name, ErrInvalid)
+			}
+		}
+	}
+	s.netlify = slices.Delete(s.netlify, at, at+1)
+	s.save()
+	return nil
+}
+
+// HostSites returns the sites in an account on Netlify, with whether each is
+// ready to host subsites.
+func (s *Store) HostSites(id string) ([]HostSite, error) {
+	s.mu.Lock()
+	n, err := s.netlifyAccount(id)
+	hosting := s.Hosting
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return hosting.Sites(n.Token)
+}
+
+func (s *Store) netlifyAccount(id string) (Netlify, error) {
+	for _, n := range s.netlify {
+		if n.ID == id && s.Hosting != nil {
+			return n, nil
+		}
+	}
+	return Netlify{}, fmt.Errorf("Netlify account %q: %w", id, ErrNotFound)
+}
+
+// routes is what a host site hands to subsites: each path with the address
+// of the subsite, over every project.
+func (s *Store) routes(host string) map[string]string {
+	routes := map[string]string{}
+	for _, p := range s.projects {
+		for _, st := range p.Steps {
+			if st.Subsite != nil && st.Subsite.Host == host {
+				routes[st.Subsite.Path] = st.Subsite.Target
+			}
+		}
+	}
+	return routes
+}
+
+// planSubsite checks that an environment can become a subsite, before
+// anything is made anywhere: the account is there, the site it names can
+// host subsites, and the path is free. It returns the account and the site.
+func (s *Store) planSubsite(p *Project, e Environment) (Netlify, HostSite, error) {
+	if p.forge == nil {
+		return Netlify{}, HostSite{}, fmt.Errorf("A subsite is built from a repository on GitHub, and this project is made up: %w", ErrInvalid)
+	}
+	n, err := s.netlifyAccount(e.Netlify)
+	if err != nil {
+		return Netlify{}, HostSite{}, fmt.Errorf("A subsite needs an account on Netlify. An administrator adds one on the administration page: %w", ErrInvalid)
+	}
+	if !subsitePath.MatchString(e.Path) {
+		return Netlify{}, HostSite{}, fmt.Errorf("The path is one word after a slash, in small letters, digits and hyphens, such as /podcast: %w", ErrInvalid)
+	}
+	host, err := s.Hosting.Site(n.Token, e.Site)
+	if err != nil {
+		return Netlify{}, HostSite{}, err
+	}
+	switch {
+	case !host.Ready:
+		return Netlify{}, HostSite{}, fmt.Errorf("%s is not ready for subsites. It needs the edge function from Sprintless, deployed once: %w", host.Name, ErrInvalid)
+	case host.Installation == 0:
+		return Netlify{}, HostSite{}, fmt.Errorf("%s is not built from GitHub through Netlify's app there, so Sprintless cannot have the subsite built the same way: %w", host.Name, ErrInvalid)
+	case strings.EqualFold(host.Repo, p.Repo):
+		return Netlify{}, HostSite{}, fmt.Errorf("%s is built from this repository itself: %w", host.Name, ErrInvalid)
+	}
+	if _, taken := s.routes(host.ID)[e.Path]; taken {
+		return Netlify{}, HostSite{}, fmt.Errorf("%s is a subsite of %s already: %w", e.Path, host.Name, ErrInvalid)
+	}
+	// A subsite takes its path over, so a page of the site itself would be gone.
+	answers, err := s.Hosting.Answers(host.URL + e.Path)
+	if err != nil {
+		return Netlify{}, HostSite{}, err
+	}
+	if answers {
+		return Netlify{}, HostSite{}, fmt.Errorf("%s has a page at %s already, and a subsite would take its place: %w", host.Name, e.Path, ErrInvalid)
+	}
+	return n, host, nil
+}
+
+// subsiteName is what the site a subsite is deployed to is called on
+// Netlify: the site that hosts it, then the path. Netlify takes 63 letters.
+func subsiteName(host HostSite, path string) string {
+	name := host.Name + "-" + strings.TrimPrefix(path, "/")
+	if len(name) > 63 {
+		name = strings.Trim(name[len(name)-63:], "-")
+	}
+	return name
+}

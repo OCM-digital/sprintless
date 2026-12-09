@@ -123,6 +123,7 @@
     <li>Deploy to an environment by choosing it visually in the website, or automatically once a gate passes <span class="tag b">Build</span></li>
     <li>DevOps and administrators add an environment to a pipeline in the website. It lands at the end of the pipeline, behind a gate of its own and the action that releases to it <span class="tag b">Build</span></li>
     <li>The first kind of environment is one deployed from a branch, for hosts such as Netlify and Vercel that publish what a branch holds. Sprintless makes the branch on GitHub, and releasing a change moves the branch forward to the commit the change was merged as. The branch is never moved backwards or over commits of its own <span class="tag b">Build</span></li>
+    <li>A second kind is a Netlify subsite: a project with a site of its own that is served under a path of another site on Netlify, such as <code>/podcast</code>. An administrator adds the account on Netlify with a token; Sprintless then makes the subsite's site, tells its build the path, and has the other site hand the path over through an edge function that site got once. The other site is not deployed again <span class="tag b">Build</span></li>
     <li>A change is what moves through the pipeline: a developer starts it with a name and the features it covers, and it keeps that name as a branch, a pull request and a version <span class="tag b">Build</span></li>
     <li>The <code>sprintless</code> tool on each developer machine reports which change is checked out and whether it is clean, meaning the machine matches the branch on GitHub <span class="tag b">Build</span></li>
     <li>Tests are never typed into Sprintless. A developer adds a <code>test-&lt;name&gt;</code> target to the Makefile on a change; it shows on that change, and after the merge it appears for everyone, in no gate until someone places it <span class="tag b">Build</span></li>
@@ -148,6 +149,8 @@
     <li>Server suites are run by the runner and reported to GitHub as checks <span class="tag b">Build</span></li>
     <li>User tests through the application's UI, with video and screenshots on failure <span class="tag r">Reuse: Playwright</span></li>
     <li>Tests can be required before a pull request, before merge, or before rollout to a given environment <span class="tag b">Build</span></li>
+    <li>Each project says what it is made of on its Tech page, and Sprintless comes with tests for that technology and some for any project. One is added to the project with a click and then put in a gate like any other test; it needs nothing in the Makefile, and a <code>test-&lt;name&gt;</code> target there takes its place <span class="tag b">Build</span></li>
+    <li>The AI review “Check changes against requirements” reads the diff of a change and the issues it covers, and fails when something that was asked for is missing. The Sprintless server carries it out with the Anthropic key an administrator has set, again after every new commit <span class="tag b">Build</span></li>
   </ul>
 </section>
 
@@ -159,7 +162,6 @@
     <li>Clear view of why a pull request or release was stopped: which requirement, which test, with log and screenshot <span class="tag b">Build</span></li>
     <li>Manual approval for rollout to prod <span class="tag b">Build</span></li>
     <li>An approval names who gives it: anyone with a given role, or one person. Nobody else can give it, an administrator included when it names a person <span class="tag b">Build</span></li>
-    <li>Approvals are dragged into the gate of a new environment while it is being added <span class="tag b">Build</span></li>
     <li>Merging is blocked in GitHub until the Sprintless gate is green <span class="tag r">Reuse: GitHub branch protection</span></li>
   </ul>
 </section>

@@ -19,7 +19,8 @@ type stored struct {
 	Projects     []*Project
 	People       []Person
 	NextID       int
-	AnthropicKey string `json:",omitempty"`
+	AnthropicKey string    `json:",omitempty"`
+	Netlify      []Netlify `json:",omitempty"`
 }
 
 // OpenStore returns a store for real repositories, with what the file at
@@ -37,7 +38,7 @@ func OpenStore(path string, forge Forge) (*Store, error) {
 	if err := json.Unmarshal(data, &v); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	s.projects, s.people, s.nextID, s.anthropicKey = v.Projects, v.People, v.NextID, v.AnthropicKey
+	s.projects, s.people, s.nextID, s.anthropicKey, s.netlify = v.Projects, v.People, v.NextID, v.AnthropicKey, v.Netlify
 	return s, nil
 }
 
@@ -46,7 +47,7 @@ func (s *Store) save() {
 	if s.Path == "" {
 		return
 	}
-	data, err := json.MarshalIndent(stored{s.projects, s.people, s.nextID, s.anthropicKey}, "", "  ")
+	data, err := json.MarshalIndent(stored{s.projects, s.people, s.nextID, s.anthropicKey, s.netlify}, "", "  ")
 	if err == nil {
 		if err = os.MkdirAll(filepath.Dir(s.Path), 0o755); err == nil {
 			// Written beside the file and moved over it, so a crash leaves the old one.

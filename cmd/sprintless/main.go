@@ -23,6 +23,8 @@ import (
 	"github.com/OCM-digital/sprintless/internal/agent"
 	"github.com/OCM-digital/sprintless/internal/github"
 	"github.com/OCM-digital/sprintless/internal/model"
+	"github.com/OCM-digital/sprintless/internal/netlify"
+	"github.com/OCM-digital/sprintless/internal/review"
 	"github.com/OCM-digital/sprintless/internal/server"
 	"github.com/OCM-digital/sprintless/internal/tui"
 	"github.com/OCM-digital/sprintless/templates"
@@ -159,6 +161,8 @@ func runServer(args []string) {
 			log.Fatal(err)
 		}
 		store.Git = os.Getenv("SPRINTLESS_GIT")
+		// SPRINTLESS_NETLIFY is set when something stands in for Netlify's API.
+		store.Hosting = &netlify.Client{API: os.Getenv("SPRINTLESS_NETLIFY")}
 		// An organization with no template made for Sprintless gets the one
 		// built into this binary, so there is always something to start a
 		// project from. Not being able to is no reason to stay down.
@@ -211,6 +215,9 @@ func runServer(args []string) {
 				}
 			}
 		}()
+		// The AI reviews the server carries out itself, for changes that wait for one.
+		reviewer := &review.Reviewer{Store: store, Source: gh, Log: log.Printf}
+		go reviewer.Run(context.Background(), 30*time.Second)
 	}
 	log.Printf("Sprintless is running on http://%s", *addr)
 	log.Fatal(http.ListenAndServe(*addr, server.New(store, login)))

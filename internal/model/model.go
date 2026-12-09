@@ -80,6 +80,8 @@ type Requirement struct {
 	// Only one of them is set. With neither, a product owner approves.
 	Role string `json:"role,omitempty"`
 	User string `json:"user,omitempty"`
+	// The test Sprintless comes with that this is, when it is one of them.
+	Catalog string `json:"catalog,omitempty"`
 }
 
 // approver returns who gives an approval: the person, or else the role.
@@ -111,8 +113,10 @@ type Step struct {
 	// Environments: the branch whatever hosts it deploys from, such as Netlify
 	// or Vercel. Actions: the branch they move to release to such an environment.
 	Branch string `json:"branch,omitempty"`
-	Builds bool   `json:"builds,omitempty"` // actions: makes a build and gives it the next version
-	Merges bool   `json:"merges,omitempty"` // actions: merges the pull request on GitHub
+	// Environments: what one that is a subsite on Netlify remembers.
+	Subsite *Subsite `json:"subsite,omitempty"`
+	Builds  bool     `json:"builds,omitempty"` // actions: makes a build and gives it the next version
+	Merges  bool     `json:"merges,omitempty"` // actions: merges the pull request on GitHub
 }
 
 // Runner is a place that does work: it runs tests and carries out actions.
@@ -194,6 +198,8 @@ type Check struct {
 	// Approvals: who gives it, a role or a person.
 	Role string `json:"role,omitempty"`
 	User string `json:"user,omitempty"`
+	// The test Sprintless comes with that this is, when it is one of them.
+	Catalog string `json:"catalog,omitempty"`
 }
 
 // ItemView is an item evaluated against the gate it is waiting at.
@@ -239,6 +245,7 @@ type Project struct {
 	Name       string
 	Repo       string
 	Members    []string // people with access to the repository; only they see the project
+	Tech       []string `json:",omitempty"` // what it is made of, as IDs of Techs
 	Runners    []Runner // drawn as layers, top to bottom
 	Steps      []Step
 	Unassigned []Requirement // requirements that exist but are in no gate
@@ -319,6 +326,7 @@ type ProjectView struct {
 	Name       string            `json:"name"`
 	Repo       string            `json:"repo"`
 	Members    []string          `json:"members"`
+	Tech       []string          `json:"tech"`
 	Runners    []Runner          `json:"runners"`
 	Steps      []Step            `json:"steps"`
 	Unassigned []Requirement     `json:"unassigned"`
@@ -365,7 +373,7 @@ func Evaluate(p *Project, it Item) ItemView {
 		}
 		c := Check{
 			RequirementID: r.ID, Kind: r.Kind, Name: r.Name, RunsOn: r.RunsOn,
-			Status: res.Status, Summary: res.Summary, Log: log,
+			Status: res.Status, Summary: res.Summary, Log: log, Catalog: r.Catalog,
 		}
 		if r.Kind == KindApproval {
 			c.Role, c.User = r.approver()
@@ -398,6 +406,9 @@ func (p *Project) view() ProjectView {
 	}
 	if v.Missing == nil {
 		v.Missing = []string{}
+	}
+	if v.Tech = p.Tech; v.Tech == nil {
+		v.Tech = []string{}
 	}
 	if v.Checkouts == nil {
 		v.Checkouts = map[string]string{}
@@ -447,6 +458,24 @@ func (p *Project) kind(id string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// catalog returns which of the tests Sprintless comes with a requirement
+// is, or nothing when it is the project's own.
+func (p *Project) catalog(id string) string {
+	for _, s := range p.Steps {
+		for _, r := range s.Requirements {
+			if r.ID == id {
+				return r.Catalog
+			}
+		}
+	}
+	for _, r := range p.Unassigned {
+		if r.ID == id {
+			return r.Catalog
+		}
+	}
+	return ""
 }
 
 // take removes a requirement from wherever it is and returns it.
@@ -672,6 +701,7 @@ type Store struct {
 	mu       sync.Mutex
 	projects []*Project
 	people   []Person
+	heard    map[string]time.Time // per machine: when its sprintless tool last said it was there
 	nextID   int
 	// Demo is true when the projects are made up and have no repository on GitHub.
 	Demo bool
@@ -690,6 +720,10 @@ type Store struct {
 	// The key AI reviews and agents are paid with. Only an administrator
 	// sets it, and it is never shown again.
 	anthropicKey string
+	// Hosting is Netlify, when the projects are real repositories.
+	Hosting Hosting
+	// The accounts on Netlify an administrator has added, with their tokens.
+	netlify []Netlify
 	// What the templates say about themselves, kept for a while so GitHub is
 	// not asked every time someone is about to pick one.
 	readmes map[string]readme
@@ -707,7 +741,10 @@ func (s *Store) InOrganization(name string) bool {
 type Person struct {
 	Name     string   `json:"name"`
 	Machines []string `json:"machines"`
-	Admin    bool     `json:"admin,omitempty"` // an administrator may do everything
+	// The machines whose sprintless tool has been heard from just now. It is
+	// worked out when asked for and never kept.
+	Online []string `json:"online,omitempty"`
+	Admin  bool     `json:"admin,omitempty"` // an administrator may do everything
 	// What the person may do, set by an administrator: any of the Role values.
 	Roles []string `json:"roles,omitempty"`
 }
@@ -751,7 +788,7 @@ func (s *Store) SetRoles(name string, roles []string, admin bool) ([]Person, err
 	}
 	s.people[i].Roles, s.people[i].Admin = kept, admin
 	s.save()
-	return slices.Clone(s.people), nil
+	return s.peopleNow(), nil
 }
 
 // AnthropicKey returns the key AI reviews and agents are paid with.
@@ -809,7 +846,26 @@ func (s *Store) Member(projectID, name string) bool {
 func (s *Store) People() []Person {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.people)
+	return s.peopleNow()
+}
+
+// How long a machine counts as online after its tool was last heard from.
+// The tool says so every few seconds.
+const onlineFor = 20 * time.Second
+
+// peopleNow is everyone, with the machines that are online right now. Made-up
+// people have no tool running, so their first machine is shown as online.
+func (s *Store) peopleNow() []Person {
+	out := slices.Clone(s.people)
+	for i, p := range out {
+		out[i].Online = nil
+		for j, m := range p.Machines {
+			if s.Demo && j == 0 || time.Since(s.heard[m]) < onlineFor && !s.heard[m].IsZero() {
+				out[i].Online = append(out[i].Online, m)
+			}
+		}
+	}
+	return out
 }
 
 // AddMachine records that a machine is one of the person's. The sprintless
@@ -817,7 +873,6 @@ func (s *Store) People() []Person {
 func (s *Store) AddMachine(person, machine string) ([]Person, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	defer s.save()
 	machine = strings.TrimSpace(machine)
 	if machine == "" {
 		return nil, fmt.Errorf("A machine needs a name: %w", ErrInvalid)
@@ -831,8 +886,13 @@ func (s *Store) AddMachine(person, machine string) ([]Person, error) {
 		}
 		if !slices.Contains(p.Machines, machine) {
 			s.people[i].Machines = append(slices.Clone(p.Machines), machine)
+			s.save()
 		}
-		return slices.Clone(s.people), nil
+		if s.heard == nil {
+			s.heard = map[string]time.Time{}
+		}
+		s.heard[machine] = time.Now()
+		return s.peopleNow(), nil
 	}
 	return nil, fmt.Errorf("person %q: %w", person, ErrNotFound)
 }
@@ -885,6 +945,9 @@ func (s *Store) Move(projectID, reqID, gateID, runsOn string) (ProjectView, erro
 	}
 	if g != nil && !p.canPlace(g, runsOn, kind) {
 		return ProjectView{}, fmt.Errorf("That cannot be on %q in the gate %q: %w", runsOn, g.Name, ErrInvalid)
+	}
+	if c, ok := CatalogEntry(p.catalog(reqID)); ok && g != nil && c.RunsOn != "" && c.RunsOn != runsOn {
+		return ProjectView{}, fmt.Errorf("%q can only be on the Sprintless server: %w", c.Name, ErrInvalid)
 	}
 	if by := p.unmerged(reqID); g != nil && by != nil {
 		return ProjectView{}, fmt.Errorf("That test only exists on the change %q. It can be put in a gate once the change is merged: %w", by.Title, ErrInvalid)
@@ -1319,7 +1382,8 @@ func (s *Store) Report(projectID, itemID, reqID string, res Result) (ProjectView
 // record keeps a finished run of a test, and lets go of the oldest when
 // there are more of that test than are kept.
 func (p *Project) record(it Item, r Requirement, res Result) {
-	if r.Kind != KindSuite {
+	// A test, or a review Sprintless carries out itself.
+	if r.Kind != KindSuite && (r.Kind != KindReview || r.Catalog == "") {
 		return
 	}
 	p.NextRun++

@@ -60,7 +60,7 @@ h2 { font-size: 1rem; }
 /* Top bar */
 /* The name on the left; the project, and who you are, on the right. */
 .top {
-  display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 12px 20px;
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px 20px;
   padding: 12px 20px;
   border-bottom: 1px solid var(--line);
   background: var(--surface);
@@ -74,7 +74,8 @@ h2 { font-size: 1rem; }
   mask: url(/wordmark.png) center / contain no-repeat;
 }
 .tagline { color: var(--muted); font-size: 0.9rem; }
-.signin { margin: 80px auto; max-width: 44ch; text-align: center; }
+.signin { margin: 32px auto 80px; padding: 0 20px; width: 100%; max-width: 980px; text-align: center; }
+.signin-intro { display: block; width: 100%; height: auto; border-radius: 16px; margin-bottom: 40px; }
 .signin h1 { font-size: 1.5rem; margin: 0 0 8px; }
 .signin p { margin: 0 0 24px; }
 .signin-button {
@@ -82,11 +83,35 @@ h2 { font-size: 1rem; }
   border-radius: 8px; padding: 9px 20px; font-weight: 600; text-decoration: none;
 }
 .signin-button:hover { filter: brightness(1.08); }
-.top-right { display: flex; align-items: center; gap: 10px; justify-self: end; white-space: nowrap; }
-.project-picker {
-  font: inherit; color: var(--ink); background: var(--surface);
-  border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; min-width: 14ch; max-width: 32ch;
+.top-right { display: flex; align-items: center; gap: 10px; justify-self: end; align-self: stretch; min-width: 0; max-width: 100%; white-space: nowrap; }
+/* The projects you have open, as tabs that stand on the page below and
+   share its colour. They reach down over the bar's own bottom line. */
+.project-tabs {
+  align-self: stretch; display: flex; align-items: flex-end; gap: 4px; min-width: 0;
+  margin: -12px 0 -13px; padding-top: 8px; overflow-x: auto; scrollbar-width: none;
 }
+.project-tab {
+  display: flex; align-items: center; flex: 0 1 auto; min-width: 9ch; height: 36px;
+  border: 1px solid transparent; border-bottom: 0; border-radius: 10px 10px 0 0; color: var(--muted);
+}
+.project-tab:hover { background: var(--sunken); color: var(--ink); }
+.project-tab[aria-current="true"] { background: var(--bg); border-color: var(--line); color: var(--ink); font-weight: 600; }
+.project-tab button { border: 0; background: none; }
+.project-tab-name {
+  min-width: 0; max-width: 24ch; height: 100%; padding: 0 6px 0 14px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.project-tab-close {
+  flex: none; width: 22px; height: 22px; margin-right: 7px; padding: 0; border-radius: 6px;
+  font-size: 1.1rem; line-height: 1; color: var(--muted);
+}
+.project-tab-close:hover { background: var(--line); color: var(--ink); }
+.project-tab-add {
+  flex: none; width: 30px; height: 30px; margin: 0 0 3px 2px; padding: 0;
+  border: 0; background: none; border-radius: 8px; font-size: 1.3rem; line-height: 1; color: var(--muted);
+}
+.project-tab-add:hover { background: var(--sunken); color: var(--ink); }
+@media (max-width: 900px) { .tagline { display: none; } }
 .me { display: flex; align-items: center; gap: 4px; font-size: 0.9rem; }
 .me-name { color: var(--muted); margin: 0 4px 0 10px; }
 .me button { border: 0; background: none; padding: 5px 10px; border-radius: 7px; color: var(--muted); }
@@ -131,6 +156,33 @@ main {
   background: var(--accent); color: var(--accent-ink); border: 1px solid var(--accent);
   border-radius: 8px; padding: 6px 14px; font-weight: 600; white-space: nowrap;
 }
+/* Tech: what the project is made of and the tests Sprintless comes with */
+.tech { display: flex; flex-direction: column; gap: 22px; max-width: 900px; }
+.catalog h2 { font-size: 1.05rem; margin: 0; }
+.catalog .hint { margin: 4px 0 10px; }
+.tech-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+.tech-pick {
+  display: flex; flex-direction: column; gap: 2px; text-align: left;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px;
+}
+.tech-pick:hover:not(:disabled) { border-color: var(--ink); }
+.tech-pick[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.tech-pick:disabled { cursor: default; }
+.tech-name { font-weight: 650; }
+.tech-about, .tech-none { color: var(--muted); font-size: 0.85rem; }
+.tech-none { margin: 0; }
+.catalog-list { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.catalog-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--line); }
+.catalog-row:first-child { border-top: 0; }
+.catalog-what { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.catalog-name { font-weight: 600; }
+.catalog-about { color: var(--muted); font-size: 0.88rem; }
+.catalog-command { color: var(--muted); font-size: 0.78rem; }
+code.catalog-command { font-family: var(--mono); }
+.catalog-there { color: var(--muted); font-size: 0.85rem; white-space: nowrap; }
+.catalog-add { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 5px 12px; font-weight: 600; white-space: nowrap; }
+.catalog-add:hover { border-color: var(--ink); }
+.card-summary { color: var(--muted); font-size: 0.78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 /* What an issue carries: its type, its priority and its labels */
 .feature-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
 .tag {
@@ -314,22 +366,45 @@ main {
 
 /* Local development: one box in front of the pipeline, across both bands */
 .local {
-  margin: 8px; padding: 12px; z-index: 1;
+  margin: 8px; padding: 18px; z-index: 1;
   background: var(--sunken); border: 1.5px solid var(--muted); border-radius: var(--radius);
-  display: flex; flex-direction: column; gap: 6px;
+  display: flex; flex-direction: column; gap: 8px;
 }
 .local.focus { border-color: var(--ink); }
-.local > .step-label { margin-top: 10px; }
-.local-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.local > .step-label { margin-top: 16px; }
+.local-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.local-title { margin: 0; font-size: 1.15rem; font-weight: 700; letter-spacing: -0.01em; }
 .new-change {
-  border: 0; border-radius: 7px; padding: 4px 10px; white-space: nowrap;
+  border: 0; border-radius: 8px; padding: 7px 14px; white-space: nowrap;
   background: var(--accent); color: var(--accent-ink); font-size: 0.85rem; font-weight: 600;
 }
-.local .gate-items { margin-top: 0; }
-.machine {
-  font: inherit; font-weight: 650; color: var(--ink); background: var(--surface);
-  border: 1px solid var(--line); border-radius: 7px; padding: 2px 6px; margin: 2px 0; max-width: 100%;
+.local .gate-items { margin-top: 0; gap: 6px; }
+.local .gate-item { padding: 8px 10px; }
+/* The machine the developer is at, with a lamp for whether it answers */
+.dev-env { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.dev-env-pick { position: relative; }
+.dev-env-button {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 12px; text-align: left;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px; color: var(--ink);
 }
+.dev-env-button:hover, .dev-env-button[aria-expanded="true"] { border-color: var(--ink); }
+.dev-env-name { flex: 1; min-width: 0; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dev-env-name.none { font-weight: 400; color: var(--muted); }
+.dev-env-chevron { color: var(--muted); font-size: 1.1rem; line-height: 1; }
+.dev-env-menu {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 5; padding: 4px;
+  display: flex; flex-direction: column; gap: 2px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+}
+.dev-env-option {
+  display: flex; align-items: center; gap: 10px; padding: 8px; text-align: left;
+  background: none; border: 0; border-radius: 6px; color: var(--ink);
+}
+.dev-env-option:hover, .dev-env-option[aria-selected="true"] { background: var(--sunken); }
+.dev-env-state { color: var(--muted); font-size: 0.78rem; }
+.lamp { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--line); box-shadow: inset 0 0 0 1.5px var(--muted); }
+.lamp.on { background: var(--passed); box-shadow: 0 0 0 3px var(--passed-bg); }
 /* One of your changes, and whether this machine is on it */
 .change-row { display: flex; align-items: center; gap: 6px; }
 .change-row .gate-item { flex: 1; min-width: 0; }
@@ -341,7 +416,7 @@ main {
 }
 .switch:hover { border-color: var(--ink); }
 .open-pr {
-  margin-top: 8px; border: 0; border-radius: 8px; padding: 8px 12px;
+  margin-top: 14px; border: 0; border-radius: 8px; padding: 10px 12px;
   background: var(--accent); color: var(--accent-ink); font-weight: 650;
 }
 .open-pr:disabled { background: var(--surface); color: var(--muted); border: 1px solid var(--line); cursor: not-allowed; }
@@ -352,7 +427,7 @@ main {
   color: var(--ink); border: 1px dashed var(--muted); border-radius: 999px; padding: 0 6px;
 }
 .local-empty { color: var(--muted); font-size: 0.85rem; padding: 4px 2px; }
-.local-checks { display: flex; flex-direction: column; gap: 6px; min-height: 48px; border-radius: 6px; }
+.local-checks { display: flex; flex-direction: column; gap: 8px; min-height: 48px; border-radius: 6px; }
 .gate-item.travelling { position: relative; z-index: 2; border-color: var(--ink); box-shadow: 0 4px 14px rgb(0 0 0 / 0.25); }
 .cell {
   margin: 0 6px; padding: 6px;
@@ -510,7 +585,7 @@ main {
   max-width: calc(100vw - 32px);
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 700px) {
   .top { grid-template-columns: 1fr; }
   .top-right { justify-self: start; }
 }
@@ -531,6 +606,15 @@ main {
 
 /* The front page, the administration page and a project that is not ready */
 .page, .not-ready { width: 100%; max-width: 900px; margin: 0 auto; }
+/* The front page has the running track behind it: big, faint, in the upper
+   left corner and partly outside it. */
+main:has(> #front:not([hidden])) { position: relative; }
+main:has(> #front:not([hidden]))::before {
+  content: ""; position: absolute; top: -3vw; left: -9vw; z-index: 0; pointer-events: none;
+  width: max(62vw, 620px); aspect-ratio: 1862 / 845; opacity: 0.2;
+  background: url(/track.webp) left top / contain no-repeat;
+}
+#front { position: relative; z-index: 1; }
 .page .section-head { justify-content: space-between; margin-bottom: 16px; }
 .page h2 { margin: 28px 0 4px; }
 .page .primary, .empty .primary {
@@ -567,6 +651,8 @@ main {
 .key-form button { border: 1px solid var(--line); background: none; border-radius: 8px; padding: 6px 14px; }
 .key-state { color: var(--muted); margin-right: 8px; }
 .key-state.set { color: var(--passed); }
+.key-form + .key-form { margin-top: 8px; }
+.hint small { font-size: inherit; }
 /* Adding a project: one question on each page */
 .dialog:has(.add-project) { width: min(620px, calc(100vw - 32px)); }
 .add-project h2 { justify-content: space-between; }
@@ -581,7 +667,14 @@ main {
 .way > span:first-child { font-weight: 600; }
 .way small { grid-column: 1; margin-top: 2px; }
 .way-arrow { grid-column: 2; grid-row: 1 / span 2; color: var(--muted); font-size: 1.3rem; }
-.pick { margin-bottom: 12px; }
+/* The projects that are there already, above the ways to add one */
+.project-rows {
+  max-height: min(260px, 36vh); overflow-y: auto; padding: 4px; margin-bottom: 18px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
+}
+.project-rows .pick-row[aria-current="true"] { background: var(--surface); border-color: var(--line); }
+.add-label { margin-bottom: 8px; }
+.pick-box { margin-bottom: 12px; }
 .pick-list {
   height: min(320px, 50vh); overflow-y: auto; margin-top: 8px; padding: 4px;
   border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
@@ -605,7 +698,7 @@ main {
   display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 12px;
   height: min(440px, 60vh); margin-bottom: 14px;
 }
-.pick-with-preview .pick { display: flex; flex-direction: column; min-height: 0; margin: 0; }
+.pick-with-preview .pick-box { display: flex; flex-direction: column; min-height: 0; margin: 0; }
 .pick-with-preview .pick-list { flex: 1; height: auto; }
 .readme { overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; font-size: 0.9rem; line-height: 1.5; }
 .readme-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; color: var(--muted); font-size: 0.8rem; }
@@ -686,17 +779,6 @@ main {
 .no-tasks { color: var(--muted); border: 1px dashed var(--line); border-radius: 10px; padding: 16px; margin: 0; }
 .page .projects-head { margin-top: 36px; }
 
-/* A new environment: what it is, and the gate in front of it */
+/* A new environment */
 .environment-form .choice { margin-bottom: 14px; }
 .environment-form .task-columns { margin-bottom: 0; }
-.env-gate-columns { display: grid; grid-template-columns: 170px 1fr; gap: 12px; margin-bottom: 14px; }
-.env-source { display: block; width: 100%; text-align: left; cursor: grab; }
-.env-source .card-top, .env-source .card-detail { display: flex; }
-.env-gate { min-height: 96px; }
-.env-gate.drop-active { border-color: var(--drop); }
-.env-approval {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: center;
-  background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px;
-  box-shadow: inset 3px 0 0 var(--approval);
-}
-.dialog .env-approval input, .dialog .env-approval select { padding: 4px 8px; }
