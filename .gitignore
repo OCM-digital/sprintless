@@ -1,4 +1,7 @@
 dist/
 sprintless-*.json
 sprintless-*.json.new
+sprintless-*.vault
+sprintless-*.vault.new
+sprintless-*.vault-key
 .env

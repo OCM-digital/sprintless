@@ -50,6 +50,12 @@ const can = {
 // An approval is given by the person it names, or by anyone with the role it
 // names. On a server nobody signs in to, anyone may.
 const mayApprove = (c) => !state.me.login || (c.user ? c.user === state.user : has(c.role || "owner"));
+// Secrets: whoever created the project decides who may see and change them,
+// per environment; so does an administrator. Whoever may change may see.
+const grantsMe = (grants) => (grants ?? []).some((g) => (g.user ? g.user === state.user : state.me.roles.includes(g.role)));
+const mayGrantSecrets = (p) => !state.me.login || state.me.admin || p.creator === state.user;
+const maySecrets = (p, envId, edit) =>
+  !state.me.login || p.creator === state.user || grantsMe(p.secretAccess[envId]?.edit) || (!edit && grantsMe(p.secretAccess[envId]?.view));
 // Who gives an approval, in words.
 const approver = (r) => r.user || ROLES[r.role || "owner"];
 // The make commands every project answers to.
@@ -325,6 +331,18 @@ function flowState(p, action) {
 
 const FLOW_TITLE = { blocked: "The gate before this is stopping something", ready: "Something is ready to go through", idle: "" };
 
+// secretsButton opens the secrets of an environment, for those who may see
+// them or decide who may.
+function secretsButton(step) {
+  const p = project();
+  if (!maySecrets(p, step.id, false) && !mayGrantSecrets(p)) return null;
+  return h(
+    "button",
+    { class: "env-secrets", title: `The secrets ${step.name} runs with, such as API keys`, onclick: () => openSecrets(step) },
+    p.secretVersions[step.id] ? "Secrets" : "+ Secrets"
+  );
+}
+
 function environmentEl(step, column) {
   return h(
     "div",
@@ -340,6 +358,7 @@ function environmentEl(step, column) {
         h("button", { class: "card-remove", title: "Take out of the pipeline", "aria-label": `Take ${step.name} out of the pipeline`, onclick: () => openRemoveEnvironment(step) }, "×")
     ),
     step.detail && h("span", { class: "env-url" }, step.detail),
+    secretsButton(step),
     step.version && h("span", { class: "env-version", title: step.branch ? `The commit the branch ${step.branch} is at` : null }, step.version),
     (step.branch || step.url) &&
       h(
@@ -561,7 +580,8 @@ function localEl(p, gate, runner, env) {
             { class: "dev-env" },
             h("span", { class: "step-label", id: "dev-env-label" }, "Dev environment"),
             devEnvPicker(),
-            env?.url && h("span", { class: "env-url" }, env.url)
+            env?.url && h("span", { class: "env-url" }, env.url),
+            env && secretsButton(env)
           ),
           h("div", { class: "step-label" }, "Your changes"),
           h(
@@ -586,7 +606,7 @@ function localEl(p, gate, runner, env) {
           ),
         ]
       : [
-          h("div", { class: "local-head" }, h("div", {}, h("div", { class: "step-label" }, "In development"), h("div", { class: "gate-name" }, "Changes being worked on"))),
+          h("div", { class: "local-head" }, h("div", {}, h("div", { class: "step-label" }, "In development"), h("div", { class: "gate-name" }, "Changes being worked on")), env && secretsButton(env)),
           h("div", { class: "gate-items" }, changes.length ? changes.map(itemEl) : h("div", { class: "local-empty" }, "Nobody is working on a change right now.")),
         ],
     // The checks are shown to those who run them and those who set them up.
@@ -2289,6 +2309,176 @@ async function openEnvironmentForm() {
 }
 
 // openRemoveEnvironment asks before an environment is taken out again.
+// ---- Secrets ----
+
+// grantPicker is the roles and the people of a project as boxes to tick.
+function grantPicker(p, label, chosen) {
+  const people = state.people.map((x) => x.name).filter((name) => p.members.includes(name) && name !== p.creator);
+  const has = (g) => chosen.some((c) => (c.role ?? "") === (g.role ?? "") && (c.user ?? "") === (g.user ?? ""));
+  const box = (g, text) => h("label", { class: "grant" }, h("input", { type: "checkbox", checked: has(g) ? "" : null, "data-grant": JSON.stringify(g) }), text);
+  const el = h(
+    "fieldset",
+    { class: "grants" },
+    h("legend", {}, label),
+    Object.entries(ROLES).map(([id, name]) => box({ role: id }, `Everyone who is ${name}`)),
+    people.map((name) => box({ user: name }, name))
+  );
+  el.read = () => [...el.querySelectorAll("input:checked")].map((i) => JSON.parse(i.dataset.grant));
+  return el;
+}
+
+// openSecrets shows the secrets of an environment to those who may see
+// them, and who may see them to whoever decides that.
+async function openSecrets(step) {
+  const dialog = document.getElementById("dialog");
+  const p = project();
+  const base = `/api/projects/${p.id}/environments/${encodeURIComponent(step.id)}`;
+  const view = maySecrets(p, step.id, false);
+  const edit = maySecrets(p, step.id, true);
+  const grant = mayGrantSecrets(p);
+  let values = {};
+  let log = [];
+  if (view) {
+    try {
+      ({ values, log } = await api("GET", `${base}/secrets`));
+    } catch (err) {
+      return toast(err.message);
+    }
+  }
+  const local = p.steps.find((s) => s.kind === "environment") === step;
+  const error = h("p", { class: "form-error", role: "alert", hidden: true });
+  const rows = h("div", { class: "secret-rows" });
+  const shown = h("input", { type: "checkbox", onchange: () => rows.querySelectorAll(".secret-value").forEach((i) => (i.type = shown.checked ? "text" : "password")) });
+  const row = (name = "", value = "") => {
+    const el = h(
+      "div",
+      { class: "secret-row" },
+      h("input", {
+        class: "secret-name", value: name, placeholder: "NAME", "aria-label": "Name", autocomplete: "off", spellcheck: "false", disabled: edit ? null : "",
+        // Lines pasted from a .env file become a row each.
+        onpaste: (e) => {
+          const lines = e.clipboardData.getData("text").split(/\r?\n/).filter((l) => /^\s*(export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=/.test(l));
+          if (!lines.length) return;
+          e.preventDefault();
+          for (const line of lines) {
+            const [, key, raw] = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+            const quoted = raw.match(/^(["'])(.*)\1$/);
+            rows.append(row(key, quoted ? quoted[2] : raw));
+          }
+          if (!el.querySelector(".secret-name").value) el.remove();
+        },
+      }),
+      h("input", { class: "secret-value", type: shown.checked ? "text" : "password", value, placeholder: "value", "aria-label": "Value", autocomplete: "off", spellcheck: "false", disabled: edit ? null : "" }),
+      edit && h("button", { type: "button", class: "card-remove", title: "Remove", "aria-label": `Remove ${name || "this secret"}`, onclick: () => el.remove() }, "×")
+    );
+    return el;
+  };
+  const names = Object.keys(values).sort();
+  rows.append(...names.map((n) => row(n, values[n])));
+  if (edit && !names.length) rows.append(row());
+  const access = p.secretAccess[step.id] ?? { view: [], edit: [] };
+  const viewers = grant && grantPicker(p, "May see them", access.view);
+  const editors = grant && grantPicker(p, "May see and change them", access.edit);
+  // GitHub can be given a copy, for what runs there. Not of local development.
+  const github = grant && !local && !state.demo && h("input", { type: "checkbox", checked: access.github ? "" : null });
+
+  const el = h(
+    "form",
+    {
+      class: "secrets-form",
+      onsubmit: async (e) => {
+        e.preventDefault();
+        error.hidden = true;
+        try {
+          let updated;
+          if (edit) {
+            const next = {};
+            for (const r of rows.querySelectorAll(".secret-row")) {
+              const name = r.querySelector(".secret-name").value.trim();
+              if (!name) continue;
+              if (name in next) throw new Error(`${name} is there twice.`);
+              next[name] = r.querySelector(".secret-value").value;
+            }
+            updated = await api("PUT", `${base}/secrets`, { values: next });
+          }
+          if (grant) updated = await api("PUT", `${base}/secret-access`, { view: viewers.read(), edit: editors.read(), github: github ? github.checked : Boolean(access.github) });
+          if (updated) state.projects = state.projects.map((x) => (x.id === updated.id ? updated : x));
+          dialog.close();
+          render();
+        } catch (err) {
+          error.textContent = err.message;
+          error.hidden = false;
+        }
+      },
+    },
+    h("h2", {}, `Secrets of ${step.name}`),
+    h(
+      "p",
+      { class: "form-note" },
+      "What the software needs to run here and nobody else should read, such as API keys. They are kept encrypted in Sprintless's vault, not in the repository. ",
+      local
+        ? "The sprintless tool writes them to .env in the project's folder, on the machines of the developers who may see them."
+        : "Whoever may see them can fetch them as a .env file."
+    ),
+    view
+      ? [
+          rows,
+          h(
+            "div",
+            { class: "secret-tools" },
+            edit && h("button", { type: "button", onclick: () => rows.append(row()) }, "+ Add secret"),
+            h("label", { class: "grant" }, shown, "Show values"),
+            names.length > 0 && h("a", { href: `${base}/env`, download: `${step.id}.env`, title: "What is saved, as a .env file" }, "Download .env")
+          ),
+          !edit && h("p", { class: "form-note" }, "You may see these, not change them."),
+        ]
+      : h("p", { class: "form-note" }, "You decide who may see these, but are not one of them yourself. Tick yourself below to see them."),
+    grant && [
+      h("p", { class: "form-label" }, "Who may"),
+      h("div", { class: "form-pair" }, viewers, editors),
+      github &&
+        h(
+          "label",
+          { class: "grant", title: "GitHub keeps them and never shows them again. Anyone who can write a workflow in the repository can use them there." },
+          github,
+          `Give GitHub a copy, for what runs in GitHub Actions as the environment ${step.id}`
+        ),
+      h(
+        "p",
+        { class: "form-note" },
+        p.creator ? `${p.creator} created the project and always may.` : "Nobody is recorded as having created this project, so an administrator decides.",
+        " Taking someone off does not make them forget a value they have seen: replace it where it comes from."
+      ),
+    ],
+    log.length > 0 &&
+      h(
+        "details",
+        { class: "secret-log" },
+        h("summary", {}, "What has happened lately"),
+        log.map((entry) =>
+          h(
+            "div",
+            {},
+            h("b", {}, entry.by || "Someone"),
+            ` ${{ viewed: "looked at them", fetched: "had them written to a machine", copied: "had them copied to GitHub", changed: `changed ${(entry.names ?? []).join(", ")}` }[entry.what] ?? entry.what} `,
+            h("span", { class: "muted", title: new Date(entry.at).toLocaleString() }, ago(entry.at))
+          )
+        )
+      ),
+    error,
+    h(
+      "div",
+      { class: "form-buttons" },
+      h("button", { type: "button", onclick: () => dialog.close() }, edit || grant ? "Cancel" : "Close"),
+      (edit || grant) && h("button", { type: "submit", class: "primary" }, "Save")
+    )
+  );
+  dialog.classList.add("wide");
+  dialog.addEventListener("close", () => dialog.classList.remove("wide"), { once: true });
+  fill(dialog, el);
+  dialog.showModal();
+}
+
 function openRemoveEnvironment(step) {
   const dialog = document.getElementById("dialog");
   const projectId = state.projectId;

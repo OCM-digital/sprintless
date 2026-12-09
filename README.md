@@ -100,6 +100,7 @@ Sprintless is an early prototype. This is what works and what does not:
 | Netlify subsites: a project served under a path of another site, set up from Sprintless | |
 | Approvals asked of a role or of one person, listed as your tasks on the front page | |
 | A Tech page per project: what it is made of, and tests that come with Sprintless for that, added with a click | Tests that drive the running site in a browser |
+| Secrets per environment in a vault on the server, encrypted, with the project's creator deciding who may see and change them; written to `.env` on developers' machines for local development, and copied to GitHub's environment secrets when asked | Secrets pushed to Netlify and other hosts |
 | The AI review "Check changes against requirements": Claude holds a change's diff up against the issues it covers, on the Sprintless server | |
 
 The plan is in [docs/feature-list.html](docs/feature-list.html).
@@ -129,6 +130,9 @@ curl -fsSL http://127.0.0.1:7700/install.sh | sh
 
 On a server people sign in to, copy the line from "Get sprintless on your
 machine" on the website. It carries a token that says the machine is yours.
+
+When the server has been updated, `sprintless update` gets the tool the
+latest version the server has, and starts the background agent again on it.
 
 Then run `sprintless` for local development in the terminal. Everything on
 it can be clicked, and has a key as well:

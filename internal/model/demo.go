@@ -1,5 +1,7 @@
 package model
 
+import "github.com/OCM-digital/sprintless/internal/vault"
+
 // NewDemoStore returns a store filled with made-up projects, so the website
 // can be tried before anything real is connected.
 // Runner IDs used by the demo projects.
@@ -184,7 +186,10 @@ func NewDemoStore() *Store {
 
 	webshop.Checkouts = map[string]string{"anna-thinkpad": "wishlist"}
 
+	// Made-up secrets are kept until the server stops.
+	secrets, _ := vault.Open("", vault.NewKey())
 	return &Store{
+		Vault:    secrets,
 		Demo:     true,
 		projects: []*Project{webshop, invoices},
 		people: []Person{

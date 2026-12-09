@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -56,6 +57,33 @@ func (c *Client) do(method, path string, body, out any) error {
 		return errors.New(failure.Error)
 	}
 	return json.NewDecoder(res.Body).Decode(out)
+}
+
+// Env returns the secrets of an environment as a .env file. allowed is false
+// when whoever this machine belongs to may not see them.
+func (c *Client) Env(project, env string) (text string, allowed bool, err error) {
+	req, err := http.NewRequest("GET", c.Server+"/api/projects/"+url.PathEscape(project)+"/environments/"+url.PathEscape(env)+"/env?for=machine", nil)
+	if err != nil {
+		return "", false, err
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	res, err := c.HTTP.Do(req)
+	if err != nil {
+		return "", false, fmt.Errorf("the Sprintless server at %s does not answer", c.Server)
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(res.Body)
+	switch {
+	case err != nil:
+		return "", false, err
+	case res.StatusCode == http.StatusForbidden:
+		return "", false, nil
+	case res.StatusCode >= 400:
+		return "", false, errors.New("the server answered " + res.Status)
+	}
+	return string(data), true, nil
 }
 
 func (c *Client) change(project, path string, body any) (model.ProjectView, error) {

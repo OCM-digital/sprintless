@@ -31,3 +31,40 @@ func TestRunSuiteThatComesWithSprintless(t *testing.T) {
 		t.Errorf("the Makefile's own target: %v, %q, want it to take the command's place", passed, log)
 	}
 }
+
+func TestWriteEnv(t *testing.T) {
+	dir := t.TempDir()
+	ws := Workspace{Dir: dir}
+	if _, err := ws.git("init", "-q"); err != nil {
+		t.Fatal(err)
+	}
+	wrote, err := ws.WriteEnv("Local", "KEY=one\n")
+	if err != nil || !wrote {
+		t.Fatalf("first time: %v, %v", wrote, err)
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, ".env"))
+	if !strings.HasPrefix(string(data), envMark) || !strings.HasSuffix(string(data), "\nKEY=one\n") {
+		t.Errorf(".env = %q", data)
+	}
+	if info, _ := os.Stat(filepath.Join(dir, ".env")); info.Mode().Perm() != 0o600 {
+		t.Errorf(".env can be read by others: %v", info.Mode())
+	}
+	// Git leaves it out, though the project never said so.
+	if status, _ := ws.git("status", "--porcelain"); status != "" {
+		t.Errorf("git sees %q", status)
+	}
+	if wrote, _ := ws.WriteEnv("Local", "KEY=one\n"); wrote {
+		t.Error("wrote the same again")
+	}
+	if wrote, _ := ws.WriteEnv("Local", "KEY=two\n"); !wrote {
+		t.Error("did not write a change")
+	}
+	// A file the developer wrote is theirs.
+	os.WriteFile(filepath.Join(dir, ".env"), []byte("MINE=1\n"), 0o600)
+	if wrote, err := ws.WriteEnv("Local", "KEY=three\n"); wrote || err == nil {
+		t.Errorf("wrote over the developer's own file: %v, %v", wrote, err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, ".env")); string(data) != "MINE=1\n" {
+		t.Errorf(".env = %q", data)
+	}
+}

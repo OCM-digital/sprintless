@@ -29,6 +29,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/OCM-digital/sprintless/internal/vault"
 )
 
 // Step kinds.
@@ -246,6 +248,11 @@ type Project struct {
 	Repo       string
 	Members    []string // people with access to the repository; only they see the project
 	Tech       []string `json:",omitempty"` // what it is made of, as IDs of Techs
+	// Who created the project. They decide who may see the secrets of its
+	// environments, which are kept in the vault and not here.
+	Creator        string                  `json:",omitempty"`
+	SecretAccess   map[string]SecretAccess `json:",omitempty"` // per environment
+	SecretVersions map[string]int          `json:",omitempty"` // per environment: how many times its secrets have changed
 	Runners    []Runner // drawn as layers, top to bottom
 	Steps      []Step
 	Unassigned []Requirement // requirements that exist but are in no gate
@@ -327,6 +334,11 @@ type ProjectView struct {
 	Repo       string            `json:"repo"`
 	Members    []string          `json:"members"`
 	Tech       []string          `json:"tech"`
+	// Secrets: who created the project and so decides, who may see and change
+	// them per environment, and how many times each environment's have changed.
+	Creator        string                  `json:"creator,omitempty"`
+	SecretAccess   map[string]SecretAccess `json:"secretAccess"`
+	SecretVersions map[string]int          `json:"secretVersions"`
 	Runners    []Runner          `json:"runners"`
 	Steps      []Step            `json:"steps"`
 	Unassigned []Requirement     `json:"unassigned"`
@@ -406,6 +418,13 @@ func (p *Project) view() ProjectView {
 	}
 	if v.Missing == nil {
 		v.Missing = []string{}
+	}
+	v.Creator, v.SecretAccess, v.SecretVersions = p.Creator, p.SecretAccess, p.SecretVersions
+	if v.SecretAccess == nil {
+		v.SecretAccess = map[string]SecretAccess{}
+	}
+	if v.SecretVersions == nil {
+		v.SecretVersions = map[string]int{}
 	}
 	if v.Tech = p.Tech; v.Tech == nil {
 		v.Tech = []string{}
@@ -712,6 +731,8 @@ type Store struct {
 	Git string
 	// Path is the file everything is kept in between runs. Empty keeps nothing.
 	Path string
+	// Vault is where the secrets of environments are kept.
+	Vault *vault.Vault
 	// Who is in the organization, as GitHub last said. Nil before it has.
 	members []string
 	// The organization's repositories, as GitHub last said. A repository is

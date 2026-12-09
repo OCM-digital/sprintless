@@ -24,6 +24,7 @@ type Agent struct {
 	git   string            // what comes before owner/name.git to fetch a repository
 	seen  map[string]string // per project: the change the server last had this machine on
 	ran   map[string]string // per change: the commit its checks were last run on
+	env   map[string]string // per project: the secrets its .env file was last written from
 }
 
 func (a *Agent) say(format string, args ...any) {
@@ -138,6 +139,7 @@ func (a *Agent) project(ctx context.Context, p model.ProjectView) error {
 			return err
 		}
 	}
+	a.secrets(p, ws)
 	branch, err := ws.Branch()
 	if err != nil {
 		return err
@@ -190,6 +192,43 @@ func (a *Agent) project(ctx context.Context, p model.ProjectView) error {
 		}
 	}
 	return a.check(ctx, p, ws, *onBranch)
+}
+
+// secrets writes the project's .env file from the secrets of the environment
+// that is local development, when they have changed and the developer may
+// see them. A .env file the developer wrote is left alone.
+func (a *Agent) secrets(p model.ProjectView, ws Workspace) {
+	local := slices.IndexFunc(p.Steps, func(s model.Step) bool { return s.Kind == model.StepEnvironment })
+	if local < 0 {
+		return
+	}
+	id := p.Steps[local].ID
+	// Asked again when the secrets change, and when who may see them does.
+	now := fmt.Sprintf("%d %v", p.SecretVersions[id], p.SecretAccess[id])
+	if a.env == nil {
+		a.env = map[string]string{}
+	}
+	if last, asked := a.env[p.ID]; asked && last == now {
+		return
+	}
+	if p.SecretVersions[id] == 0 {
+		a.env[p.ID] = now
+		return
+	}
+	text, allowed, err := a.Client.Env(p.ID, id)
+	if err != nil {
+		return // tried again at the next look
+	}
+	a.env[p.ID] = now
+	if !allowed {
+		return
+	}
+	switch wrote, err := ws.WriteEnv(p.Steps[local].Name, text); {
+	case err != nil:
+		a.say("%s: %v", p.Name, err)
+	case wrote:
+		a.say("%s: wrote .env from the secrets of %s", p.Name, p.Steps[local].Name)
+	}
 }
 
 func (a *Agent) makeFolder(ctx context.Context, p model.ProjectView, ws Workspace) error {

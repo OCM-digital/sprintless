@@ -218,3 +218,43 @@ func (w Workspace) RunSuite(ctx context.Context, name, command string) (passed b
 	}
 	return false, fmt.Sprintf("Failed after %s", took), log
 }
+
+// What the first line of a .env file that Sprintless wrote starts with.
+const envMark = "# Written by Sprintless"
+
+// WriteEnv writes the project's .env file from the secrets of an
+// environment, and reports whether it changed anything. A .env file that
+// someone else wrote is left as it is, and Git is told to leave the file out
+// when the project does not already do so.
+func (w Workspace) WriteEnv(environment, secrets string) (bool, error) {
+	path := filepath.Join(w.Dir, ".env")
+	text := envMark + " from the secrets of " + environment + ". Change them there: what is written here is replaced.\n" + secrets
+	old, err := os.ReadFile(path)
+	switch {
+	case err == nil && string(old) == text:
+		return false, nil
+	case err == nil && !strings.HasPrefix(string(old), envMark):
+		return false, errors.New("there is a .env file that Sprintless did not write, so the secrets were not written. Remove it to get them")
+	case err != nil && !errors.Is(err, os.ErrNotExist):
+		return false, err
+	}
+	if _, err := w.git("check-ignore", "-q", ".env"); err != nil {
+		// Left out on this machine only; the project's own .gitignore is its own business.
+		exclude := filepath.Join(w.Dir, ".git", "info", "exclude")
+		if err := os.MkdirAll(filepath.Dir(exclude), 0o755); err != nil {
+			return false, err
+		}
+		f, err := os.OpenFile(exclude, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return false, err
+		}
+		_, err = f.WriteString("\n.env\n")
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	return true, os.WriteFile(path, []byte(text), 0o600)
+}

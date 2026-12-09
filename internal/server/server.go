@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/OCM-digital/sprintless/internal/model"
+	"github.com/OCM-digital/sprintless/internal/vault"
 	"github.com/OCM-digital/sprintless/internal/netlify"
 	"github.com/OCM-digital/sprintless/web"
 )
@@ -93,7 +94,13 @@ func New(store *model.Store, login *Login) http.Handler {
 		if !may(w, r) || !readJSON(w, r, &body) {
 			return
 		}
-		reply(w)(store.AddProject(body.Name, body.Template))
+		v, err := store.AddProject(body.Name, body.Template)
+		if err == nil {
+			// Whoever adds a project decides who may see its secrets.
+			store.SetCreator(v.ID, user(r))
+			v.Creator = user(r)
+		}
+		reply(w)(v, err)
 	})
 
 	// An administrator decides what a person may do.
@@ -369,6 +376,56 @@ func New(store *model.Store, login *Login) http.Handler {
 		reply(w)(store.Add(r.PathValue("project"), model.Requirement{
 			Kind: body.Kind, Name: body.Name, Detail: body.Detail, Duration: body.Duration, Role: body.Role, User: body.User,
 		}))
+	})
+
+	// The secrets of an environment, for those who may see them, and for
+	// whoever decides that: what has happened to them lately.
+	mux.HandleFunc("GET /api/projects/{project}/environments/{environment}/secrets", func(w http.ResponseWriter, r *http.Request) {
+		project, env := r.PathValue("project"), r.PathValue("environment")
+		values, err := store.Secrets(project, env, user(r), vault.Viewed)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		log, err := store.SecretLog(project, env, user(r))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"values": values, "log": log})
+	})
+	mux.HandleFunc("PUT /api/projects/{project}/environments/{environment}/secrets", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Values map[string]string `json:"values"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+		reply(w)(store.SetSecrets(r.PathValue("project"), r.PathValue("environment"), user(r), body.Values))
+	})
+	// The same secrets as a .env file. The sprintless tool on a developer's
+	// machine fetches the one for local development.
+	mux.HandleFunc("GET /api/projects/{project}/environments/{environment}/env", func(w http.ResponseWriter, r *http.Request) {
+		what := vault.Viewed
+		if r.URL.Query().Get("for") == "machine" {
+			what = vault.Fetched
+		}
+		values, err := store.Secrets(r.PathValue("project"), r.PathValue("environment"), user(r), what)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Write([]byte(model.EnvFile(values)))
+	})
+	// Who may see and change the secrets of an environment.
+	mux.HandleFunc("PUT /api/projects/{project}/environments/{environment}/secret-access", func(w http.ResponseWriter, r *http.Request) {
+		var body model.SecretAccess
+		if !readJSON(w, r, &body) {
+			return
+		}
+		reply(w)(store.SetSecretAccess(r.PathValue("project"), r.PathValue("environment"), user(r), body))
 	})
 
 	// What Sprintless knows how to test: the technologies, and the tests it

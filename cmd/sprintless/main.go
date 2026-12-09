@@ -27,6 +27,7 @@ import (
 	"github.com/OCM-digital/sprintless/internal/review"
 	"github.com/OCM-digital/sprintless/internal/server"
 	"github.com/OCM-digital/sprintless/internal/tui"
+	"github.com/OCM-digital/sprintless/internal/vault"
 	"github.com/OCM-digital/sprintless/templates"
 )
 
@@ -40,6 +41,7 @@ On a developer's machine:
                     [-root folder]      Where projects are checked out, unless you pick a folder for one
   sprintless agent                      Keep project folders, branches and checks in step with the server
   sprintless agent install              Run the agent in the background from now on
+  sprintless update                     Get the latest sprintless the server has, in place of this one
 
 On the server:
   sprintless server [-addr host:port]   Run the website with made-up projects
@@ -79,6 +81,8 @@ func main() {
 		} else {
 			err = runAgent()
 		}
+	case "update":
+		err = runUpdate()
 	case "server":
 		runServer(os.Args[2:])
 	case "help", "-h", "--help":
@@ -161,6 +165,20 @@ func runServer(args []string) {
 			log.Fatal(err)
 		}
 		store.Git = os.Getenv("SPRINTLESS_GIT")
+		// The secrets of environments are kept in a vault beside the state.
+		// Its key is kept apart: in SPRINTLESS_VAULT_KEY, or else in a file
+		// of its own that is made the first time.
+		key := os.Getenv("SPRINTLESS_VAULT_KEY")
+		if key == "" {
+			keyPath := strings.TrimSuffix(*data, ".json") + ".vault-key"
+			if key, err = vault.LoadKey(keyPath); err != nil {
+				log.Fatal(err)
+			}
+			log.Printf("The vault's key is in %s. Keep a copy of it somewhere else than the vault: without it the secrets cannot be read", keyPath)
+		}
+		if store.Vault, err = vault.Open(strings.TrimSuffix(*data, ".json")+".vault", key); err != nil {
+			log.Fatal(err)
+		}
 		// SPRINTLESS_NETLIFY is set when something stands in for Netlify's API.
 		store.Hosting = &netlify.Client{API: os.Getenv("SPRINTLESS_NETLIFY")}
 		// An organization with no template made for Sprintless gets the one

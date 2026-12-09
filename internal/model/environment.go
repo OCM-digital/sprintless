@@ -190,6 +190,7 @@ func (s *Store) RemoveEnvironment(projectID, envID string) (ProjectView, error) 
 		p.Unassigned = append(p.Unassigned, r)
 	}
 	p.Steps = slices.Delete(slices.Clone(p.Steps), at-2, at+1)
+	s.forgetSecrets(p, envID)
 	// What waited at the gate waits at the one that came after, or is through.
 	after := ""
 	for _, st := range p.Steps[at-2:] {
