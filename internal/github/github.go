@@ -500,6 +500,18 @@ func (c *Client) GitRemote(name string) (string, []string, error) {
 	}, nil
 }
 
+// GitCredential returns what lets git in to one repository over HTTPS, and
+// to that one only: for a development environment on the Sprintless server,
+// which fetches and pushes as the app and has no keys of its own. Only the
+// server's GitHub App can hand one out.
+func (c *Client) GitCredential(name string) (username, password string, err error) {
+	if c.App == nil || c.Gitea {
+		return "", "", fmt.Errorf("only a server with its own GitHub App lets a development environment in to a repository")
+	}
+	token, err := c.App.repositoryToken(c.Org, name)
+	return "x-access-token", token, err
+}
+
 // List returns the people in the organization and the repositories it has.
 // A template is what projects are started from, not one that can be a project.
 func (c *Client) List() (people []string, repos []model.Repository, err error) {

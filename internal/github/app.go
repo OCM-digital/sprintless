@@ -116,6 +116,27 @@ func (a *App) installationToken(org string) (string, time.Time, error) {
 	return out.Token, out.ExpiresAt, err
 }
 
+// repositoryToken returns a token that reads and writes the code of one
+// repository of the organization and nothing else, for an hour.
+func (a *App) repositoryToken(org, repo string) (string, error) {
+	jwt, err := a.jwt(time.Now())
+	if err != nil {
+		return "", err
+	}
+	var installation struct {
+		ID int64 `json:"id"`
+	}
+	if err := send(a.HTTP, "GET", a.API+"/orgs/"+url.PathEscape(org)+"/installation", jwt, nil, &installation); err != nil {
+		return "", err
+	}
+	var out struct {
+		Token string `json:"token"`
+	}
+	ask := map[string]any{"repositories": []string{repo}, "permissions": map[string]string{"contents": "write"}}
+	err = send(a.HTTP, "POST", fmt.Sprintf("%s/app/installations/%d/access_tokens", a.API, installation.ID), jwt, ask, &out)
+	return out.Token, err
+}
+
 // AuthorizeURL is where a person is sent to sign in. GitHub sends them back
 // to redirect, with the state they left with.
 func (a *App) AuthorizeURL(redirect, state string) string {

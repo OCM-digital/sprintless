@@ -10,13 +10,6 @@
     --card: #ffffff; --build: #0b6b57; --build-bg: #e0f2ec;
     --reuse: #6a4a00; --reuse-bg: #f7ecd0;
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #16181a; --fg: #e8e6e1; --muted: #9a9fa5; --line: #2c3034;
-      --card: #1d2023; --build: #7fd6bf; --build-bg: #12382f;
-      --reuse: #e8c877; --reuse-bg: #3a2e10;
-    }
-  }
   * { box-sizing: border-box; }
   body {
     margin: 0; background: var(--bg); color: var(--fg);
@@ -188,6 +181,8 @@
     <li>Automatic pull request review, which can be a requirement in a gate <span class="tag b">Build</span></li>
     <li>Agents can create and take tasks <span class="tag b">Build</span></li>
     <li>Claude and Claude Code are used unchanged, both as an agent and as your own tool <span class="tag r">Reuse: Claude Code</span></li>
+    <li>Sprintless Coder: a code editor in the project, on your dev environment and change, with a live preview and a chat with Claude through Claude Code or the server's key <span class="tag r">Reuse: Monaco, Claude Code</span></li>
+    <li>Development environments on the Sprintless server, a container per developer <span class="tag r">Reuse: Docker</span></li>
   </ul>
 </section>
 

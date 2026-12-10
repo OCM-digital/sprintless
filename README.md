@@ -103,6 +103,8 @@ Sprintless is an early prototype. This is what works and what does not:
 | A Tech page per project: what it is made of, and tests that come with Sprintless for that, added with a click | Tests that drive the running site in a browser |
 | Secrets per environment in a vault on the server, encrypted, with the project's creator deciding who may see and change them; written to `.env` on developers' machines for local development, and copied to GitHub's environment secrets when asked | Secrets pushed to Netlify and other hosts |
 | The AI review "Check changes against requirements": Claude holds a change's diff up against the issues it covers, on the Sprintless server | |
+| Sprintless Coder: a code editor in the project, on your dev environment and the change you work on, with a live preview and Claude | Terminals and debugging in the Coder |
+| Development environments on the Sprintless server, a container per developer | Limits on how many environments a server keeps |
 
 The plan is in [docs/feature-list.html](docs/feature-list.html).
 
@@ -246,6 +248,69 @@ mise exec -- go run ./cmd/sprintless server -org your-org
 
 Use a test organization for now. Sprintless opens and merges real pull requests.
 
+## Sprintless Coder
+
+Every project has a **Coder** tab, set apart from the others: a code editor
+in the browser, on the project's folder on your dev environment and on the
+branch of the change you are working on there. It is the same dev environment
+the pipeline shows, and you choose it in either place.
+
+- **The files are the ones on the machine.** What you type is written to the
+  folder as you type it, and what changes there, through another editor, git
+  or Claude, shows in the Coder as it happens. The `sprintless` tool on the
+  machine does the reading and writing over a line it keeps open to the
+  server, so nothing on the machine listens for connections.
+- **Changes** lists what differs from the last commit, shows a file beside
+  what it was, puts a file back, and commits. The tool pushes the commit and
+  runs the local checks, as it does for a commit made in a terminal.
+- **Preview** shows the project's local server, the one `make up` starts,
+  beside the code. The same address opens in any browser, on a phone or for
+  a colleague: the request goes to the Sprintless server, through the tool
+  on your machine, to the local server. Whoever has the address sees the
+  local server while it runs, so pass it on as you would a link to a draft.
+- **Claude** changes the project when you ask. You pick how it is asked:
+  *Claude Code on your machine*, which the tool starts there when it is
+  installed, signed in as you are; or *Claude through Sprintless*, which the
+  server asks with the Anthropic key from the administration page, reading
+  and writing the files on your machine through the tool.
+
+The preview needs a domain of its own, with every name under it leading to
+the Sprintless server, because each local server is shown on its own name:
+
+```bash
+SPRINTLESS_PREVIEW_DOMAIN=preview.sprintless.example.com
+```
+
+Point `*.preview.sprintless.example.com` at the server in DNS and have the
+proxy in front of it answer for those names with a wildcard certificate. A
+proxy that makes certificates as names are asked for, as Caddy does with
+`on_demand_tls`, can ask `GET /-/preview/known?domain=<name>` whether a name
+is one of ours. On your own machine nothing needs setting: the names under
+`localhost` are used.
+
+### Developing on the Sprintless server
+
+When the server has Docker, the list of dev environments also offers
+**Sprintless server**: a container on the server, kept for you, where the
+`sprintless` tool fetches the projects, runs `make setup`, `make up` and the
+checks, and answers the Coder, as it would on your own machine. Your work
+there is kept in a volume when the environment is stopped. There is no Claude
+Code in it, so Claude is asked through Sprintless there.
+
+The image comes with Sprintless and is built the first time an environment is
+asked for: Debian with git, make and [mise](https://mise.jdx.dev), which
+installs the tools each project pins. The container fetches and pushes with a
+token the server hands it for one repository at a time, through the server's
+GitHub App.
+
+| Setting | What it does |
+| --- | --- |
+| `SPRINTLESS_DEV_MEMORY`, `SPRINTLESS_DEV_CPUS` | What one environment may use, as Docker writes them: `4g`, `2` |
+| `SPRINTLESS_DEV_IMAGE` | An image of your own to make environments from, in place of the built-in one |
+| `SPRINTLESS_DEV_NETWORK` | A Docker network to put the environments on |
+
+The user the server runs as must be allowed to use Docker.
+
 ## Netlify subsites
 
 A subsite is a project with a site of its own on Netlify that is served under
@@ -337,8 +402,13 @@ Where things are:
 - `internal/server` serves the API, the website and the install script.
 - `internal/github` reads an organization and opens and merges pull requests.
 - `internal/agent` keeps a developer's machine and the server in step.
+- `internal/link` is the line between the two that Sprintless Coder works over.
+- `internal/coder` is the chat with Claude in the Coder.
+- `internal/devbox` keeps the development environments on the server.
 - `internal/tui` is what `sprintless` shows in the terminal.
 - `web` is the website in plain HTML, CSS and JavaScript, built into the binary.
+  The Coder's editor is [Monaco](https://github.com/microsoft/monaco-editor),
+  kept in `web/monaco.zip`; `dev/monaco.sh` fetches another version of it.
 - `templates/nextjs` is a starting point for a project: a Next.js website with a
   backend. It is built into the binary; a file added to it is named in `templates/embed.go`.
 

@@ -197,6 +197,10 @@ const myMachines = () => state.people.find((x) => x.name === state.user)?.machin
 const machine = () => (myMachines().includes(state.machines[state.user]) ? state.machines[state.user] : undefined);
 // A machine is online while the sprintless tool on it keeps telling the server so.
 const online = (m) => Boolean(state.people.find((x) => x.name === state.user)?.online?.includes(m));
+// The environment the Sprintless server keeps for the developer, when they
+// have one: a machine like the others, with a name that says what it is.
+const serverMachine = () => state.people.find((x) => x.name === state.user)?.server || undefined;
+const machineName = (m) => (m && m === serverMachine() ? "Sprintless server" : m);
 const selectedItem = () => project().items.find((i) => i.id === state.itemId);
 
 const gates = (p) => p.steps.filter((s) => s.kind === "gate");
@@ -969,6 +973,8 @@ function devEnvPicker() {
     devEnvOpen = false;
     state.machines[state.user] = m;
     save("sprintless.machines", state.machines);
+    // The environment on the server is started when it is picked.
+    if (m === serverMachine() && !online(m)) return useServerEnvironment();
     render();
   };
   return h(
@@ -995,8 +1001,8 @@ function devEnvPicker() {
         },
       },
       machine()
-        ? [lamp(machine()), h("span", { class: "dev-env-name" }, machine())]
-        : h("span", { class: "dev-env-name none" }, myMachines().length ? "Choose your machine" : "No machine connected yet"),
+        ? [lamp(machine()), h("span", { class: "dev-env-name" }, machineName(machine()))]
+        : h("span", { class: "dev-env-name none" }, myMachines().length || state.info?.coder?.server ? "Choose your machine" : "No machine connected yet"),
       h("span", { class: "dev-env-chevron", "aria-hidden": "true" }, "▾")
     ),
     devEnvOpen &&
@@ -1008,10 +1014,30 @@ function devEnvPicker() {
             "button",
             { class: "dev-env-option", role: "option", "aria-selected": String(m === machine()), onclick: () => pick(m) },
             lamp(m),
-            h("span", { class: "dev-env-name" }, m),
-            h("span", { class: "dev-env-state" }, online(m) ? "Online" : "Offline")
+            h("span", { class: "dev-env-name" }, machineName(m)),
+            h("span", { class: "dev-env-state" }, online(m) ? "Online" : m === serverMachine() ? "Stopped" : "Offline")
           )
-        )
+        ),
+        // Developing without a machine of your own: the server keeps an
+        // environment for you, in a container.
+        state.info?.coder?.server &&
+          !serverMachine() &&
+          h(
+            "button",
+            {
+              class: "dev-env-option",
+              role: "option",
+              "aria-selected": "false",
+              title: "Develop in an environment the Sprintless server keeps for you",
+              onclick: () => {
+                devEnvOpen = false;
+                useServerEnvironment();
+              },
+            },
+            h("span", { class: "lamp", role: "img", "aria-label": "Not made yet" }),
+            h("span", { class: "dev-env-name" }, "Sprintless server"),
+            h("span", { class: "dev-env-state" }, "Create")
+          )
       )
   );
 }
@@ -1795,7 +1821,7 @@ function readAddress() {
   // No repository is called "-", so pages of Sprintless itself live under it.
   state.page = first === "-" ? second : null;
   state.projectId = first && first !== "-" ? first : null;
-  state.tab = second in TABS ? second : "pipeline";
+  state.tab = second in TABS || second === "coder" ? second : "pipeline";
 }
 
 // go opens a project, or the front page when there is none to open.
@@ -2016,7 +2042,10 @@ function render() {
   document.getElementById("project-head").hidden = !allowed;
   document.getElementById("not-ready").hidden = !allowed || ready;
   document.getElementById("tabs").hidden = !ready;
-  for (const id of Object.keys(TABS)) document.getElementById(`view-${id}`).hidden = !ready || id !== state.tab;
+  for (const id of [...Object.keys(TABS), "coder"]) document.getElementById(`view-${id}`).hidden = !ready || id !== state.tab;
+  // The Coder fills the window, and listens to one project at a time.
+  document.body.classList.toggle("in-coder", ready && state.tab === "coder");
+  if (coder.key && coder.key.split("\n")[0] !== (ready ? p.id : null)) listen(null);
   const denied = document.getElementById("denied");
   denied.hidden = front || admin || allowed;
   if (front) return renderFront();
@@ -2034,8 +2063,12 @@ function render() {
   updated.onclick = () => openTemplateUpdate(p);
   if (!ready) return renderNotReady(p);
   document.getElementById("tabs").replaceChildren(
-    ...Object.entries(TABS).map(([id, label]) => h("button", { "aria-current": String(id === state.tab), onclick: () => go(p.id, id) }, label))
+    ...Object.entries(TABS).map(([id, label]) => h("button", { "aria-current": String(id === state.tab), onclick: () => go(p.id, id) }, label)),
+    // The Coder stands apart from the views: it is where the project is worked on.
+    can.start() &&
+      h("button", { class: "coder-tab", "aria-current": String(state.tab === "coder"), title: "Edit the project's code, with a preview and Claude", onclick: () => go(p.id, "coder") }, coderIcon(), "Coder")
   );
+  if (state.tab === "coder") return renderCoder(p);
   if (state.tab === "requirements") return renderRequirements(p);
   if (state.tab === "tech") return renderTech(p);
   // Only those who may change the pipeline get the tools for it.
@@ -2053,6 +2086,7 @@ async function start() {
     // On a real GitHub organization nothing is made up.
     state.demo = info.demo;
     state.copiesSecrets = info.copiesSecrets;
+    state.info = info;
     document.querySelector(".demo").hidden = !info.demo;
     state.user = state.me.login ? state.me.name : (state.people[0]?.name ?? null);
     // You always arrive at the front page, unless the address names a project.

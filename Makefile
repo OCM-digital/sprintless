@@ -23,7 +23,7 @@ package: ## Build a single binary into dist/, carrying the sprintless tool for L
 	rm -rf internal/tools/builds && mkdir -p internal/tools/builds
 	@for p in $(PLATFORMS); do \
 		echo "sprintless for $$p"; \
-		CGO_ENABLED=0 GOOS=$${p%-*} GOARCH=$${p#*-} $(GO) build -trimpath -o internal/tools/builds/sprintless-$$p ./cmd/sprintless || exit 1; \
+		CGO_ENABLED=0 GOOS=$${p%-*} GOARCH=$${p#*-} $(GO) build -trimpath -tags slim -o internal/tools/builds/sprintless-$$p ./cmd/sprintless || exit 1; \
 		gzip -9 -f internal/tools/builds/sprintless-$$p || exit 1; \
 	done
 	$(GO) build -tags tools -o dist/sprintless ./cmd/sprintless

@@ -832,6 +832,10 @@ type Person struct {
 	Admin  bool     `json:"admin,omitempty"` // an administrator may do everything
 	// What the person may do, set by an administrator: any of the Role values.
 	Roles []string `json:"roles,omitempty"`
+	// Server is the one of the machines that is no machine of theirs: a
+	// development environment the Sprintless server keeps for them, in a
+	// container. Empty until they have asked for one.
+	Server string `json:"server,omitempty"`
 }
 
 // The roles a person can have. An administrator has them all.
@@ -1042,6 +1046,41 @@ func (s *Store) AddMachine(person, machine string) ([]Person, error) {
 		return s.peopleNow(), nil
 	}
 	return nil, fmt.Errorf("person %q: %w", person, ErrNotFound)
+}
+
+// Owner returns whose machine it is, or nothing when nobody has one called that.
+func (s *Store) Owner(machine string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.people {
+		if slices.Contains(p.Machines, machine) {
+			return p.Name
+		}
+	}
+	return ""
+}
+
+// ServerMachine returns the name of the development environment the server
+// keeps for a person, and makes it one of their machines when it is not yet.
+func (s *Store) ServerMachine(person string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.IndexFunc(s.people, func(p Person) bool { return p.Name == person })
+	if i < 0 {
+		return "", fmt.Errorf("person %q: %w", person, ErrNotFound)
+	}
+	if s.people[i].Server != "" {
+		return s.people[i].Server, nil
+	}
+	name := "server-" + strings.Trim(notBranchSafe.ReplaceAllString(strings.ToLower(person), "-"), "-")
+	// A name somebody's own machine has is left to them.
+	for n := 2; slices.ContainsFunc(s.people, func(p Person) bool { return slices.Contains(p.Machines, name) }); n++ {
+		name = fmt.Sprintf("server-%s-%d", strings.Trim(notBranchSafe.ReplaceAllString(strings.ToLower(person), "-"), "-"), n)
+	}
+	s.people[i].Machines = append(slices.Clone(s.people[i].Machines), name)
+	s.people[i].Server = name
+	s.save()
+	return name, nil
 }
 
 // owns reports whether the machine is one of the person's.

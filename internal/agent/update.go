@@ -41,7 +41,9 @@ func Installed() (Self, error) {
 	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return Self{}, err
 	}
-	if strings.Contains(exe, string(filepath.Separator)+"go-build") {
+	// One the Sprintless server put in a development environment it keeps
+	// is the server's to replace.
+	if strings.Contains(exe, string(filepath.Separator)+"go-build") || Managed() {
 		return Self{}, ErrNotInstalled
 	}
 	sum, err := fileSum(exe)

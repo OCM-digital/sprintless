@@ -2,15 +2,21 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
+
+	"github.com/OCM-digital/sprintless/internal/link"
 	"github.com/OCM-digital/sprintless/internal/model"
 )
 
@@ -25,7 +31,37 @@ type Client struct {
 // is the one the website hands out for a machine; a server nobody signs in to
 // needs none.
 func NewClient(server, token string) *Client {
-	return &Client{Server: strings.TrimRight(server, "/"), Token: token, HTTP: &http.Client{Timeout: 15 * time.Second}}
+	return &Client{Server: strings.TrimRight(server, "/"), Token: token, HTTP: &http.Client{Timeout: 15 * time.Second, Transport: transport()}}
+}
+
+// transport is how the server is reached. A development environment the
+// server itself keeps reaches it through a socket the server shares with it,
+// named in SPRINTLESS_SOCKET, whatever the address says.
+func transport() http.RoundTripper {
+	socket := os.Getenv("SPRINTLESS_SOCKET")
+	if socket == "" {
+		return http.DefaultTransport
+	}
+	return &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}
+}
+
+// DialLink opens the line the server asks this machine things over, saying
+// what the machine can do.
+func (c *Client) DialLink(ctx context.Context, hello link.Hello) (*websocket.Conn, error) {
+	about, _ := json.Marshal(hello)
+	header := http.Header{}
+	header.Set("User-Agent", fmt.Sprintf("sprintless/%d (%s)", Protocol, Platform()))
+	if c.Token != "" {
+		header.Set("Authorization", "Bearer "+c.Token)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, c.Server+"/api/link?hello="+url.QueryEscape(string(about)), &websocket.DialOptions{
+		HTTPClient: &http.Client{Transport: transport()}, HTTPHeader: header,
+	})
+	return ws, err
 }
 
 // Protocol is how the tool talks to the server. It goes up when the tool
@@ -150,7 +186,23 @@ func (c *Client) Info() (demo bool, git string, err error) {
 	if v.Git == "" {
 		v.Git = "git@github.com:"
 	}
+	// A development environment on the server is told by the server that
+	// keeps it where repositories are fetched from there.
+	if from := os.Getenv("SPRINTLESS_GIT_FROM"); from != "" && Managed() {
+		v.Git = from
+	}
 	return v.Demo, v.Git, err
+}
+
+// GitCredential returns what lets git in to a project's repository over
+// HTTPS, for a development environment the server keeps.
+func (c *Client) GitCredential(project string) (username, password string, err error) {
+	var v struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	err = c.do("GET", "/api/projects/"+url.PathEscape(project)+"/git-credential", nil, &v)
+	return v.Username, v.Password, err
 }
 
 // AddMachine tells the server that the machine is one of the person's.

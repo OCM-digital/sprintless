@@ -10,7 +10,9 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -21,6 +23,7 @@ import (
 
 	"github.com/OCM-digital/sprintless/internal/agent"
 	"github.com/OCM-digital/sprintless/internal/backup"
+	"github.com/OCM-digital/sprintless/internal/devbox"
 	"github.com/OCM-digital/sprintless/internal/github"
 	"github.com/OCM-digital/sprintless/internal/model"
 	"github.com/OCM-digital/sprintless/internal/netlify"
@@ -60,6 +63,11 @@ On the server:
                                         Without an app it takes a personal token in GITHUB_TOKEN, and nobody
                                         signs in
                     [-env file]         Read the settings from another file than .env
+                                        For Sprintless Coder, the editor on the website, also:
+                                          SPRINTLESS_PREVIEW_DOMAIN, a domain whose every name leads to this
+                                          server, which the local servers of projects are shown under;
+                                          SPRINTLESS_DEV_MEMORY and SPRINTLESS_DEV_CPUS, what a development
+                                          environment on the server may use, as Docker writes them (4g, 2)
 
 To develop Sprintless itself, "make up" runs the server on a Gitea in a container in place of GitHub.
 
@@ -86,6 +94,8 @@ func main() {
 		}
 	case "update":
 		err = runUpdate()
+	case "git-credential":
+		err = runGitCredential(os.Args[2:])
 	case "server":
 		runServer(os.Args[2:])
 	case "help", "-h", "--help":
@@ -122,6 +132,10 @@ func runServer(args []string) {
 	store := model.NewDemoStore()
 	var login *server.Login
 	var backups *backup.Keeper
+	var opts server.Options
+	// Where things that belong to this run of the server are kept: beside
+	// the data, or for made-up projects where the server is started.
+	beside := "sprintless-demo"
 	if *org != "" {
 		if *data == "" {
 			*data = "sprintless-" + *org + ".json"
@@ -170,6 +184,8 @@ func runServer(args []string) {
 			log.Fatal(err)
 		}
 		store.Git = os.Getenv("SPRINTLESS_GIT")
+		beside = strings.TrimSuffix(*data, ".json")
+		opts.GitCredential = gh.GitCredential
 		// The secrets of environments are kept in a vault beside the state.
 		// Its key is kept apart: in SPRINTLESS_VAULT_KEY, or else in a file
 		// of its own that is made the first time.
@@ -253,8 +269,94 @@ func runServer(args []string) {
 		log.Printf("The repositories are backed up every day to %s", *backupDir)
 		go backups.Loop(context.Background(), 30*time.Minute)
 	}
+	// Sprintless Coder shows a project's local server under a domain of its
+	// own. On this machine alone, the names under localhost do.
+	opts.PreviewDomain = strings.ToLower(strings.Trim(os.Getenv("SPRINTLESS_PREVIEW_DOMAIN"), ". "))
+	if opts.PreviewDomain == "" {
+		address := os.Getenv("SPRINTLESS_URL")
+		if address == "" {
+			address = "http://" + *addr
+		}
+		if u, err := url.Parse(address); err == nil {
+			if host := u.Hostname(); host == "localhost" || net.ParseIP(host).IsLoopback() {
+				opts.PreviewDomain = "localhost"
+			}
+		}
+	}
+	if opts.PreviewDomain == "" {
+		log.Print("Sprintless Coder cannot show local servers: set SPRINTLESS_PREVIEW_DOMAIN to a domain whose every name leads to this server")
+	}
+	// Development environments on this server, for whoever has no machine
+	// of their own at hand: a container each, which reaches the server
+	// through a socket beside the data. Without Docker there are none.
+	who := *org
+	if who == "" {
+		who = "demo"
+	}
+	opts.Boxes = &devbox.Manager{
+		Org: who, RunDir: beside + "-run", Log: log.Printf,
+		Image: os.Getenv("SPRINTLESS_DEV_IMAGE"), Network: os.Getenv("SPRINTLESS_DEV_NETWORK"), Git: os.Getenv("SPRINTLESS_DEV_GIT"),
+		Memory: os.Getenv("SPRINTLESS_DEV_MEMORY"), CPUs: os.Getenv("SPRINTLESS_DEV_CPUS"),
+	}
+	handler := server.NewWith(store, login, backups, opts)
+	if err := serveSocket(opts.Boxes.RunDir, handler); err != nil {
+		log.Printf("Development environments on this server cannot reach it: %v", err)
+		opts.Boxes.RunDir = ""
+	}
 	log.Printf("Sprintless is running on http://%s", *addr)
-	log.Fatal(http.ListenAndServe(*addr, server.New(store, login, backups)))
+	log.Fatal(http.ListenAndServe(*addr, handler))
+}
+
+// serveSocket has the server answer on a socket in dir as well, for the
+// development environments it keeps: the folder is shared with their
+// containers, and nothing else of the server is.
+func serveSocket(dir string, handler http.Handler) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, devbox.Socket)
+	// One left behind by a server that was stopped.
+	os.Remove(path)
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		return err
+	}
+	// The tool in a container runs as a user of its own.
+	if err := os.Chmod(path, 0o666); err != nil {
+		return err
+	}
+	go http.Serve(listener, handler)
+	return nil
+}
+
+// runGitCredential is what git asks for a way in to a repository, in a
+// development environment on the Sprintless server: git calls it as its
+// credential helper, and it asks the server, which hands out a token for
+// that one repository.
+func runGitCredential(args []string) error {
+	if len(args) == 0 || args[0] != "get" {
+		return nil // nothing is stored or forgotten here
+	}
+	asked := map[string]string{}
+	scan := bufio.NewScanner(os.Stdin)
+	for scan.Scan() {
+		if name, value, ok := strings.Cut(scan.Text(), "="); ok {
+			asked[name] = value
+		}
+	}
+	// The path is owner/name.git, and a project is called what its repository is.
+	parts := strings.Split(strings.TrimSuffix(strings.Trim(asked["path"], "/"), ".git"), "/")
+	cfg, err := agent.LoadConfig()
+	if err != nil || len(parts) < 2 {
+		return nil // git goes on without, and says what it lacks
+	}
+	username, password, err := agent.NewClient(cfg.Server, cfg.Token).GitCredential(parts[len(parts)-1])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "sprintless:", err)
+		return nil
+	}
+	fmt.Printf("username=%s\npassword=%s\n", username, password)
+	return nil
 }
 
 // loadEnv sets what a file of NAME=value lines says, for the names that are

@@ -9,3 +9,4 @@ sprintless-*.vault-key
 .env
 dev/.bin/
 internal/tools/builds/
+sprintless-*-run/

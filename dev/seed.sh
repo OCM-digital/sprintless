@@ -16,7 +16,15 @@ PEOPLE=(ada grace linus)
 
 gitea() { docker compose exec -T gitea gitea "$@"; }
 
+# What lets a development environment on the Sprintless server, which is a
+# container, reach the Gitea, which is another: the network they share and
+# the name the Gitea has on it.
+DEV_ENVIRONMENTS="SPRINTLESS_DEV_NETWORK=sprintless-dev_default
+SPRINTLESS_DEV_GIT=http://$BOT:$PASSWORD@gitea:3000/"
+
 if [ -f .env ] && curl -fsS -o /dev/null -H "Authorization: Bearer $(sed -n 's/^SPRINTLESS_GITEA_TOKEN=//p' .env)" "$FORGE/api/v1/orgs/$ORG" 2>/dev/null; then
+	# A file written before there were such environments gets what they need.
+	grep -q '^SPRINTLESS_DEV_NETWORK=' .env || echo "$DEV_ENVIRONMENTS" >> .env
 	exit 0
 fi
 echo "Filling the local Gitea on $FORGE"
@@ -113,6 +121,7 @@ SPRINTLESS_GITEA_TOKEN=$TOKEN
 SPRINTLESS_GITEA_CLIENT_ID=$(echo "$app" | field client_id)
 SPRINTLESS_GITEA_CLIENT_SECRET=$(echo "$app" | field client_secret)
 SPRINTLESS_GIT=http://$BOT:$PASSWORD@${FORGE#http://}/
+$DEV_ENVIRONMENTS
 ENV
 
 echo "The organization $ORG has the people ${PEOPLE[*]} (password: $PASSWORD) and three repositories."

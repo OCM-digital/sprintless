@@ -30,6 +30,8 @@ type Agent struct {
 	servers map[string]*devServer
 	// Per project and change: what the agent saw of it the last time.
 	glimpses map[string]map[string]glimpse
+	// What the line the server asks things over answers from.
+	link linked
 }
 
 func (a *Agent) say(format string, args ...any) {
@@ -56,6 +58,8 @@ func (a *Agent) Run(ctx context.Context) {
 			}
 		}
 	}(a.Config.User, a.Config.Machine)
+	// Sprintless Coder reaches this machine over a line of its own.
+	go a.Link(ctx)
 	failing := false
 	for {
 		// A server that was started again may have forgotten this machine.
@@ -98,6 +102,7 @@ func (a *Agent) Tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	a.note(projects)
 	var first error
 	for _, p := range projects {
 		if !slices.Contains(p.Members, a.Config.User) {

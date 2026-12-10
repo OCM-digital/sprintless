@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,7 +53,13 @@ func plainDraft(features []model.Feature) string {
 // New returns the HTTP handler for the website and the API. With a login,
 // people sign in before they can use it; without one, anyone can.
 func New(store *model.Store, login *Login, backups *backup.Keeper) http.Handler {
+	return NewWith(store, login, backups, Options{})
+}
+
+// NewWith is New for a server that has more than the projects: see Options.
+func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Options) http.Handler {
 	mux := http.NewServeMux()
+	code := newCoder(store, login, opts)
 
 	// may reports whether whoever sent the request has one of the roles, and
 	// says no for them when they do not. With no roles named, only an
@@ -804,6 +811,15 @@ func New(store *model.Store, login *Login, backups *backup.Keeper) http.Handler 
 	mux.HandleFunc("GET /api/info", func(w http.ResponseWriter, r *http.Request) {
 		// copiesSecrets says whether GitHub can be given a copy of secrets.
 		info := map[string]any{"demo": store.Demo, "copiesSecrets": store.CopiesSecrets()}
+		// What Sprintless Coder can do on this server: show local servers,
+		// keep development environments, and ask Claude with a key of its own.
+		info["coder"] = map[string]bool{
+			"preview": opts.PreviewDomain != "", "server": code.hasDocker(), "claude": store.AnthropicKey() != "",
+		}
+		// Where the editor's own files are; empty when this build has none.
+		if version := web.MonacoVersion(); version != "" {
+			info["monaco"] = "/monaco/" + version + "/vs"
+		}
 		// Where repositories are fetched from can carry a password, so it is
 		// only told to someone who is signed in.
 		if store.Git != "" {
@@ -953,6 +969,27 @@ func New(store *model.Store, login *Login, backups *backup.Keeper) http.Handler 
 	// SumHeader, which build it is, for a machine to see if it has it.
 	var tools shelf
 	mux.HandleFunc("GET /download/sprintless", tools.serve)
+	// A development environment on the server gets the same tool.
+	if opts.Boxes != nil {
+		opts.Boxes.Tool = func() (string, string, error) {
+			t, err := tools.get(runtime.GOOS + "-" + runtime.GOARCH)
+			return t.path, t.sum, err
+		}
+	}
+	code.routes(mux, may)
+	// The editor Sprintless Coder is built on, Monaco, as it is packed in
+	// web/monaco.zip. A new version has a new address, so it is kept for good.
+	mux.Handle("GET /monaco/", http.StripPrefix("/monaco/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		files := web.Monaco()
+		if files == nil {
+			http.NotFound(w, r)
+			return
+		}
+		_, rest, _ := strings.Cut(r.URL.Path, "/")
+		r.URL.Path = "/" + rest
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		http.FileServerFS(files).ServeHTTP(w, r)
+	})))
 
 	// The website is one page. A project has its own address, such as
 	// /webshop/requirements, which the page itself reads; so anything that is
@@ -973,12 +1010,13 @@ func New(store *model.Store, login *Login, backups *backup.Keeper) http.Handler 
 	render := func() ([]byte, string) {
 		page, _ := fs.ReadFile(files, "index.html")
 		sum := sha256.New()
-		for _, name := range []string{"app.js", "style.css"} {
+		for _, name := range []string{"app.js", "coder.js", "style.css"} {
 			data, _ := fs.ReadFile(files, name)
 			sum.Write(data)
 		}
 		build := hex.EncodeToString(sum.Sum(nil))[:12]
 		page = bytes.ReplaceAll(page, []byte(`"/app.js"`), []byte(`"/app.js?v=`+build+`"`))
+		page = bytes.ReplaceAll(page, []byte(`"/coder.js"`), []byte(`"/coder.js?v=`+build+`"`))
 		page = bytes.ReplaceAll(page, []byte(`"/style.css"`), []byte(`"/style.css?v=`+build+`"`))
 		if devDir != "" {
 			// What the page was built from, the page itself included, and
@@ -1035,11 +1073,13 @@ func New(store *model.Store, login *Login, backups *backup.Keeper) http.Handler 
 		}
 		serveFiles.ServeHTTP(w, r)
 	})
+	// What is asked for under the preview domain goes to a local server,
+	// whoever asks: its name is what lets them in.
 	if login == nil {
-		return tooOld(mux)
+		return code.previewed(tooOld(mux))
 	}
 	login.routes(mux, store)
-	return tooOld(login.guard(store, mux))
+	return code.previewed(tooOld(login.guard(store, mux)))
 }
 
 // OldestTool is the oldest agent.Protocol the server works with.
