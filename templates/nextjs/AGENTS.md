@@ -34,6 +34,44 @@ Sprintless server and GitHub all run the same targets.
 - Which tests a gate requires is decided in Sprintless, not in this
   repository. Do not skip or delete a test to get a change through.
 
+## Keeping this a Sprintless project
+
+Sprintless works with a project through a few things in this repository.
+Whatever else changes, make sure these still hold when you are done:
+
+- **The Makefile answers to the same commands.** `setup`, `up`, `package`
+  and every `test-<name>` keep their names. Change what a target does, not
+  what it is called. A renamed or removed test target is a check that every
+  open change fails.
+- **Tools come from `mise.toml`.** Every command in the Makefile runs through
+  `mise exec --`, and `make setup` installs everything a fresh copy needs. A
+  new tool is pinned in `mise.toml` and a new package in `package.json`,
+  never installed on the machine by hand: the Sprintless server and GitHub
+  start from a fresh copy and run `make setup` only.
+- **Tests run on a fresh copy.** After `make setup`, every `make test-<name>`
+  passes or fails by itself, with no server started by hand, no login and no
+  file that is not in the repository. A test that needs the website starts
+  it itself.
+- **`make up` listens on `PORT`**, and on 3000 when it is not set. Sprintless
+  shows the running website to the developer through that port.
+- **`make package` leaves `dist/website.tar.gz`**, which is what gets deployed.
+- **The website works under a path.** `BASE_PATH` is set where the website is
+  served under a path of another one, such as `/podcast`. Links and pictures go through Next.js (`<Link>`, or the `BASE_PATH` prefix as in `app/page.tsx`), not a hard-coded `/`.
+- **`.env` belongs to Sprintless.** It is written from the secrets of an
+  environment and replaced whenever they change. Do not edit or commit it,
+  and never put a secret in a file that is committed. Code reads a new
+  setting from the environment, and the developer adds its value in
+  Sprintless.
+- **Leave what Sprintless put here as it is:**
+  `.github/workflows/sprintless.yml` (how a test is run on GitHub; its
+  inputs and run-name are how Sprintless finds the run) and
+  `netlify/edge-functions/sprintless-subsites.js`.
+- **Keep this file and `CLAUDE.md`**, and add to them when the project gets
+  rules of its own.
+
+When a request cannot be met without breaking one of these, say so and ask
+before going on.
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 ## This is NOT the Next.js you know
