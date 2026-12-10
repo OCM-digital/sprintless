@@ -7,7 +7,7 @@ import (
 // A release to a site on Netlify is followed until Netlify says it is out;
 // one to a branch something else deploys from is only known to be sent.
 func TestReleaseIsFollowed(t *testing.T) {
-	forge := &fakeForge{}
+	forge := &fakeForge{trees: map[string]map[string]File{"podcast@": {"netlify.toml": {}}}}
 	hosting := &fakeHosting{
 		sites:   map[string]HostSite{"main": {ID: "main", Name: "acme", URL: "https://acme.example", Ready: true, Installation: 7, Repo: "org/website", AccountSlug: "acme"}},
 		deploys: map[string]HostDeploy{},

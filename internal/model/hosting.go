@@ -525,7 +525,30 @@ func (s *Store) planSite(p *Project, e Environment) (Netlify, HostDomain, string
 	if slices.Contains(domains[at].Taken, address) {
 		return fail(fmt.Errorf("%s is in use already. Pick another name, or remove its DNS record on Netlify first: %w", address, ErrInvalid))
 	}
+	if err := builds(p); err != nil {
+		return fail(err)
+	}
 	return n, domains[at], address, nil
+}
+
+// builds checks that Netlify is told how to build a project: its repository
+// has a netlify.toml. A site that is made from here gets no build settings
+// of its own on Netlify, and without the file Netlify builds nothing: it
+// publishes the repository's files as they are, where anyone can read them,
+// and the website is not among them.
+func builds(p *Project) error {
+	head, err := p.forge.Head(p.ID)
+	if err != nil {
+		return err
+	}
+	tree, err := p.forge.Tree(p.ID, head)
+	if err != nil {
+		return err
+	}
+	if _, there := tree["netlify.toml"]; !there {
+		return fmt.Errorf("%s has no netlify.toml, so Netlify would not build the website, and would publish the files of the repository as they are. Add one with the build command and the folder to publish, as in the templates from Sprintless: %w", p.Name, ErrInvalid)
+	}
+	return nil
 }
 
 func (s *Store) netlifyAccount(id string) (Netlify, error) {
@@ -589,6 +612,9 @@ func (s *Store) planSubsite(p *Project, e Environment) (Netlify, HostSite, error
 	}
 	if answers {
 		return Netlify{}, HostSite{}, fmt.Errorf("%s has a page at %s already, and a subsite would take its place: %w", host.Name, e.Path, ErrInvalid)
+	}
+	if err := builds(p); err != nil {
+		return Netlify{}, HostSite{}, err
 	}
 	return n, host, nil
 }

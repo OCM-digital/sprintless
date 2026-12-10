@@ -1,0 +1,11 @@
+# How Netlify builds the website when an environment is hosted there. Without
+# this file Netlify builds nothing, and publishes the repository's files as
+# they are. BASE_PATH is set by Sprintless when the website is served under a
+# path of another one.
+[build]
+  command = "npm run build"
+  publish = ".next"
+
+# Runs Next.js on Netlify: the pages, the backend and the pictures.
+[[plugins]]
+  package = "@netlify/plugin-nextjs"

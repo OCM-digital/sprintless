@@ -120,9 +120,15 @@ func TestNetlifySubsite(t *testing.T) {
 			t.Errorf("%s was taken: %v", what, err)
 		}
 	}
+	// Netlify builds nothing for a repository that does not say how.
+	forge.heads = map[string]string{"podcast": "p1", "shop": "s1"}
+	if _, err := s.AddEnvironment("podcast", env); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "netlify.toml") {
+		t.Errorf("a repository without a netlify.toml was taken: %v", err)
+	}
 	if len(forge.branches) != 0 || len(hosting.made) != 0 {
 		t.Fatalf("something was made for an environment that was refused: %v %v", forge.branches, hosting.made)
 	}
+	forge.trees = map[string]map[string]File{"podcast@p1": {"netlify.toml": {}}, "shop@s1": {"netlify.toml": {}}}
 
 	// Typed without its slash, the path is the same.
 	env.Path = "podcast"
@@ -261,9 +267,15 @@ func TestNetlifySite(t *testing.T) {
 			t.Errorf("%s was taken: %v", what, err)
 		}
 	}
+	// Netlify builds nothing for a repository that does not say how.
+	if _, err := s.AddEnvironment("website", env); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "netlify.toml") {
+		t.Errorf("a repository without a netlify.toml was taken: %v", err)
+	}
 	if len(forge.branches) != 0 || len(hosting.made) != 0 {
 		t.Fatalf("something was made for an environment that was refused: %v %v", forge.branches, hosting.made)
 	}
+	forge.heads["shop"] = "s1"
+	forge.trees = map[string]map[string]File{"website@m1": {"netlify.toml": {}}, "shop@s1": {"netlify.toml": {}}}
 	v, err := s.AddEnvironment("website", env)
 	if err != nil {
 		t.Fatal(err)

@@ -65,7 +65,9 @@ Whatever else changes, make sure these still hold when you are done:
 - **Leave what Sprintless put here as it is:**
   `.github/workflows/sprintless.yml` (how a test is run on GitHub; its
   inputs and run-name are how Sprintless finds the run) and
-  `netlify/edge-functions/sprintless-subsites.js`.
+  `netlify/edge-functions/sprintless-subsites.js`. `netlify.toml`
+  is how Netlify builds the website; without it Netlify builds nothing and
+  publishes the files of the repository as they are.
 - **Keep this file and `CLAUDE.md`**, and add to them when the project gets
   rules of its own.
 
