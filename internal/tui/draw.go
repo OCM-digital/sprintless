@@ -3,8 +3,10 @@ package tui
 import (
 	"fmt"
 	"image/color"
+	"math"
 	"path/filepath"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -189,24 +191,37 @@ func (a *app) View() tea.View {
 	a.ids = a.ids[:0]
 	w := 96
 	if a.width > 0 {
-		w = max(44, min(a.width-4, 112))
+		w = max(44, min(a.width-4, mainMost))
+		if lw := a.logWidth(); lw > 0 {
+			w = min(w, a.width-4-logGap-lw)
+		}
 	}
-	parts := []string{a.header(w)}
+	parts := []string{a.header(w + a.logWidth() + logGap*min(1, a.logWidth()))}
+	var body string
 	switch {
+	case a.notice != nil:
+		body = a.viewNotice(w)
 	case !a.loaded:
 		parts = append(parts, faint(spinner[a.frame%len(spinner)]+" Asking "+a.cfg.Server+" …"))
 	case a.current() == nil:
 		parts = append(parts, fmt.Sprintf("%s has no access to any project on this server.", a.cfg.User), a.button("quit", "q", "Quit", plain))
 	case a.screen == screenNew:
-		parts = append(parts, a.viewNew(w))
+		body = a.viewNew(w)
 	case a.screen == screenOpen:
-		parts = append(parts, a.viewOpen(w))
+		body = a.viewOpen(w)
 	case a.screen == screenFolder:
-		parts = append(parts, a.viewFolder(w))
+		body = a.viewFolder(w)
 	default:
-		parts = append(parts, a.viewMain(w))
+		body = a.viewMain(w)
 	}
-	if a.message != "" {
+	if body != "" {
+		// With room to spare, what happens on the machine is at the right.
+		if lw := a.logWidth(); lw > 0 {
+			body = lipgloss.JoinHorizontal(lipgloss.Top, body, strings.Repeat(" ", logGap), a.logPanel(lw, max(lipgloss.Height(body), 8)))
+		}
+		parts = append(parts, body)
+	}
+	if a.message != "" && a.notice == nil {
 		parts = append(parts, accent("› ")+bold(ansi.Wrap(a.message, w-2, "")))
 	}
 	screen, zones := findZones("\n  "+strings.ReplaceAll(strings.Join(parts, "\n\n"), "\n", "\n  "), a.ids)
@@ -223,6 +238,87 @@ func (a *app) View() tea.View {
 	v.MouseMode = tea.MouseModeAllMotion
 	v.WindowTitle = "Sprintless"
 	return v
+}
+
+// The widest the screen is drawn, without the log, and the room between it
+// and the log.
+const (
+	mainMost  = 112
+	mainLeast = 72 // the narrowest the rest gets to make room for the log
+	logGap    = 2
+	logLeast  = 34
+	logMost   = 100
+)
+
+// logWidth is how wide the log at the right is, or 0 when there is no room.
+// The rest is made narrower, down to mainLeast, before the log is left out.
+func (a *app) logWidth() int {
+	room := a.width - 4 - logGap
+	if a.width == 0 || room < mainLeast+logLeast {
+		return 0
+	}
+	return min(max(room-mainMost, logLeast), logMost)
+}
+
+// viewNotice is a message that has to be answered before anything else.
+func (a *app) viewNotice(w int) string {
+	n := a.notice
+	bw := min(w, 64)
+	text := ansi.Wrap(n.text, bw-4, "")
+	answer := a.button("notice.ok", "⏎", "OK", primary)
+	if !n.restart {
+		answer = a.button("notice.ok", "⏎", "OK, quit", primary)
+	}
+	if a.updating {
+		answer = accent(spinner[a.frame%len(spinner)] + " Updating sprintless …")
+	} else if n.restart {
+		left := max(0, int(math.Ceil(time.Until(n.at).Seconds())))
+		answer += faint(fmt.Sprintf("  Starts again by itself in %d s", left))
+	}
+	box := panel(accent(n.title), text+"\n\n"+answer, bw)
+	pad := strings.Repeat(" ", max(0, (w-bw)/2))
+	return "\n\n" + pad + strings.ReplaceAll(box, "\n", "\n"+pad) + "\n\n"
+}
+
+// logPanel is what has happened on this machine, the newest at the bottom,
+// in a box w cells wide and h lines high.
+func (a *app) logPanel(w, h int) string {
+	inner := w - 4
+	today := time.Now().Format("2006-01-02")
+	var lines []string
+	for _, e := range a.log {
+		when := e.At.Local().Format("15:04")
+		if e.At.Local().Format("2006-01-02") != today {
+			when = e.At.Local().Format("Jan 2")
+		}
+		text := a.words(e.Text)
+		paint := func(s ...string) string { return strings.Join(s, " ") }
+		switch low := strings.ToLower(text); {
+		case strings.Contains(low, " failed"), strings.Contains(low, "could not"):
+			paint = col(pal.failed).Render
+		case strings.Contains(low, " passed"):
+			paint = col(pal.passed).Render
+		}
+		for i, l := range strings.Split(ansi.Wrap(text, inner-7, ""), "\n") {
+			lead := strings.Repeat(" ", 7)
+			if i == 0 {
+				lead = faint(fit(when, 6)) + " "
+			}
+			lines = append(lines, lead+paint(l))
+		}
+	}
+	if len(lines) == 0 {
+		lines = []string{faint("Nothing has happened here yet.")}
+	}
+	// The newest at the bottom, with the box as high as what is beside it.
+	room := h - 2
+	if len(lines) > room {
+		lines = lines[len(lines)-room:]
+	}
+	for len(lines) < room {
+		lines = append([]string{""}, lines...)
+	}
+	return panel(heading("Log")+faint(" · "+a.cfg.Machine), strings.Join(lines, "\n"), w)
 }
 
 // header is the logo, and who sits at which machine. A small terminal gets
@@ -320,7 +416,7 @@ func (a *app) viewMain(w int) string {
 			}
 		}
 	}
-	title := heading("Checks before a pull request")
+	title := heading(a.words("Checks before a pull request"))
 	lines = nil
 	if shown == nil {
 		lines = append(lines, faint("  No change is checked out on "+a.cfg.Machine+"."))
@@ -358,20 +454,21 @@ func (a *app) viewMain(w int) string {
 	if len(pulls) == 0 {
 		lines = append(lines, faint("  None open."))
 	}
-	requests := panel(heading("Your pull requests"), strings.Join(lines, "\n"), w)
+	requests := panel(heading(a.words("Your pull requests")), strings.Join(lines, "\n"), w)
 
 	buttons := flow([]string{
 		a.button("new", "n", "New change", primary),
 		a.act("switch", "⏎", "Switch to"),
 		a.act("checks", "t", "Run checks"),
-		a.act("open", "p", "Open pull request"),
+		a.act("open", "p", a.words("Submit pull request")),
 		a.act("ready", "r", "Mark ready"),
 		a.button("quit", "q", "Quit", plain),
 	}, w)
 
 	foot := col(pal.passed).Render("●") + faint(" The agent runs in "+a.agent+".")
-	if note := a.notes.get(); note != "" {
-		foot += "\n" + faint(ansi.Truncate("  "+note, w, "…"))
+	// Without room for the log beside, the latest thing in it is shown here.
+	if a.logWidth() == 0 && len(a.log) > 0 {
+		foot += "\n" + faint(ansi.Truncate("  "+a.words(a.log[len(a.log)-1].Text), w, "…"))
 	}
 	return strings.Join([]string{projects, "", local, yours, checks, requests, "", buttons, "", foot}, "\n")
 }
@@ -449,12 +546,12 @@ func (a *app) viewOpen(w int) string {
 		lines = append(lines, a.zone(id, fit(dot+title, inner)+"\n"+fit("  "+faint(text), inner)), "")
 	}
 	choice("open.ready", !a.draft, "Ready to merge", "It is merged by itself as soon as everything in the next gate is met.")
-	choice("open.draft", a.draft, "Draft", "It stays in Sprintless: tested and previewed, and a pull request on GitHub once you mark it ready.")
+	choice("open.draft", a.draft, "Draft", a.words("It stays in Sprintless: tested and previewed, and a pull request on GitHub once you mark it ready."))
 	if it.Unsynced != "" {
-		lines = append(lines, col(pal.waiting).Render(a.cfg.Machine+" is not clean: "+it.Unsynced+"."), "Only what is committed goes into the pull request.", "")
+		lines = append(lines, col(pal.waiting).Render(a.cfg.Machine+" is not clean: "+it.Unsynced+"."), a.words("Only what is committed goes into the pull request."), "")
 	}
-	return panel(heading("Open pull request"), strings.Join(lines[:len(lines)-1], "\n"), w) + "\n\n" +
-		a.button("open.confirm", "⏎", "Open the pull request", primary) + " " + a.button("cancel", "esc", "Cancel", plain)
+	return panel(heading(a.words("Submit pull request")), strings.Join(lines[:len(lines)-1], "\n"), w) + "\n\n" +
+		a.button("open.confirm", "⏎", a.words("Submit the pull request"), primary) + " " + a.button("cancel", "esc", "Cancel", plain)
 }
 
 func (a *app) viewFolder(w int) string {

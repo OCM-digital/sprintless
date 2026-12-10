@@ -18,6 +18,8 @@ type fakeForge struct {
 	branch  string                     // the branch that was made
 	changes []FileChange
 	merged  []int
+	closed  []int
+	deleted []string
 	issues  []NewIssue
 	edits   []IssueEdit
 	refuse  error
@@ -33,6 +35,16 @@ func (f *fakeForge) OpenPullRequest(repo, branch, title, body string) (int, erro
 	}
 	f.opened = append(f.opened, repo+" "+branch+" "+title+" | "+body)
 	return 6 + len(f.opened), nil
+}
+
+func (f *fakeForge) ClosePullRequest(repo string, number int) error {
+	f.closed = append(f.closed, number)
+	return f.refuse
+}
+
+func (f *fakeForge) DeleteBranch(name, branch string) error {
+	f.deleted = append(f.deleted, name+" "+branch)
+	return f.refuse
 }
 
 func (f *fakeForge) Snapshot(name string) (Snapshot, error) {
@@ -112,6 +124,19 @@ func (f *fakeForge) EnsureBranch(name, branch string) (string, error) {
 	return "0ld0ld0ld0ld", nil
 }
 
+func (f *fakeForge) Branches(name string) ([]string, string, error) {
+	if f.refuse != nil {
+		return nil, "", f.refuse
+	}
+	names := []string{"main"}
+	for _, b := range f.branches {
+		if repo, branch, _ := strings.Cut(b, " "); repo == name {
+			names = append(names, branch)
+		}
+	}
+	return names, "main", nil
+}
+
 func (f *fakeForge) MoveBranch(name, branch, commit string) (bool, error) {
 	if f.refuse != nil {
 		return false, f.refuse
@@ -164,6 +189,12 @@ func TestRealRepository(t *testing.T) {
 	if got := item(t, s.Projects()[0], id); got.State != StateReady || got.Features[0].Status != "doing" || !s.owns("anna", "laptop") {
 		t.Fatalf("after a restart: %+v (%s), features %+v", got.Item, got.State, got.Features)
 	}
+
+	// A draft needs its branch on GitHub, to have something to test.
+	if _, err := s.OpenPullRequest("webshop", id, true); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a draft with nothing on GitHub: %v", err)
+	}
+	forge.branches = append(forge.branches, "webshop wishlist-page")
 
 	// A draft does not reach GitHub.
 	v, err = s.OpenPullRequest("webshop", id, true)
@@ -419,7 +450,7 @@ func TestBranchEnvironment(t *testing.T) {
 	if v, err = s.RemoveEnvironment("webshop", "production"); err != nil {
 		t.Fatal(err)
 	}
-	if len(v.Steps) != 5 || !slices.ContainsFunc(v.Unassigned, func(r Requirement) bool { return r.User == "sara" && r.RunsOn == "" }) {
+	if len(v.Steps) != 7 || !slices.ContainsFunc(v.Unassigned, func(r Requirement) bool { return r.User == "sara" && r.RunsOn == "" }) {
 		t.Errorf("after removing it: %d steps, not in a gate %+v", len(v.Steps), v.Unassigned)
 	}
 }
@@ -475,5 +506,50 @@ func TestWriteRequirementOnGitHub(t *testing.T) {
 	forge.refuse = errors.New("GitHub says: no")
 	if v, err := s.CreateIssue("webshop", NewIssue{Title: "Refused"}); err == nil || len(s.Projects()[0].Epics[0].Features) != 1 {
 		t.Errorf("refused by GitHub: %+v, %v", v.Epics, err)
+	}
+}
+
+// The branches an environment can be deployed from are the repository's,
+// without the main branch, and a new one is made from the main branch.
+func TestBranchesToDeployFrom(t *testing.T) {
+	forge := &fakeForge{branches: []string{"webshop staging"}}
+	s, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), forge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := Snapshot{ID: "webshop", Name: "Webshop", Repo: "org/webshop", Members: []string{"anna"}, Commands: []string{"setup", "up", "package"}}
+	s.Apply([]string{"anna"}, []Repository{{Name: "webshop"}}, []Snapshot{snap})
+
+	got, err := s.Branches("webshop")
+	if err != nil || got.Main != "main" || !slices.Equal(got.Branches, []string{"staging"}) {
+		t.Fatalf("branches = %+v, %v", got, err)
+	}
+	for _, name := range []string{"main", "staging", "my release", ""} {
+		if _, err := s.CreateBranch("webshop", name); !errors.Is(err, ErrInvalid) {
+			t.Errorf("making %q: err = %v", name, err)
+		}
+	}
+	if got, err = s.CreateBranch("webshop", "release"); err != nil || !slices.Equal(got.Branches, []string{"release", "staging"}) {
+		t.Fatalf("after making release: %+v, %v", got, err)
+	}
+
+	// One that an environment is deployed from is taken.
+	if _, err := s.AddEnvironment("webshop", Environment{Kind: EnvBranch, Name: "Production", Branch: "release"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = s.Branches("webshop"); got.Taken["release"] != "Production" {
+		t.Errorf("taken = %v", got.Taken)
+	}
+}
+
+// A made-up project keeps the branches made in it.
+func TestDemoBranches(t *testing.T) {
+	s := NewDemoStore()
+	if _, err := s.CreateBranch("webshop", "hotfix"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Branches("webshop")
+	if err != nil || !slices.Contains(got.Branches, "hotfix") || slices.Contains(got.Branches, "main") {
+		t.Errorf("branches = %+v, %v", got, err)
 	}
 }

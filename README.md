@@ -80,7 +80,8 @@ pull request can be moved to a later gate in one drag.
 - **People and agents work the same way.** Same commands, same branches, same
   gates.
 - **Small and yours.** One Go binary, a website with no build step, your own
-  server. Linux only.
+  server. The server runs on Linux; the tool on developers' machines runs on
+  Linux and macOS.
 
 ## Status
 
@@ -88,9 +89,9 @@ Sprintless is an early prototype. This is what works and what does not:
 
 | Works today | Not yet |
 | --- | --- |
-| The visual pipeline editor | Running tests and AI reviews on the server or on GitHub |
+| The visual pipeline editor | AI reviews on GitHub |
 | Starting changes from GitHub issues | Preview environments |
-| The agent: project folders, branches, local checks, pushing | Deploys to a server, versions and releases (drawn, not done) |
+| The agent: project folders, branches, local checks, pushing, while `sprintless` is open, on Linux and macOS | Deploys to a server, versions and releases (drawn, not done) |
 | Draft and ready pull requests, merged when the gate is met | Events from GitHub (it asks every 20 seconds) |
 | The terminal UI | Setting the GitHub App up from the website |
 | Signing in with GitHub through the server's own GitHub App | Making a project ready for Sprintless with one click |
@@ -121,8 +122,8 @@ of the made-up people; nothing is connected to anything.
 
 ### On a developer's machine
 
-With the server running, one line installs the `sprintless` tool, connects it
-to the server and starts its agent in the background:
+With the server running, one line installs the `sprintless` tool, on Linux or
+a Mac, and connects it to the server:
 
 ```bash
 curl -fsSL http://127.0.0.1:7700/install.sh | sh
@@ -131,8 +132,19 @@ curl -fsSL http://127.0.0.1:7700/install.sh | sh
 On a server people sign in to, copy the line from "Get sprintless on your
 machine" on the website. It carries a token that says the machine is yours.
 
-When the server has been updated, `sprintless update` gets the tool the
-latest version the server has, and starts the background agent again on it.
+The tool does its work while it is open: `sprintless`, or `sprintless agent`
+without the window. Nothing runs in the background. When the server has a
+newer tool, `sprintless` updates itself. When it starts, it does so before
+anything else. While it is open, it asks every five minutes; when there is a
+newer one it stops its work and says so. OK starts it again on the new one,
+and so do ten seconds without an answer, for a machine nobody sits at. The same happens when the server finds a tool too old to work with.
+`sprintless update` updates it at once.
+
+`make package` builds the server with the tool inside it for Linux and macOS,
+on x86_64 and arm64, and the server hands out the one for each machine. On a
+Mac it is not signed by a developer and does not need to be: it is
+downloaded with `curl`, not a browser, so macOS runs it as it is. Downloaded
+in a browser instead, macOS would refuse it.
 
 Then run `sprintless` for local development in the terminal. Everything on
 it can be clicked, and has a key as well:
@@ -165,8 +177,10 @@ Apps:
 - **Callback URL:** the server's address followed by `/auth/github/callback`,
   such as `http://127.0.0.1:7700/auth/github/callback`.
 - **Webhook:** not active.
-- **Repository permissions:** Administration, Contents, Issues and Pull
-  requests with read and write.
+- **Repository permissions:** Actions, Administration, Contents, Issues,
+  Pull requests and Workflows with read and write. Actions starts the tests
+  that run on GitHub; Workflows lets the template that comes with Sprintless
+  carry the workflow they run with.
 - **Organization permissions:** Members with read. For a requirement to be
   given a type and a priority, also Issue types and Issue fields with read;
   without them those two are not asked for.

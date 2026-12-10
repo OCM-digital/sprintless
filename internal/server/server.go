@@ -13,7 +13,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,17 +22,14 @@ import (
 
 	"github.com/OCM-digital/sprintless/internal/backup"
 	"github.com/OCM-digital/sprintless/internal/model"
-	"github.com/OCM-digital/sprintless/internal/vault"
 	"github.com/OCM-digital/sprintless/internal/netlify"
 	"github.com/OCM-digital/sprintless/internal/review"
+	"github.com/OCM-digital/sprintless/internal/vault"
 	"github.com/OCM-digital/sprintless/web"
 )
 
 //go:embed install.sh
 var installScript string
-
-// What `uname -m` prints for the processors Go calls by another name.
-var unameMachine = map[string]string{"amd64": "x86_64", "arm64": "aarch64"}
 
 // Added to the options the Claude client is made with. Tests point it at a
 // server of their own.
@@ -84,7 +80,10 @@ func New(store *model.Store, login *Login, backups *backup.Keeper) http.Handler 
 			Name  string   `json:"name,omitempty"`
 			Admin bool     `json:"admin"`
 			Roles []string `json:"roles"`
-		}{Roles: []string{}}
+			// What a request for change is called everywhere, as an
+			// administrator has named it.
+			ChangeTerm string `json:"changeTerm"`
+		}{Roles: []string{}, ChangeTerm: store.ChangeTerm()}
 		if login == nil {
 			me.Admin = true
 		} else {
@@ -156,6 +155,7 @@ func New(store *model.Store, login *Login, backups *backup.Keeper) http.Handler 
 		writeJSON(w, http.StatusOK, map[string]any{
 			"anthropicKey": map[string]any{"set": key != "", "ending": ending},
 			"netlify":      store.NetlifyAccounts(),
+			"changeTerm":   store.ChangeTerm(),
 		})
 	}
 	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) {
@@ -171,6 +171,21 @@ func New(store *model.Store, login *Login, backups *backup.Keeper) http.Handler 
 			return
 		}
 		store.SetAnthropicKey(body.Key)
+		settings(w)
+	})
+
+	// An administrator names what a request for change is called everywhere.
+	mux.HandleFunc("PUT /api/settings/change-term", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Term string `json:"term"`
+		}
+		if !may(w, r) || !readJSON(w, r, &body) {
+			return
+		}
+		if err := store.SetChangeTerm(body.Term); err != nil {
+			writeError(w, err)
+			return
+		}
 		settings(w)
 	})
 
@@ -201,26 +216,41 @@ func New(store *model.Store, login *Login, backups *backup.Keeper) http.Handler 
 		settings(w)
 	})
 
-	// The domains in an account that sites of their own may get an address
-	// under: an administrator adds them one by one.
-	mux.HandleFunc("POST /api/settings/netlify/{account}/domains", func(w http.ResponseWriter, r *http.Request) {
+	// The domains in an account on Netlify, and which of them sites of their
+	// own may get an address under: an administrator switches them on one by
+	// one, or all of them at once.
+	mux.HandleFunc("GET /api/settings/netlify/{account}/domains", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r) {
+			return
+		}
+		domains, err := store.NetlifyDomains(r.PathValue("account"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, domains)
+	})
+	mux.HandleFunc("PUT /api/settings/netlify/{account}/domains/{domain}", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Domain string `json:"domain"`
+			Allowed bool `json:"allowed"`
 		}
 		if !may(w, r) || !readJSON(w, r, &body) {
 			return
 		}
-		if err := store.AddNetlifyDomain(r.PathValue("account"), body.Domain); err != nil {
+		if err := store.SetNetlifyDomain(r.PathValue("account"), r.PathValue("domain"), body.Allowed); err != nil {
 			writeError(w, err)
 			return
 		}
 		settings(w)
 	})
-	mux.HandleFunc("DELETE /api/settings/netlify/{account}/domains/{domain}", func(w http.ResponseWriter, r *http.Request) {
-		if !may(w, r) {
+	mux.HandleFunc("PUT /api/settings/netlify/{account}/all-domains", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			All bool `json:"all"`
+		}
+		if !may(w, r) || !readJSON(w, r, &body) {
 			return
 		}
-		if err := store.RemoveNetlifyDomain(r.PathValue("account"), r.PathValue("domain")); err != nil {
+		if err := store.SetNetlifyAllDomains(r.PathValue("account"), body.All); err != nil {
 			writeError(w, err)
 			return
 		}
@@ -494,7 +524,44 @@ func New(store *model.Store, login *Login, backups *backup.Keeper) http.Handler 
 		if !readJSON(w, r, &body) {
 			return
 		}
-		reply(w)(store.Checkout(r.PathValue("project"), body.Machine, body.ItemID))
+		// No change is the machine working on none of them.
+		if body.ItemID == "" {
+			reply(w)(store.PutDown(r.PathValue("project"), body.Machine, user(r)))
+			return
+		}
+		reply(w)(store.Checkout(r.PathValue("project"), body.Machine, body.ItemID, user(r)))
+	})
+
+	// Start or stop a project's local server on one of your machines, and
+	// what the tool on the machine says about it.
+	mux.HandleFunc("PUT /api/projects/{project}/dev-servers/{machine}", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Run    bool   `json:"run"`
+			Person string `json:"person"`
+		}
+		if !may(w, r, model.RoleDeveloper) || !readJSON(w, r, &body) {
+			return
+		}
+		// Signed in, it is always your own machine.
+		if name := user(r); name != "" {
+			body.Person = name
+		}
+		reply(w)(store.SetDevServer(r.PathValue("project"), r.PathValue("machine"), body.Person, body.Run))
+	})
+	mux.HandleFunc("POST /api/projects/{project}/dev-servers/{machine}/state", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Person  string `json:"person"`
+			Running bool   `json:"running"`
+			Problem string `json:"problem"`
+			Log     string `json:"log"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+		if name := user(r); name != "" {
+			body.Person = name
+		}
+		reply(w)(store.ReportDevServer(r.PathValue("project"), r.PathValue("machine"), body.Person, body.Running, body.Problem, body.Log))
 	})
 
 	// A person approves an item at the gate it is waiting at.
@@ -521,6 +588,31 @@ func New(store *model.Store, login *Login, backups *backup.Keeper) http.Handler 
 		}
 		body.By = user(r)
 		reply(w)(store.AddEnvironment(r.PathValue("project"), body))
+	})
+
+	// The branches an environment can be deployed from, and a new one, made
+	// from the main branch.
+	mux.HandleFunc("GET /api/projects/{project}/branches", func(w http.ResponseWriter, r *http.Request) {
+		branches, err := store.Branches(r.PathValue("project"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, branches)
+	})
+	mux.HandleFunc("POST /api/projects/{project}/branches", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Name string `json:"name"`
+		}
+		if !may(w, r, model.RoleDevOps) || !readJSON(w, r, &body) {
+			return
+		}
+		branches, err := store.CreateBranch(r.PathValue("project"), body.Name)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, branches)
 	})
 
 	// Take an environment that was added out of the pipeline again.
@@ -710,7 +802,8 @@ func New(store *model.Store, login *Login, backups *backup.Keeper) http.Handler 
 
 	// What the sprintless tool needs to know about the server it talks to.
 	mux.HandleFunc("GET /api/info", func(w http.ResponseWriter, r *http.Request) {
-		info := map[string]any{"demo": store.Demo}
+		// copiesSecrets says whether GitHub can be given a copy of secrets.
+		info := map[string]any{"demo": store.Demo, "copiesSecrets": store.CopiesSecrets()}
 		// Where repositories are fetched from can carry a password, so it is
 		// only told to someone who is signed in.
 		if store.Git != "" {
@@ -757,6 +850,23 @@ func New(store *model.Store, login *Login, backups *backup.Keeper) http.Handler 
 		reply(w)(store.OpenPullRequest(r.PathValue("project"), r.PathValue("item"), body.Draft))
 	})
 
+	// A change in development is thrown away, with its branch on GitHub.
+	mux.HandleFunc("DELETE /api/projects/{project}/items/{item}", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r, model.RoleDeveloper) {
+			return
+		}
+		reply(w)(store.DeleteChange(r.PathValue("project"), r.PathValue("item"), user(r)))
+	})
+
+	// A change that was submitted goes back to development, to be worked on
+	// before it is submitted again.
+	mux.HandleFunc("POST /api/projects/{project}/items/{item}/back", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r, model.RoleDeveloper) {
+			return
+		}
+		reply(w)(store.MoveBack(r.PathValue("project"), r.PathValue("item")))
+	})
+
 	// A draft pull request is marked ready to merge.
 	mux.HandleFunc("POST /api/projects/{project}/items/{item}/ready", func(w http.ResponseWriter, r *http.Request) {
 		if !may(w, r, model.RoleDeveloper) {
@@ -795,6 +905,15 @@ func New(store *model.Store, login *Login, backups *backup.Keeper) http.Handler 
 		}
 		writeJSON(w, http.StatusOK, runs)
 	})
+	// The runs that are kept of one change, across the tests it went through.
+	mux.HandleFunc("GET /api/projects/{project}/items/{item}/runs", func(w http.ResponseWriter, r *http.Request) {
+		runs, err := store.ItemRuns(r.PathValue("project"), r.PathValue("item"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, runs)
+	})
 	mux.HandleFunc("GET /api/projects/{project}/runs/{run}", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.Atoi(r.PathValue("run"))
 		run, err := store.Run(r.PathValue("project"), id)
@@ -827,22 +946,13 @@ func New(store *model.Store, login *Login, backups *backup.Keeper) http.Handler 
 		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
 			scheme = "https"
 		}
-		machine := unameMachine[runtime.GOARCH]
-		if machine == "" {
-			machine = runtime.GOARCH
-		}
 		w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
-		strings.NewReplacer("{{SERVER}}", scheme+"://"+r.Host, "{{MACHINE}}", machine).WriteString(w, installScript)
+		strings.NewReplacer("{{SERVER}}", scheme+"://"+r.Host).WriteString(w, installScript)
 	})
-	mux.HandleFunc("GET /download/sprintless", func(w http.ResponseWriter, r *http.Request) {
-		path, err := os.Executable()
-		if err != nil {
-			http.Error(w, "the server cannot find its own program", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/octet-stream")
-		http.ServeFile(w, r, path)
-	})
+	// The tool for the kind of machine asked for. A HEAD request tells, in
+	// SumHeader, which build it is, for a machine to see if it has it.
+	var tools shelf
+	mux.HandleFunc("GET /download/sprintless", tools.serve)
 
 	// The website is one page. A project has its own address, such as
 	// /webshop/requirements, which the page itself reads; so anything that is
@@ -850,36 +960,110 @@ func New(store *model.Store, login *Login, backups *backup.Keeper) http.Handler 
 	//
 	// A proxy or a browser may keep the script and the styles for hours, so
 	// the page asks for them by what is in them: a new build is a new address.
-	page, _ := fs.ReadFile(web.Files, "index.html")
-	sum := sha256.New()
-	for _, name := range []string{"app.js", "style.css"} {
-		data, _ := fs.ReadFile(web.Files, name)
-		sum.Write(data)
+	//
+	// When SPRINTLESS_WEB_DIR names a folder, as `make up` does, the website is
+	// read from there on every request instead of from the binary, and the
+	// page reloads itself when it or the server changes.
+	files := fs.FS(web.Files)
+	devDir := os.Getenv("SPRINTLESS_WEB_DIR")
+	if devDir != "" {
+		files = os.DirFS(devDir)
 	}
-	build := hex.EncodeToString(sum.Sum(nil))[:12]
-	page = bytes.ReplaceAll(page, []byte(`"/app.js"`), []byte(`"/app.js?v=`+build+`"`))
-	page = bytes.ReplaceAll(page, []byte(`"/style.css"`), []byte(`"/style.css?v=`+build+`"`))
-	files := http.FileServerFS(web.Files)
+	started := strconv.FormatInt(time.Now().UnixNano(), 36)
+	render := func() ([]byte, string) {
+		page, _ := fs.ReadFile(files, "index.html")
+		sum := sha256.New()
+		for _, name := range []string{"app.js", "style.css"} {
+			data, _ := fs.ReadFile(files, name)
+			sum.Write(data)
+		}
+		build := hex.EncodeToString(sum.Sum(nil))[:12]
+		page = bytes.ReplaceAll(page, []byte(`"/app.js"`), []byte(`"/app.js?v=`+build+`"`))
+		page = bytes.ReplaceAll(page, []byte(`"/style.css"`), []byte(`"/style.css?v=`+build+`"`))
+		if devDir != "" {
+			// What the page was built from, the page itself included, and
+			// which run of the server it came from.
+			sum.Write(page)
+			sum.Write([]byte(started))
+			build = hex.EncodeToString(sum.Sum(nil))[:12]
+			page = bytes.Replace(page, []byte("</body>"), []byte(`<script>
+// Reloads the page when the website or the server has changed. Only while working on Sprintless.
+(() => {
+  const build = "`+build+`";
+  setInterval(async () => {
+    try {
+      const res = await fetch("/api/dev/build", { cache: "no-store" });
+      if (res.ok && (await res.text()) !== build) location.reload();
+    } catch {
+      // The server is restarting.
+    }
+  }, 1000);
+})();
+</script>
+</body>`), 1)
+		}
+		return page, build
+	}
+	page, _ := render()
+	if devDir != "" {
+		mux.HandleFunc("GET /api/dev/build", func(w http.ResponseWriter, r *http.Request) {
+			_, build := render()
+			w.Header().Set("Cache-Control", "no-store")
+			w.Write([]byte(build))
+		})
+	}
+	serveFiles := http.FileServerFS(files)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			http.NotFound(w, r)
 			return
 		}
 		name := strings.TrimPrefix(r.URL.Path, "/")
-		if _, err := fs.Stat(web.Files, name); err != nil || name == "" || name == "index.html" {
+		if _, err := fs.Stat(files, name); err != nil || name == "" || name == "index.html" {
+			out := page
+			if devDir != "" {
+				out, _ = render()
+			}
 			// The page itself is always fetched anew.
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
-			w.Write(page)
+			w.Write(out)
 			return
 		}
-		files.ServeHTTP(w, r)
+		if devDir != "" {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		serveFiles.ServeHTTP(w, r)
 	})
 	if login == nil {
-		return mux
+		return tooOld(mux)
 	}
 	login.routes(mux, store)
-	return login.guard(store, mux)
+	return tooOld(login.guard(store, mux))
+}
+
+// OldestTool is the oldest agent.Protocol the server works with.
+const OldestTool = 1
+
+// tooOld turns away a sprintless tool older than the server works with, and
+// says so in a way it shows. A tool from before it said which it is asks as
+// Go's own client does; a browser never does.
+func tooOld(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			agent := r.UserAgent()
+			old := strings.HasPrefix(agent, "Go-http-client/")
+			if v, ok := strings.CutPrefix(agent, "sprintless/"); ok {
+				n, _ := strconv.Atoi(strings.Fields(v + " ")[0])
+				old = n < OldestTool
+			}
+			if old {
+				writeJSON(w, http.StatusUpgradeRequired, map[string]string{"error": "This sprintless is older than the Sprintless server and cannot keep up with it. Quit it and run sprintless again: it updates itself when it starts."})
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {

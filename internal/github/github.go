@@ -828,17 +828,28 @@ func (c *Client) CreateTemplate(name, about string, files fs.FS) error {
 		}
 		break
 	}
-	var tree, commit struct {
-		SHA string `json:"sha"`
+	put := func(entries []map[string]string) error {
+		var tree, commit struct {
+			SHA string `json:"sha"`
+		}
+		// Only the template's files: what the first commit held is not kept.
+		if err := c.call("POST", base+"/git/trees", map[string]any{"tree": entries}, &tree); err != nil {
+			return err
+		}
+		if err := c.call("POST", base+"/git/commits", map[string]any{"message": message, "tree": tree.SHA, "parents": []string{first.Object.SHA}}, &commit); err != nil {
+			return err
+		}
+		return c.call("PATCH", base+"/git/refs/heads/"+made.DefaultBranch, map[string]any{"sha": commit.SHA}, nil)
 	}
-	// Only the template's files: what the first commit held is not kept.
-	if err := c.call("POST", base+"/git/trees", map[string]any{"tree": entries}, &tree); err != nil {
-		return err
+	err = put(entries)
+	// An app may only write a workflow with the permission Workflows. Without
+	// it the template is made without its workflow, and the tests that run on
+	// GitHub say what is missing when they cannot be started.
+	if e, ok := err.(*Error); ok && strings.Contains(strings.ToLower(e.Message), "workflow") {
+		entries = slices.DeleteFunc(entries, func(e map[string]string) bool { return strings.HasPrefix(e["path"], ".github/workflows/") })
+		err = put(entries)
 	}
-	if err := c.call("POST", base+"/git/commits", map[string]any{"message": message, "tree": tree.SHA, "parents": []string{first.Object.SHA}}, &commit); err != nil {
-		return err
-	}
-	if err := c.call("PATCH", base+"/git/refs/heads/"+made.DefaultBranch, map[string]any{"sha": commit.SHA}, nil); err != nil {
+	if err != nil {
 		return err
 	}
 	return c.call("PUT", base+"/topics", map[string]any{"names": []string{model.TemplateTopic}}, nil)
@@ -963,6 +974,28 @@ func (c *Client) OpenPullRequest(repo, branch, title, body string) (int, error) 
 	return out.Number, err
 }
 
+// DeleteBranch removes a branch from a repository. One that is not there
+// is removed already.
+func (c *Client) DeleteBranch(name, branch string) error {
+	base := "/repos/" + c.Org + "/" + url.PathEscape(name)
+	at := base + "/git/refs/heads/" + url.PathEscape(branch)
+	if c.Gitea {
+		at = base + "/branches/" + url.PathEscape(branch)
+	}
+	if err := c.call("DELETE", at, nil, nil); err != nil && !missing(err) {
+		// GitHub says a branch that is not there cannot be processed.
+		if e, ok := err.(*Error); !ok || e.Status != http.StatusUnprocessableEntity {
+			return err
+		}
+	}
+	return nil
+}
+
+// ClosePullRequest closes a pull request without merging it. Its branch stays.
+func (c *Client) ClosePullRequest(repo string, number int) error {
+	return c.call("PATCH", fmt.Sprintf("/repos/%s/pulls/%d", repo, number), map[string]string{"state": "closed"}, nil)
+}
+
 // Merge squashes a pull request into the main branch and removes its branch.
 // It returns the commit the pull request became.
 func (c *Client) Merge(repo string, number int) (string, error) {
@@ -1020,6 +1053,14 @@ func (c *Client) head(name, branch string) (string, error) {
 	return out.Object.SHA, err
 }
 
+// noBranch says a branch that is not there is not found, in the store's words.
+func noBranch(branch string, err error) error {
+	if missing(err) {
+		return fmt.Errorf("the branch %s is not on GitHub: %w", branch, model.ErrNotFound)
+	}
+	return err
+}
+
 // createBranch makes a branch at a commit.
 func (c *Client) createBranch(name, branch, commit string) error {
 	base := "/repos/" + c.Org + "/" + url.PathEscape(name)
@@ -1046,6 +1087,29 @@ func (c *Client) EnsureBranch(name, branch string) (string, error) {
 		return "", err
 	}
 	return at, c.createBranch(name, branch, at)
+}
+
+// Branches returns the names of a repository's branches, and which of them
+// is its main branch.
+func (c *Client) Branches(name string) ([]string, string, error) {
+	names := []string{}
+	base := "/repos/" + c.Org + "/" + url.PathEscape(name) + "/branches"
+	for page := 1; ; page++ {
+		var list []struct {
+			Name string `json:"name"`
+		}
+		// GitHub reads per_page, Gitea limit.
+		if err := c.call("GET", fmt.Sprintf("%s?per_page=100&limit=100&page=%d", base, page), nil, &list); err != nil {
+			return nil, "", err
+		}
+		for _, b := range list {
+			names = append(names, b.Name)
+		}
+		if len(list) < 100 || page >= 20 {
+			break
+		}
+	}
+	return names, c.branch(name), nil
 }
 
 // MoveBranch moves a branch forward to a commit on the main branch. It

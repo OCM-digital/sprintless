@@ -104,6 +104,8 @@ h2 { font-size: 1rem; }
   min-width: 0; max-width: 24ch; height: 100%; padding: 0 6px 0 14px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.project-tab-home { min-width: 0; }
+.project-tab-home .project-tab-name { padding: 0 14px; }
 .project-tab-close {
   flex: none; width: 22px; height: 22px; margin-right: 7px; padding: 0; border-radius: 6px;
   font-size: 1.1rem; line-height: 1; color: var(--muted);
@@ -176,6 +178,12 @@ main {
 .board-column { background: var(--sunken); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; min-width: 0; }
 .board-column h2 { display: flex; align-items: baseline; gap: 8px; font-size: 0.95rem; margin: 2px 4px 10px; }
 .board-count { color: var(--muted); font-size: 0.8rem; font-weight: 400; }
+.board-add {
+  margin-left: auto; align-self: center; width: 26px; height: 26px; padding: 0; border-radius: 6px;
+  display: grid; place-items: center; font-size: 1.1rem; font-weight: 600; line-height: 1;
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer;
+}
+.board-add:hover { background: var(--ink); color: var(--surface); border-color: var(--ink); }
 .board-cards { display: flex; flex-direction: column; gap: 8px; min-height: 60px; }
 .board-card {
   display: flex; flex-direction: column; align-items: flex-start; gap: 5px; cursor: pointer;
@@ -201,6 +209,7 @@ main {
 .secret-tools { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; font-size: 0.85rem; }
 .secret-tools button { border: 1px solid var(--line); background: none; border-radius: 8px; padding: 4px 10px; }
 .dialog .grant { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; font-size: 0.88rem; }
+.dialog .grant.always { color: var(--muted); }
 .dialog .grant input { width: auto; margin: 0; }
 .grants { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 0 0 8px; min-width: 0; }
 .grants legend { font-size: 0.8rem; font-weight: 600; padding: 0 4px; }
@@ -322,7 +331,8 @@ code.catalog-command { font-family: var(--mono); }
   font-size: 0.66rem; font-weight: 700; letter-spacing: 0.09em;
   text-transform: uppercase; color: var(--muted);
 }
-.runner { border-top: 1px solid var(--line); min-height: 64px; }
+/* Each runner row has room for its checks and a few changes under them. */
+.runner { border-top: 1px solid var(--line); min-height: 190px; }
 .runner-name { font-weight: 650; }
 .runner-detail { color: var(--muted); font-size: 0.8rem; }
 
@@ -334,18 +344,52 @@ code.catalog-command { font-family: var(--mono); }
 .env {
   /* As wide as a gate: it may reach past the column of its action. */
   align-self: end; justify-self: center; margin: 12px 6px 6px;
-  width: 248px; height: 78px; box-sizing: border-box;
+  width: 248px; min-height: 78px; box-sizing: border-box;
   background: var(--bg); border: 1px solid var(--line);
   border-radius: var(--radius); padding: 8px 10px;
   display: flex; flex-direction: column; gap: 2px;
 }
-/* The environment the selected change can be seen in */
-.env.shows { background: var(--waiting-bg); border: 1.5px solid var(--waiting); z-index: 1; }
-.env.shows .env-secrets { align-self: center; }
-.env-shows { font-size: 0.78rem; font-weight: 700; color: var(--waiting); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.env-link { font-size: 0.85rem; font-weight: 650; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* An environment that holds drafts, which stay in it until they are marked ready */
+.env.shows { background: var(--waiting-bg); border: 1.5px solid var(--waiting); }
+.env-draft { display: flex; flex-direction: column; gap: 3px; margin-top: 4px; }
+.env-draft .switch { align-self: stretch; padding: 4px 8px; font-weight: 650; }
+.env-link { font-size: 0.82rem; font-weight: 650; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .env-link:hover { text-decoration: none; }
-.env-note .env-url { white-space: normal; line-height: 1.25; }
+/* A change at the check it has got to */
+.at-check { margin: -2px 0 2px 14px; position: relative; }
+.at-check::before { content: ""; position: absolute; left: -9px; top: -4px; bottom: 50%; width: 8px; border-left: 1.5px solid var(--line); border-bottom: 1.5px solid var(--line); border-radius: 0 0 0 6px; }
+.at-check .gate-item { box-shadow: 0 1px 3px rgb(0 0 0 / 0.12); }
+.sync.running { color: var(--running); }
+.sync.waiting { color: var(--waiting); }
+/* An action the developer carries out by pressing it */
+.action.press { height: auto; min-height: 80px; gap: 1px; }
+.action.press .step-label, .action.press .action-name, .action.press .action-detail { display: block; }
+.action.press.blocked .action-name, .action.press.blocked .step-label { opacity: 0.6; }
+/* The button on the arrow that opens the pull request */
+.action-button {
+  align-self: flex-start; margin-top: 6px; padding: 3px 10px; border-radius: 6px;
+  border: 0; background: var(--accent-ink); color: var(--accent); font: inherit; font-size: 0.78rem; font-weight: 700;
+}
+.pipeline .action-button { cursor: pointer; }
+.action-button:not(:disabled):hover { box-shadow: 0 0 0 2px rgb(255 255 255 / 0.35); }
+.pipeline .action-button:disabled { opacity: 0.35; cursor: not-allowed; }
+.local-next { margin-top: 12px; color: var(--muted); font-size: 0.8rem; }
+/* One change: what it is and the gates it has been through */
+.dialog:has(.change-view) { width: min(860px, calc(100vw - 32px)); }
+.change-view h2 .draft-mark { margin-left: 0; }
+.journey { max-height: min(520px, 55vh); overflow-y: auto; margin-bottom: 14px; }
+.journey-stage h3 { display: flex; align-items: baseline; gap: 10px; font-size: 0.9rem; margin: 10px 0 6px; }
+.journey-stage.now h3 { color: var(--ink); }
+.journey-stage:not(.now) h3 { color: var(--muted); }
+.journey .run-list { max-height: none; margin-bottom: 0; }
+.journey-row { cursor: pointer; }
+.journey-row[aria-expanded="true"] { background: var(--sunken); }
+.journey-row .pick-name { display: flex; align-items: center; gap: 6px; }
+.journey-row .card-kind { width: 18px; height: 18px; font-size: 0.64rem; }
+.journey-more { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.journey-more:last-child { border-bottom: 0; }
+.journey-more .run-facts { margin-bottom: 8px; }
+.journey-act { padding: 6px 12px; border-bottom: 1px solid var(--line); }
 .env.many { box-shadow: 4px -4px 0 -1px var(--bg), 4px -4px 0 0 var(--line), 8px -8px 0 -1px var(--bg), 8px -8px 0 0 var(--line); }
 .env-top { display: flex; align-items: center; gap: 6px; }
 .env-top .env-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -408,6 +452,44 @@ code.catalog-command { font-family: var(--mono); }
 }
 .gate-item:hover, .gate-item[aria-pressed="true"] { border-color: var(--ink); }
 .gate-item .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; margin-top: 6px; }
+/* A change that failed a check: a red cross where its dot would be */
+.gate-item .cross { color: var(--failed); font-weight: 800; font-size: 0.8rem; line-height: 1; flex: none; margin-top: 3px; }
+.gate-item[draggable="true"] { cursor: grab; }
+/* Where the change this machine is on sits; another is dragged in to switch */
+.working-on { margin-bottom: 8px; padding: 8px; border: 1.5px dashed var(--passed); border-radius: 9px; display: flex; flex-direction: column; gap: 6px; }
+.working-on > .step-label { color: var(--passed); }
+.working-on .gate-item { border-color: var(--ink); }
+.working-on .local-empty { margin: 0; }
+/* Nothing is being worked on: a grey place to drag a change to */
+.working-on.idle { background: color-mix(in srgb, var(--muted) 14%, transparent); border-color: var(--muted); }
+.working-on.idle > .step-label { color: var(--muted); }
+.working-on.idle .local-empty { padding: 6px 2px 4px; }
+/* Your other changes; the one being worked on is dropped here to put it down.
+   It has room around the changes, so being dropped on shows as a place. */
+.local .gate-items.others { min-height: 64px; padding: 6px; margin: 0 -6px; border-radius: 10px; }
+.others.can-drop { outline: 1.5px dashed var(--drop); outline-offset: 0; background: color-mix(in srgb, var(--drop) 6%, transparent); }
+.others.drop-active.drop-active { outline: 2px solid var(--drop); outline-offset: 0; border-radius: 10px; background: color-mix(in srgb, var(--drop) 12%, transparent); }
+/* The action a change is submitted on. Its arrow shape cuts an outline off,
+   so being dropped on shows as its colour instead. */
+.action.press.can-drop { outline: none; background: var(--drop); color: #fff; }
+.action.press.drop-active.drop-active { outline: none; background: var(--drop); color: #fff; filter: brightness(1.2); transform: scale(1.05); }
+.action.press { transition: transform 0.12s, background 0.12s; }
+/* One of your changes, with an ✕ in its upper right corner to delete it */
+.local-change { position: relative; }
+.local-change .gate-item { padding-right: 24px; }
+.delete-x {
+  position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; padding: 0;
+  border: 0; border-radius: 5px; background: none; color: var(--muted);
+  font-size: 0.7rem; line-height: 18px; text-align: center;
+}
+.delete-x:hover, .delete-x:focus-visible { color: var(--failed); background: var(--sunken); }
+.form-warning { color: var(--failed); font-size: 0.88rem; }
+.form-buttons .danger-quiet { color: var(--failed); border-color: color-mix(in srgb, var(--failed) 45%, var(--line)); margin-right: auto; }
+.form-buttons .danger-quiet:hover { background: color-mix(in srgb, var(--failed) 10%, transparent); }
+.delete-form .form-warning { margin-bottom: 14px; }
+.delete-form input { margin-bottom: 18px; }
+.delete-form .form-error { margin: -8px 0 14px; }
+.form-buttons .danger { background: var(--failed); color: #fff; border-color: var(--failed); font-weight: 600; }
 .gate-item-text { display: flex; flex-direction: column; min-width: 0; }
 .gate-item-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gate-item-meta { color: var(--muted); font-size: 0.78rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -426,7 +508,7 @@ code.catalog-command { font-family: var(--mono); }
 /* Local development: one box in front of the pipeline, across both bands */
 .local {
   margin: 8px; padding: 18px; z-index: 1;
-  background: var(--sunken); border: 1.5px solid var(--muted); border-radius: var(--radius);
+  background: var(--sunken); border: 3px solid var(--muted); border-radius: var(--radius);
   display: flex; flex-direction: column; gap: 8px;
 }
 .local.focus { border-color: var(--ink); }
@@ -437,11 +519,39 @@ code.catalog-command { font-family: var(--mono); }
   border: 0; border-radius: 8px; padding: 7px 14px; white-space: nowrap;
   background: var(--accent); color: var(--accent-ink); font-size: 0.85rem; font-weight: 600;
 }
-.local .gate-items { margin-top: 0; gap: 6px; }
+.new-change:disabled { background: var(--surface); color: var(--muted); border: 1px solid var(--line); cursor: not-allowed; }
+/* Room for three changes before the list grows */
+.local .gate-items { margin-top: 0; gap: 6px; min-height: 250px; }
 .local .gate-item { padding: 8px 10px; }
 /* The machine the developer is at, with a lamp for whether it answers */
 .dev-env { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .dev-env-pick { position: relative; }
+.dev-env .get-cli { align-self: flex-end; margin-top: -2px; }
+/* What the chosen environment has, set apart from choosing it */
+.dev-env-props { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.dev-env-prop { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.dev-env-prop-name { flex: 0 0 64px; font-size: 0.78rem; color: var(--muted); }
+.dev-env-prop .env-secrets { align-self: center; }
+/* The local server: whether it runs, and the button that starts or stops it */
+.dev-server-state { display: inline-flex; align-items: center; gap: 7px; flex: 1; min-width: 0; font-size: 0.85rem; font-weight: 600; }
+.dev-server-toggle { margin-left: auto; font-weight: 650; padding: 3px 10px; }
+.dev-server-toggle:not(.stop):not(:disabled) { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.dev-server-toggle:disabled { opacity: 0.5; cursor: not-allowed; }
+/* The local server could not start: click it to see why */
+.dev-server-err {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px 2px 6px; border-radius: 6px;
+  border: 1px solid var(--failed); background: var(--failed-bg); color: var(--failed);
+  font: inherit; font-size: 0.8rem; font-weight: 800; letter-spacing: 0.04em; cursor: pointer;
+}
+.dev-server-err:hover { background: var(--failed); color: var(--surface); }
+.dev-server-err.static { cursor: default; }
+.dev-server-err.static:hover { background: var(--failed-bg); color: var(--failed); }
+.err-icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.dev-env-hint { color: var(--muted); font-size: 0.8rem; font-style: italic; }
+.lamp.busy { background: var(--waiting); box-shadow: 0 0 0 3px var(--waiting-bg); animation: lamp-pulse 1s ease-in-out infinite alternate; }
+.lamp.failed { background: var(--failed); box-shadow: 0 0 0 3px var(--failed-bg); }
+@keyframes lamp-pulse { from { opacity: 0.45; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .lamp.busy { animation: none; } }
 .dev-env-button {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 12px; text-align: left;
   background: var(--surface); border: 1px solid var(--line); border-radius: 8px; color: var(--ink);
@@ -464,14 +574,6 @@ code.catalog-command { font-family: var(--mono); }
 .dev-env-state { color: var(--muted); font-size: 0.78rem; }
 .lamp { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--line); box-shadow: inset 0 0 0 1.5px var(--muted); }
 .lamp.on { background: var(--passed); box-shadow: 0 0 0 3px var(--passed-bg); }
-/* One of your changes, and whether this machine is on it */
-/* A draft at a gate, with what is done to it under it */
-.change-ready { display: flex; flex-direction: column; gap: 3px; }
-.change-ready .switch { align-self: stretch; padding: 4px 8px; font-weight: 600; }
-.change-row { display: flex; align-items: center; gap: 6px; }
-.change-row .gate-item { flex: 1; min-width: 0; }
-.change-row.here .gate-item { border-color: var(--ink); }
-.checked-out { font-size: 0.72rem; font-weight: 700; color: var(--passed); white-space: nowrap; }
 .switch {
   border: 1px solid var(--line); background: var(--surface); border-radius: 7px;
   padding: 2px 8px; font-size: 0.78rem; white-space: nowrap;
@@ -523,12 +625,21 @@ code.catalog-command { font-family: var(--mono); }
   font-size: 0.68rem; font-weight: 700;
   background: var(--sunken); color: var(--muted);
 }
-.card.suite { box-shadow: inset 3px 0 0 var(--suite); }
-.card.review { box-shadow: inset 3px 0 0 var(--review); }
-.card.approval { box-shadow: inset 3px 0 0 var(--approval); }
-.card.suite .card-kind, .card-kind.suite { background: var(--suite-bg); color: var(--suite); }
-.card.review .card-kind, .card-kind.review { background: var(--review-bg); color: var(--review); }
-.card.approval .card-kind, .card-kind.approval { background: var(--approval-bg); color: var(--approval); }
+/* Checks are filled with the colour of their kind, so they never look like
+   the changes (white) that travel past them. */
+.card.suite { background: var(--suite-bg); border-color: color-mix(in srgb, var(--suite) 35%, transparent); }
+.card.review { background: var(--review-bg); border-color: color-mix(in srgb, var(--review) 35%, transparent); }
+.card.approval { background: var(--approval-bg); border-color: color-mix(in srgb, var(--approval) 35%, transparent); }
+.card.suite .card-kind, .card.review .card-kind, .card.approval .card-kind { background: var(--surface); }
+.card.suite .card-detail, .card.review .card-detail, .card.approval .card-detail { color: color-mix(in srgb, var(--ink) 65%, transparent); }
+.kind-icon { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.journey-row .kind-icon { width: 12px; height: 12px; }
+.card-kind.suite { background: var(--suite-bg); }
+.card-kind.review { background: var(--review-bg); }
+.card-kind.approval { background: var(--approval-bg); }
+.card.suite .card-kind, .card-kind.suite { color: var(--suite); }
+.card.review .card-kind, .card-kind.review { color: var(--review); }
+.card.approval .card-kind, .card-kind.approval { color: var(--approval); }
 .legend { display: inline-flex; gap: 14px; margin-left: 18px; font-size: 0.85rem; white-space: nowrap; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .card-name { font-weight: 600; white-space: nowrap; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -749,7 +860,21 @@ main:has(> #front:not([hidden]))::before {
 .netlify-account { margin-bottom: 18px; }
 .netlify-domains { margin: 10px 0 0 16px; padding-left: 14px; border-left: 2px solid var(--line); }
 .netlify-domains .hint { margin: 2px 0 8px; }
-.netlify-domains .key-state { color: var(--ink); min-width: 28ch; }
+.domain-list { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); display: grid; gap: 6px; }
+.toggle { display: flex; align-items: center; gap: 10px; width: fit-content; cursor: pointer; }
+.toggle input {
+  appearance: none; flex: none; width: 34px; height: 20px; margin: 0; border-radius: 10px;
+  background: var(--line); position: relative; cursor: pointer; transition: background 0.15s;
+}
+.toggle input::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--surface); transition: transform 0.15s;
+}
+.toggle input:checked { background: var(--passed); }
+.toggle input:checked::after { transform: translateX(14px); }
+.toggle input:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.toggle input:disabled { opacity: 0.5; cursor: default; }
+.toggle:has(input:disabled) { cursor: default; color: var(--muted); }
 .hint small { font-size: inherit; }
 /* Adding a project: one question on each page */
 .dialog:has(.add-project) { width: min(620px, calc(100vw - 32px)); }
@@ -890,3 +1015,35 @@ main:has(> #front:not([hidden]))::before {
 .card-edit { font-size: 0.8rem; }
 .environment-form .choice { margin-bottom: 14px; }
 .environment-form .task-columns { margin-bottom: 0; }
+.sub-dialog { width: min(380px, calc(100vw - 32px)); }
+/* On a check filled with its kind's colour, its status stands on white. */
+.card.suite .card-status .pill, .card.review .card-status .pill, .card.approval .card-status .pill { background: var(--surface); }
+
+/* Your changes: the heading with + Add at its right, and … for the rest */
+.your-changes-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.add-change { padding: 2px 10px; font-size: 0.8rem; font-weight: 650; border-radius: 6px; }
+.more-changes {
+  align-self: stretch; padding: 0 0 6px; line-height: 1; font-size: 1.3rem; font-weight: 700; letter-spacing: 0.12em;
+  border: 1px dashed var(--line); border-radius: 8px; background: none; color: var(--muted); cursor: pointer;
+}
+.more-changes:hover { color: var(--ink); border-color: var(--ink); }
+/* Somebody else's change you work on with them: whose it is, in the corner */
+.shared-with {
+  position: absolute; top: 7px; right: 8px; padding: 1px 7px; border-radius: 999px;
+  font-size: 0.7rem; font-weight: 650; color: var(--running); background: var(--running-bg);
+}
+.local-change:has(.shared-with) .gate-item { padding-right: 70px; }
+/* Picking a change to work on */
+.dialog:has(.pick-change-form) { width: min(560px, calc(100vw - 32px)); }
+.pick-change-form { display: flex; flex-direction: column; gap: 8px; }
+.pick-changes { display: flex; flex-direction: column; gap: 6px; max-height: 55vh; overflow: auto; }
+.pick-changes .form-label { margin-top: 8px; }
+.pick-change {
+  display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; text-align: left; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface); cursor: pointer; font: inherit;
+}
+.pick-change:hover:not(:disabled) { border-color: var(--ink); }
+.pick-change:disabled { cursor: default; opacity: 0.75; }
+.pick-change-title { font-weight: 650; }
+.pick-change-meta { grid-column: 1; font-size: 0.8rem; color: var(--muted); font-family: var(--mono); }
+.pick-change-now { grid-column: 2; grid-row: 1 / 3; align-self: center; font-size: 0.75rem; font-weight: 650; color: var(--passed); }

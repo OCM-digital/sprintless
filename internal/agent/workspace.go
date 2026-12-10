@@ -164,8 +164,16 @@ func (w Workspace) Switch(branch string) error {
 		return ErrNotClean
 	}
 	if _, err := w.git("rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
-		_, err := w.git("switch", "--quiet", branch)
-		return err
+		if _, err := w.git("switch", "--quiet", branch); err != nil {
+			return err
+		}
+		// Others may work on the same branch: what they pushed is taken
+		// along when it can be without a merge.
+		if w.hasRemote() {
+			w.git("fetch", "--quiet", "origin", branch)
+			w.git("merge", "--quiet", "--ff-only", "origin/"+branch)
+		}
+		return nil
 	}
 	from := "main"
 	if w.hasRemote() {
@@ -217,6 +225,12 @@ func (w Workspace) RunSuite(ctx context.Context, name, command string) (passed b
 		return true, fmt.Sprintf("Passed in %s", took), log
 	}
 	return false, fmt.Sprintf("Failed after %s", took), log
+}
+
+// HasEnv reports whether the project has a .env file.
+func (w Workspace) HasEnv() bool {
+	_, err := os.Stat(filepath.Join(w.Dir, ".env"))
+	return err == nil
 }
 
 // What the first line of a .env file that Sprintless wrote starts with.

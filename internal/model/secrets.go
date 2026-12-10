@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -29,7 +30,17 @@ type SecretAccess struct {
 
 // SecretKeeper is GitHub as somewhere secrets can be copied to.
 type SecretKeeper interface {
+	// KeepsSecrets reports whether secrets can be copied there at all.
+	KeepsSecrets() bool
 	SetEnvironmentSecrets(name, environment string, values map[string]string, gone []string) error
+}
+
+// CopiesSecrets reports whether GitHub can be given a copy of the secrets of
+// an environment. It cannot for made-up projects, nor where a Gitea stands
+// in for GitHub, since Gitea has no secrets per environment.
+func (s *Store) CopiesSecrets() bool {
+	keeper, ok := s.Forge.(SecretKeeper)
+	return ok && keeper.KeepsSecrets()
 }
 
 // copySecrets gives GitHub the secrets of an environment as they are now,
@@ -39,14 +50,14 @@ func (s *Store) copySecrets(p *Project, envID, by string, gone []string) error {
 	if !ok {
 		return fmt.Errorf("These projects are made up, so there is no GitHub to copy secrets to: %w", ErrInvalid)
 	}
+	if !keeper.KeepsSecrets() {
+		return fmt.Errorf("The Gitea that stands in for GitHub here has no secrets per environment, so they cannot be copied there: %w", ErrInvalid)
+	}
 	values, err := s.Vault.Get(p.ID, envID, by, vault.Copied)
 	if err != nil {
 		return err
 	}
-	if err := keeper.SetEnvironmentSecrets(p.ID, envID, values, gone); err != nil {
-		return fmt.Errorf("The secrets are saved, but GitHub did not take its copy. Save again to retry. %v", err)
-	}
-	return nil
+	return keeper.SetEnvironmentSecrets(p.ID, envID, values, gone)
 }
 
 // A secret is named the way a variable in a .env file is.
@@ -76,12 +87,15 @@ func (p *Project) environment(id string) (*Step, error) {
 
 // maySecrets reports whether the person may see the secrets of an
 // environment, or change them. On a server nobody signs in to, by is empty
-// and anyone may.
+// and anyone may. An administrator always may: nobody can take that away.
 func (s *Store) maySecrets(p *Project, envID, by string, edit bool) bool {
 	if by == "" || by == p.Creator {
 		return true
 	}
 	i := slices.IndexFunc(s.people, func(x Person) bool { return x.Name == by })
+	if i >= 0 && s.people[i].Admin {
+		return true
+	}
 	if i < 0 || !slices.Contains(p.Members, by) {
 		return false
 	}
@@ -176,9 +190,10 @@ func (s *Store) SetSecrets(projectID, envID, by string, values map[string]string
 	}
 	p.SecretVersions[envID] = s.Vault.Version(projectID, envID)
 	s.save()
-	if p.SecretAccess[envID].GitHub {
+	// A copy that was asked for where there can be none is left out.
+	if p.SecretAccess[envID].GitHub && s.CopiesSecrets() {
 		if err := s.copySecrets(p, envID, by, gone); err != nil {
-			return ProjectView{}, err
+			return ProjectView{}, fmt.Errorf("The secrets are saved, but GitHub did not take its copy. Save again to retry. %v", err)
 		}
 	}
 	return p.view(), nil
@@ -235,7 +250,10 @@ func (s *Store) SetSecretAccess(projectID, envID, by string, a SecretAccess) (Pr
 			return ProjectView{}, fmt.Errorf("This server has no vault to keep secrets in: %w", ErrInvalid)
 		}
 		if err := s.copySecrets(p, envID, by, nil); err != nil {
-			return ProjectView{}, err
+			if errors.Is(err, ErrInvalid) {
+				return ProjectView{}, err
+			}
+			return ProjectView{}, fmt.Errorf("GitHub did not take a copy, so nothing was changed. Save again to retry. %v", err)
 		}
 	}
 	p.SecretAccess[envID] = a

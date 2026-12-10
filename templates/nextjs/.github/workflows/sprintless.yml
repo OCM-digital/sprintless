@@ -1,0 +1,29 @@
+# Sprintless starts this to run a test on GitHub, for the tests a gate runs
+# on GitHub. It runs `make test-<test>` the way a developer's machine and
+# the Sprintless server do. The key is how Sprintless finds the run again,
+# so leave the run-name as it is.
+name: Sprintless test
+run-name: test-${{ inputs.test }} ${{ inputs.key }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      test:
+        description: The test to run, as in make test-<test>
+        required: true
+      key:
+        description: What Sprintless finds the run by
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: make setup
+      - run: make "test-${{ inputs.test }}"

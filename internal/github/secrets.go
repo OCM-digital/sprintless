@@ -15,6 +15,10 @@ import (
 // them and never hands them back, so this goes one way: every value is set
 // again, and the names in gone are removed. The environment is made on
 // GitHub when it is not there.
+// KeepsSecrets reports whether secrets can be copied here. GitHub can; the
+// Gitea that stands in for it when Sprintless is developed cannot.
+func (c *Client) KeepsSecrets() bool { return !c.Gitea }
+
 func (c *Client) SetEnvironmentSecrets(name, environment string, values map[string]string, gone []string) error {
 	if c.Gitea {
 		return errors.New("Gitea has no secrets per environment, so they are not copied there")

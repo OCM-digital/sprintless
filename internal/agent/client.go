@@ -28,6 +28,23 @@ func NewClient(server, token string) *Client {
 	return &Client{Server: strings.TrimRight(server, "/"), Token: token, HTTP: &http.Client{Timeout: 15 * time.Second}}
 }
 
+// Protocol is how the tool talks to the server. It goes up when the tool
+// changes in a way an older one cannot keep up with, and the server then
+// tells an older one, which updates itself. A tool from before it said
+// which it is, is too old as well.
+const Protocol = 1
+
+// ErrTooOld is the server saying this sprintless is too old to work with it.
+var ErrTooOld = errors.New("this sprintless is older than the server")
+
+// sign says to the server which sprintless asks.
+func (c *Client) sign(req *http.Request) {
+	req.Header.Set("User-Agent", fmt.Sprintf("sprintless/%d (%s)", Protocol, Platform()))
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+}
+
 func (c *Client) do(method, path string, body, out any) error {
 	var payload bytes.Buffer
 	if body != nil {
@@ -38,9 +55,7 @@ func (c *Client) do(method, path string, body, out any) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
+	c.sign(req)
 	res, err := c.HTTP.Do(req)
 	if err != nil {
 		return fmt.Errorf("the Sprintless server at %s does not answer", c.Server)
@@ -54,6 +69,9 @@ func (c *Client) do(method, path string, body, out any) error {
 		if failure.Error == "" {
 			failure.Error = "the server answered " + res.Status
 		}
+		if res.StatusCode == http.StatusUpgradeRequired {
+			return fmt.Errorf("%w: %s", ErrTooOld, failure.Error)
+		}
 		return errors.New(failure.Error)
 	}
 	return json.NewDecoder(res.Body).Decode(out)
@@ -66,9 +84,7 @@ func (c *Client) Env(project, env string) (text string, allowed bool, err error)
 	if err != nil {
 		return "", false, err
 	}
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
+	c.sign(req)
 	res, err := c.HTTP.Do(req)
 	if err != nil {
 		return "", false, fmt.Errorf("the Sprintless server at %s does not answer", c.Server)
@@ -111,6 +127,16 @@ func (c *Client) Me() (login bool, name string, err error) {
 		Name  string `json:"name"`
 	}
 	return v.Login, v.Name, c.do("GET", "/api/me", nil, &v)
+}
+
+// ChangeTerm returns what a request for change is called, as an
+// administrator has named it on the server.
+func (c *Client) ChangeTerm() (string, error) {
+	var v struct {
+		ChangeTerm string `json:"changeTerm"`
+	}
+	err := c.do("GET", "/api/me", nil, &v)
+	return v.ChangeTerm, err
 }
 
 // Info reports whether the server's projects are made up and, when they are
@@ -163,6 +189,14 @@ func (c *Client) ReportRun(project, item, requirement string, res model.Result) 
 	return c.change(project, "/items/"+url.PathEscape(item)+"/results", map[string]string{
 		"requirementId": requirement, "status": res.Status, "summary": res.Summary, "log": res.Log,
 		"commit": res.Commit, "machine": res.Machine,
+	})
+}
+
+// DevServer tells whether a project's local server runs on the machine, and
+// why it stopped when it stopped by itself.
+func (c *Client) DevServer(project, machine, person string, running bool, problem, log string) (model.ProjectView, error) {
+	return c.change(project, "/dev-servers/"+url.PathEscape(machine)+"/state", map[string]any{
+		"person": person, "running": running, "problem": problem, "log": log,
 	})
 }
 

@@ -166,12 +166,12 @@ func TestStartChange(t *testing.T) {
 		change Change
 		want   error
 	}{
-		"no name":                     {anna(" !! "), ErrInvalid},
-		"branch already exists":       {anna("Gift Card Balance"), ErrInvalid},
-		"unknown feature":             {anna("Other", "nope"), ErrNotFound},
-		"feature in another change":   {anna("Other", "f-213", "f-202"), ErrInvalid},
-		"feature that is done":        {anna("Other", "f-198"), ErrInvalid},
-		"somebody else's machine":     {someoneElses, ErrInvalid},
+		"no name":                   {anna(" !! "), ErrInvalid},
+		"branch already exists":     {anna("Gift Card Balance"), ErrInvalid},
+		"unknown feature":           {anna("Other", "nope"), ErrNotFound},
+		"feature in another change": {anna("Other", "f-213", "f-202"), ErrInvalid},
+		"feature that is done":      {anna("Other", "f-198"), ErrInvalid},
+		"somebody else's machine":   {someoneElses, ErrInvalid},
 	} {
 		if _, err := s.Start("webshop", c.change); !errors.Is(err, c.want) {
 			t.Errorf("%s: err = %v", name, err)
@@ -189,7 +189,7 @@ func TestStartChange(t *testing.T) {
 
 func TestCheckout(t *testing.T) {
 	s := NewDemoStore()
-	v, err := s.Checkout("webshop", "anna-thinkpad", "suggestions")
+	v, err := s.Checkout("webshop", "anna-thinkpad", "suggestions", "Anna")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,12 +201,19 @@ func TestCheckout(t *testing.T) {
 		want          error
 	}{
 		"somebody else's machine": {"mikkel-laptop", "wishlist", ErrInvalid},
-		"a pull request":          {"jonas-framework", "pr-214", ErrInvalid},
+		"a pull request":          {"anna-thinkpad", "pr-214", ErrInvalid},
 		"unknown change":          {"anna-thinkpad", "nope", ErrNotFound},
+		"unknown machine":         {"nobodys-pc", "wishlist", ErrInvalid},
 	} {
-		if _, err := s.Checkout("webshop", c.machine, c.item); !errors.Is(err, c.want) {
+		if _, err := s.Checkout("webshop", c.machine, c.item, "Anna"); !errors.Is(err, c.want) {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+	// Somebody else's change can be worked on too, on your own machine.
+	if v, err := s.Checkout("webshop", "mikkel-laptop", "wishlist", "Mikkel"); err != nil {
+		t.Errorf("Mikkel working on Anna's change: %v", err)
+	} else if v.Checkouts["mikkel-laptop"] != "wishlist" {
+		t.Errorf("checkouts = %v", v.Checkouts)
 	}
 	// A change that becomes a pull request is no longer checked out anywhere.
 	for _, check := range []string{"unit", "lint"} {
@@ -385,14 +392,18 @@ func TestRunners(t *testing.T) {
 		t.Errorf("review runs on %q", got)
 	}
 
-	// An approval is given on GitHub or in Sprintless, never on the developer's machine.
+	// An approval is given in Sprintless only: not on GitHub, and never on
+	// the developer's machine.
 	if _, err := s.Move("webshop", "release-approval", "open-pr", RunnerDeveloper); !errors.Is(err, ErrInvalid) {
 		t.Errorf("approval on the developer's machine: err = %v", err)
 	}
-	if v, err = s.Move("webshop", "release-approval", "to-prod", RunnerGitHub); err != nil {
+	if _, err := s.Move("webshop", "release-approval", "to-prod", RunnerGitHub); !errors.Is(err, ErrInvalid) {
+		t.Errorf("approval on GitHub: err = %v", err)
+	}
+	if v, err = s.Move("webshop", "release-approval", "to-prod", RunnerSprintless); err != nil {
 		t.Fatal(err)
 	}
-	if got := req(t, v, "to-prod", "release-approval").RunsOn; got != RunnerGitHub {
+	if got := req(t, v, "to-prod", "release-approval").RunsOn; got != RunnerSprintless {
 		t.Errorf("approval is on %q", got)
 	}
 }
@@ -665,5 +676,46 @@ func TestChangeAndOrderRequirements(t *testing.T) {
 	}
 	if _, err := s.MoveIssue("webshop", "f-203", "f-0", ""); !errors.Is(err, ErrNotFound) {
 		t.Errorf("before an unknown one: err = %v", err)
+	}
+}
+
+// A person approves last: the approval goes after the gate's tests, and it
+// cannot be given before they have passed.
+func TestApprovalsComeLast(t *testing.T) {
+	s := NewDemoStore()
+	v := webshop(t, s)
+	var gate Step
+	for _, st := range v.Steps {
+		if st.Kind == StepGate && slices.ContainsFunc(st.Requirements, func(r Requirement) bool { return r.ID == "release-approval" }) {
+			gate = st
+		}
+	}
+	// A test put in the gate after the approval is still before it.
+	if _, err := s.Add("webshop", Requirement{Kind: KindSuite, Name: "smoke-late"}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.Move("webshop", "smoke-late", gate.ID, RunnerSprintless)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range v.Steps {
+		if st.ID == gate.ID {
+			if last := st.Requirements[len(st.Requirements)-1]; last.Kind != KindApproval {
+				t.Errorf("last in %s is %q, want the approval", st.Name, last.Name)
+			}
+		}
+	}
+	got := item(t, v, "v2.7.3")
+	if c := got.Checks[len(got.Checks)-1]; c.Kind != KindApproval || !c.Later {
+		t.Errorf("last check = %+v, want the approval, waiting for the tests", c)
+	}
+	if _, err := s.Approve("webshop", "v2.7.3", "release-approval", ""); !errors.Is(err, ErrInvalid) {
+		t.Errorf("approving before smoke-late passed: err = %v", err)
+	}
+	if _, err := s.Report("webshop", "v2.7.3", "smoke-late", Result{Status: StatusPassed}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Approve("webshop", "v2.7.3", "release-approval", ""); err != nil {
+		t.Errorf("approving once the tests passed: %v", err)
 	}
 }

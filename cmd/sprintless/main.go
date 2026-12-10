@@ -12,7 +12,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -26,6 +25,7 @@ import (
 	"github.com/OCM-digital/sprintless/internal/model"
 	"github.com/OCM-digital/sprintless/internal/netlify"
 	"github.com/OCM-digital/sprintless/internal/review"
+	"github.com/OCM-digital/sprintless/internal/runner"
 	"github.com/OCM-digital/sprintless/internal/server"
 	"github.com/OCM-digital/sprintless/internal/tui"
 	"github.com/OCM-digital/sprintless/internal/vault"
@@ -35,14 +35,15 @@ import (
 const usage = `Sprintless: gates, not sprints.
 
 On a developer's machine:
-  sprintless                            Your changes on this machine: start one, switch, open a pull request,
-                                        and pick the folder each project is kept in. Works with the mouse
+  sprintless                            Your changes on this machine: start one, switch, submit a pull request,
+                                        and pick the folder each project is kept in. Works with the mouse.
+                                        While it is open it keeps the folders in step with the server
   sprintless connect <url>              Connect this machine to a Sprintless server. The website gives you the
                                         whole line, with the -token that says the machine is yours
                     [-root folder]      Where projects are checked out, unless you pick a folder for one
-  sprintless agent                      Keep project folders, branches and checks in step with the server
-  sprintless agent install              Run the agent in the background from now on
-  sprintless update                     Get the latest sprintless the server has, in place of this one
+  sprintless agent                      Keep project folders, branches and checks in step with the server,
+                                        without the window, for as long as it runs. The window does the same
+  sprintless update                     Get the latest sprintless the server has now. It also updates itself
 
 On the server:
   sprintless server [-addr host:port]   Run the website with made-up projects
@@ -78,7 +79,8 @@ func main() {
 		err = runConnect(os.Args[2:])
 	case "agent":
 		if len(os.Args) > 2 && os.Args[2] == "install" {
-			err = installAgent()
+			retireService()
+			fmt.Println("sprintless no longer runs in the background. It does its work while it is open: run sprintless, or sprintless agent.")
 		} else {
 			err = runAgent()
 		}
@@ -239,6 +241,10 @@ func runServer(args []string) {
 		// The AI reviews the server carries out itself, for changes that wait for one.
 		reviewer := &review.Reviewer{Store: store, Source: gh, Log: log.Printf}
 		go reviewer.Run(context.Background(), 30*time.Second)
+		// The tests changes wait for on this server, and on GitHub as GitHub Actions.
+		tests := &runner.Runner{Store: store, Source: gh, Actions: gh, Dir: strings.TrimSuffix(*data, ".json") + "-runs", Log: log.Printf}
+		log.Printf("Tests on the Sprintless server run in %s", tests.Dir)
+		go tests.Run(context.Background(), 15*time.Second)
 		// Every repository of the organization is backed up once a day.
 		if *backupDir == "" {
 			*backupDir = strings.TrimSuffix(*data, ".json") + "-backups"
@@ -353,8 +359,15 @@ func runConnect(args []string) error {
 	return nil
 }
 
+// newAgent returns the agent, which tells what it does to say and writes it
+// down in the machine's activity, for the window to show.
 func newAgent(cfg agent.Config, say func(string)) *agent.Agent {
-	return &agent.Agent{Config: cfg, Client: agent.NewClient(cfg.Server, cfg.Token), Log: say, Reload: agent.LoadConfig}
+	activity := agent.OpenActivity()
+	log := func(line string) {
+		say(line)
+		activity.Add(line)
+	}
+	return &agent.Agent{Config: cfg, Client: agent.NewClient(cfg.Server, cfg.Token), Log: log, Reload: agent.LoadConfig}
 }
 
 func runAgent() error {
@@ -362,6 +375,7 @@ func runAgent() error {
 	if err != nil {
 		return err
 	}
+	updateFirst(cfg)
 	// An open `sprintless` window does the agent's work too; wait until it is closed.
 	if _, err := agent.Lock(true); err != nil {
 		return err
@@ -369,7 +383,9 @@ func runAgent() error {
 	log.Printf("The agent keeps the projects of %s on %s in step with %s", cfg.User, cfg.Machine, cfg.Server)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	newAgent(cfg, func(line string) { log.Print(line) }).Run(ctx)
+	say := func(line string) { log.Print(line) }
+	go keepUpdated(cfg, say)
+	newAgent(cfg, say).Run(ctx)
 	return nil
 }
 
@@ -378,55 +394,25 @@ func runTUI() error {
 	if err != nil {
 		return err
 	}
-	notes := &tui.Notes{}
-	where := "the background"
-	// When no agent runs in the background, this window is the agent while it is open.
+	// The agent that ran in the background before would hold on to the work.
+	retireService()
+	updateFirst(cfg)
+	where := "another sprintless, which does the work while it is open"
+	// The first sprintless open on the machine does the work, for as long as it is open.
+	update := &tui.Update{Stop: func() {}}
 	if ok, _ := agent.Lock(false); ok {
 		where = "this window, for as long as it is open"
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()
-		go newAgent(cfg, notes.Add).Run(ctx)
+		update.Stop = stop
+		go newAgent(cfg, func(string) {}).Run(ctx)
 	}
-	return tui.Run(cfg, notes, where)
-}
-
-const unit = `[Unit]
-Description=Sprintless agent
-
-[Service]
-ExecStart=%s agent
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-`
-
-// installAgent makes systemd run the agent for this user from now on.
-func installAgent() error {
-	if _, err := agent.LoadConfig(); err != nil {
-		return err
+	if self, err := agent.Installed(); err == nil {
+		client := agent.NewClient(cfg.Server, cfg.Token)
+		update.Every = updateEvery
+		update.Newer = func() (bool, error) { return client.Newer(self) }
+		update.Install = func() error { return client.Update(self) }
+		update.Restart = func() { restart(self) }
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return err
-	}
-	dir = filepath.Join(dir, "systemd", "user")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(dir, "sprintless-agent.service"), fmt.Appendf(nil, unit, exe), 0o644); err != nil {
-		return err
-	}
-	for _, args := range [][]string{{"daemon-reload"}, {"enable", "--now", "sprintless-agent.service"}} {
-		if out, err := exec.Command("systemctl", append([]string{"--user"}, args...)...).CombinedOutput(); err != nil {
-			return fmt.Errorf("systemctl --user %s: %s", args[0], strings.TrimSpace(string(out)))
-		}
-	}
-	fmt.Println("The agent now runs in the background. See what it does with: journalctl --user -u sprintless-agent -f")
-	return nil
+	return tui.Run(cfg, agent.OpenActivity(), where, update)
 }

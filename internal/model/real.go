@@ -22,6 +22,7 @@ type stored struct {
 	AnthropicKey string    `json:",omitempty"`
 	Netlify      []Netlify `json:",omitempty"`
 	BackupDays   int       `json:",omitempty"`
+	ChangeTerm   string    `json:",omitempty"`
 }
 
 // OpenStore returns a store for real repositories, with what the file at
@@ -40,7 +41,17 @@ func OpenStore(path string, forge Forge) (*Store, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	s.projects, s.people, s.nextID, s.anthropicKey, s.netlify = v.Projects, v.People, v.NextID, v.AnthropicKey, v.Netlify
-	s.backupDays = v.BackupDays
+	s.backupDays, s.changeTerm = v.BackupDays, v.ChangeTerm
+	for _, p := range s.projects {
+		p.withPreview()
+		// The action that takes a change off the developer's machine was
+		// called Open pull request before it was Submit pull request.
+		for i := range p.Steps {
+			if p.Steps[i].ID == "do-open-pr" && p.Steps[i].Name == "Open pull request" {
+				p.Steps[i].Name = "Submit pull request"
+			}
+		}
+	}
 	return s, nil
 }
 
@@ -49,7 +60,7 @@ func (s *Store) save() {
 	if s.Path == "" {
 		return
 	}
-	data, err := json.MarshalIndent(stored{s.projects, s.people, s.nextID, s.anthropicKey, s.netlify, s.backupDays}, "", "  ")
+	data, err := json.MarshalIndent(stored{s.projects, s.people, s.nextID, s.anthropicKey, s.netlify, s.backupDays, s.changeTerm}, "", "  ")
 	if err == nil {
 		if err = os.MkdirAll(filepath.Dir(s.Path), 0o755); err == nil {
 			// Written beside the file and moved over it, so a crash leaves the old one.
@@ -533,6 +544,27 @@ func (p *Project) apply(r Snapshot) {
 	p.Items = slices.DeleteFunc(p.Items, func(it Item) bool { return it.Gate == "" })
 }
 
+// Behind the gate before merge, a pull request gets a copy of the app of its
+// own on the Sprintless server. A draft stays there to be looked at until it
+// is marked ready; anything else goes on to be merged.
+var (
+	previewAction      = Step{ID: "deploy-preview", Kind: StepAction, Name: "Deploy preview", RunsOn: RunnerSprintless, Fixed: true, To: "preview"}
+	previewEnvironment = Step{ID: "preview", Kind: StepEnvironment, Name: "Pull request preview", Detail: "Per pull request · Sprintless server"}
+)
+
+// withPreview gives a pipeline from before there were previews its preview,
+// behind the gate before merge.
+func (p *Project) withPreview() {
+	if slices.ContainsFunc(p.Steps, func(s Step) bool { return s.ID == previewAction.ID || s.ID == previewEnvironment.ID }) {
+		return
+	}
+	at := slices.IndexFunc(p.Steps, func(s Step) bool { return s.Kind == StepGate && s.ID == "merge" })
+	if at < 0 || at+1 >= len(p.Steps) || !p.Steps[at+1].Merges {
+		return
+	}
+	p.Steps = slices.Insert(p.Steps, at+1, previewAction, previewEnvironment)
+}
+
 // newProject is the pipeline a repository starts with: local development,
 // a pull request and the merge. Where the software goes after that comes later.
 func newProject(id string) *Project {
@@ -546,8 +578,9 @@ func newProject(id string) *Project {
 		Steps: []Step{
 			{ID: "local", Kind: StepEnvironment, Name: "Local", URL: "localhost:3000"},
 			{ID: "open-pr", Kind: StepGate, Name: "While developing", Local: true},
-			{ID: "do-open-pr", Kind: StepAction, Name: "Open pull request", RunsOn: RunnerGitHub, Fixed: true, From: "local", Developer: true},
+			{ID: "do-open-pr", Kind: StepAction, Name: "Submit pull request", RunsOn: RunnerGitHub, Fixed: true, From: "local", Developer: true},
 			{ID: "merge", Kind: StepGate, Name: "Before merge"},
+			previewAction, previewEnvironment,
 			{ID: "do-merge", Kind: StepAction, Name: "Merge", RunsOn: RunnerGitHub, Fixed: true, Merges: true, Detail: "Squash into main"},
 		},
 		Checkouts: map[string]string{},

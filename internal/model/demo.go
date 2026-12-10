@@ -19,7 +19,7 @@ func NewDemoStore() *Store {
 		return Step{ID: id, Kind: StepEnvironment, Name: name, Version: version, URL: url}
 	}
 	// Opening a pull request and merging happen on GitHub by nature.
-	openPR := Step{ID: "do-open-pr", Kind: StepAction, Name: "Open pull request", RunsOn: RunnerGitHub, Fixed: true, From: "local", Developer: true}
+	openPR := Step{ID: "do-open-pr", Kind: StepAction, Name: "Submit pull request", RunsOn: RunnerGitHub, Fixed: true, From: "local", Developer: true}
 	merge := Step{ID: "do-merge", Kind: StepAction, Name: "Merge", RunsOn: RunnerGitHub, Fixed: true, Builds: true, Merges: true, Detail: "Build, next version"}
 	deploy := func(id, name, to string) Step {
 		return Step{ID: id, Kind: StepAction, Name: name, RunsOn: RunnerSprintless, To: to, Detail: "Coolify, migrate"}
@@ -28,7 +28,7 @@ func NewDemoStore() *Store {
 	// Sprintless server hosts it, so the action cannot move to another runner.
 	deployPreview := Step{ID: "deploy-preview", Kind: StepAction, Name: "Deploy preview", RunsOn: RunnerSprintless, Fixed: true, To: "preview", Detail: "make up, migrate, seed"}
 	preview := func(url string) Step {
-		return Step{ID: "preview", Kind: StepEnvironment, Name: "Preview", URL: url, Detail: "Per pull request · Sprintless server"}
+		return Step{ID: "preview", Kind: StepEnvironment, Name: "Pull request preview", URL: url, Detail: "Per pull request · Sprintless server"}
 	}
 	gate := func(id, name string, reqs ...Requirement) Step {
 		return Step{ID: id, Kind: StepGate, Name: name, Requirements: reqs}
@@ -56,13 +56,13 @@ func NewDemoStore() *Store {
 				Requirement{ID: "file-review", Kind: KindReview, Name: "File review", Detail: "qwen-coder, local", RunsOn: RunnerDeveloper},
 			)),
 			openPR,
-			deployPreview,
-			preview("pr-214.webshop.example"),
 			gate("merge", "Before merge",
 				suite("integration", RunnerSprintless, "4 min"),
 				suite("e2e-smoke", RunnerSprintless, "6 min"),
 				Requirement{ID: "pr-review", Kind: KindReview, Name: "Pull request review", Detail: "Claude, external", RunsOn: RunnerSprintless},
 			),
+			deployPreview,
+			preview("pr-214.webshop.example"),
 			merge,
 			deploy("deploy-test", "Deploy to test", "test"),
 			env("test", "Test", "v2.8.0", "test.webshop.example"),
@@ -151,11 +151,11 @@ func NewDemoStore() *Store {
 				suite("unit", RunnerDeveloper, "15 s"),
 			)),
 			openPR,
-			deployPreview,
-			preview("pr-31.invoices.example"),
 			gate("merge", "Before merge",
 				suite("e2e", RunnerSprintless, "5 min"),
 			),
+			deployPreview,
+			preview("pr-31.invoices.example"),
 			merge,
 			deploy("deploy-test", "Deploy to test", "test"),
 			env("test", "Test", "v0.9.1", "test.invoices.example"),

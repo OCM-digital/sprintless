@@ -2,7 +2,10 @@ dist/
 sprintless-*.json
 sprintless-*.json.new
 sprintless-*-backups/
+sprintless-*-runs/
 sprintless-*.vault
 sprintless-*.vault.new
 sprintless-*.vault-key
 .env
+dev/.bin/
+internal/tools/builds/

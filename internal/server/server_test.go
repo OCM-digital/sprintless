@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -42,7 +43,7 @@ func TestAPI(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil || rec.Code != 200 {
 		t.Fatalf("move: %d %s", rec.Code, rec.Body)
 	}
-	merge := p.Steps[5]
+	merge := p.Steps[3]
 	if last := merge.Requirements[len(merge.Requirements)-1]; merge.ID != "merge" || last.ID != "visual" || last.RunsOn != "github" || len(p.Unassigned) != 3 {
 		t.Errorf("visual was not moved into merge: %+v", merge)
 	}
@@ -285,5 +286,63 @@ func TestChangeDraft(t *testing.T) {
 	}
 	if rec := do(t, h, "POST", "/api/projects/webshop/changes/draft", `{"features":[]}`); rec.Code == 200 {
 		t.Errorf("a draft of nothing: %d", rec.Code)
+	}
+}
+
+// An administrator names what a request for change is called, and everyone
+// is told the name with who they are.
+func TestChangeTerm(t *testing.T) {
+	h := New(model.NewDemoStore(), nil, nil)
+	term := func() string {
+		var me struct {
+			ChangeTerm string `json:"changeTerm"`
+		}
+		json.Unmarshal(do(t, h, "GET", "/api/me", "").Body.Bytes(), &me)
+		return me.ChangeTerm
+	}
+	if got := term(); got != "change request" {
+		t.Fatalf("before anyone names it: %q", got)
+	}
+	if rec := do(t, h, "PUT", "/api/settings/change-term", `{"term":"merge request"}`); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"changeTerm":"merge request"`) {
+		t.Fatalf("naming it: %d %s", rec.Code, rec.Body)
+	}
+	if got := term(); got != "merge request" {
+		t.Errorf("after it is named: %q", got)
+	}
+}
+
+// The tool is handed out for the server's own kind of machine, with which
+// build it is, and refused for one the server has nothing for.
+func TestDownloadTheTool(t *testing.T) {
+	h := New(model.NewDemoStore(), nil, nil)
+	mine := runtime.GOOS + "-" + runtime.GOARCH
+	rec := do(t, h, "HEAD", "/download/sprintless?platform="+mine, "")
+	if rec.Code != 200 || len(rec.Header().Get(SumHeader)) != 64 {
+		t.Fatalf("for %s: %d, sum %q", mine, rec.Code, rec.Header().Get(SumHeader))
+	}
+	if other := do(t, h, "HEAD", "/download/sprintless", ""); other.Header().Get(SumHeader) != rec.Header().Get(SumHeader) {
+		t.Error("without a platform, it is not the server's own")
+	}
+	if rec := do(t, h, "GET", "/download/sprintless?platform=plan9-mips", ""); rec.Code != 404 || !strings.Contains(rec.Body.String(), "plan9-mips") {
+		t.Errorf("for a machine there is none for: %d %s", rec.Code, rec.Body)
+	}
+	script := do(t, h, "GET", "/install.sh", "").Body.String()
+	if !strings.Contains(script, "Darwin) os=darwin") || !strings.Contains(script, "/download/sprintless?platform=$os-$arch") || strings.Contains(script, "{{") {
+		t.Errorf("the install script:\n%s", script)
+	}
+}
+
+// A sprintless tool too old for the server is told so; browsers and newer
+// tools are not.
+func TestTooOldTool(t *testing.T) {
+	h := New(model.NewDemoStore(), nil, nil)
+	for agent, want := range map[string]int{"Go-http-client/1.1": 426, "sprintless/0 (linux-amd64)": 426, "sprintless/1 (darwin-arm64)": 200, "Mozilla/5.0": 200} {
+		req := httptest.NewRequest("GET", "/api/projects", nil)
+		req.Header.Set("User-Agent", agent)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("%s: %d, want %d", agent, rec.Code, want)
+		}
 	}
 }

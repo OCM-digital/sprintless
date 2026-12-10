@@ -43,7 +43,8 @@ func (c *Client) text(path, accept string) (string, error) {
 
 // BranchHead returns the commit a branch is at.
 func (c *Client) BranchHead(name, branch string) (string, error) {
-	return c.head(name, branch)
+	head, err := c.head(name, branch)
+	return head, noBranch(branch, err)
 }
 
 // BranchDiff returns what a branch changes from the main branch, as a diff.

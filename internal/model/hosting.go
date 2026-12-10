@@ -83,8 +83,10 @@ type Netlify struct {
 	Token string
 	// The domains a site of its own may get an address under. An account
 	// often has more domains than people should make addresses under, so
-	// only the ones an administrator has added here are offered.
-	Domains []string `json:",omitempty"`
+	// only the ones an administrator has switched on are offered, unless
+	// all of them are.
+	Domains    []string `json:",omitempty"`
+	AllDomains bool     `json:",omitempty"`
 }
 
 // NetlifyView is an account on Netlify without its token.
@@ -93,7 +95,8 @@ type NetlifyView struct {
 	Name   string `json:"name"`
 	Ending string `json:"ending,omitempty"` // how the token ends, for telling them apart
 	// The domains a site of its own may get an address under.
-	Domains []string `json:"domains"`
+	Domains    []string `json:"domains"`
+	AllDomains bool     `json:"allDomains"`
 }
 
 // Subsite is what an environment that is a subsite on Netlify remembers.
@@ -115,7 +118,7 @@ func (s *Store) NetlifyAccounts() []NetlifyView {
 	defer s.mu.Unlock()
 	views := []NetlifyView{}
 	for _, n := range s.netlify {
-		v := NetlifyView{ID: n.ID, Name: n.Name, Domains: append([]string{}, n.Domains...)}
+		v := NetlifyView{ID: n.ID, Name: n.Name, Domains: append([]string{}, n.Domains...), AllDomains: n.AllDomains}
 		if len(n.Token) > 8 {
 			v.Ending = n.Token[len(n.Token)-4:]
 		}
@@ -242,57 +245,96 @@ func (s *Store) hostSubsites(p *Project, owner string) {
 	p.advance()
 }
 
-// AddNetlifyDomain is an administrator letting sites of their own get
-// addresses under a domain in an account on Netlify. The domain has to have
-// its DNS there, since that is where the addresses are made.
-func (s *Store) AddNetlifyDomain(id, domain string) error {
+// NetlifyDomain is a domain in an account on Netlify, with whether sites of
+// their own may get an address under it.
+type NetlifyDomain struct {
+	Name    string `json:"name"`
+	Allowed bool   `json:"allowed"`
+}
+
+// allows reports whether a site of its own may get an address under a domain.
+func (n Netlify) allows(domain string) bool {
+	return n.AllDomains || slices.Contains(n.Domains, domain)
+}
+
+// NetlifyDomains returns every domain whose DNS is on Netlify in an account,
+// for an administrator to pick among.
+func (s *Store) NetlifyDomains(id string) ([]NetlifyDomain, error) {
+	s.mu.Lock()
+	n, err := s.netlifyAccount(id)
+	hosting := s.Hosting
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	found, err := hosting.Domains(n.Token)
+	if err != nil {
+		return nil, err
+	}
+	domains := []NetlifyDomain{}
+	for _, d := range found {
+		domains = append(domains, NetlifyDomain{Name: d.Name, Allowed: n.allows(d.Name)})
+	}
+	slices.SortFunc(domains, func(a, b NetlifyDomain) int { return strings.Compare(a.Name, b.Name) })
+	return domains, nil
+}
+
+// SetNetlifyDomain is an administrator saying whether sites of their own
+// may get addresses under a domain in an account on Netlify. The domain has
+// to have its DNS there, since that is where the addresses are made. The
+// sites that have an address under one that is switched off keep it; no new
+// ones can be made there.
+func (s *Store) SetNetlifyDomain(id, domain string, allowed bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	at := slices.IndexFunc(s.netlify, func(n Netlify) bool { return n.ID == id })
 	if at < 0 || s.Hosting == nil {
 		return fmt.Errorf("Netlify account %q: %w", id, ErrNotFound)
 	}
+	n := &s.netlify[at]
 	domain = strings.Trim(strings.ToLower(strings.TrimSpace(domain)), ".")
-	if domain == "" {
-		return fmt.Errorf("Write the domain, such as example.com: %w", ErrInvalid)
+	i := slices.Index(n.Domains, domain)
+	if !allowed {
+		if i >= 0 {
+			n.Domains = slices.Delete(n.Domains, i, i+1)
+			s.save()
+		}
+		return nil
 	}
-	if slices.Contains(s.netlify[at].Domains, domain) {
-		return fmt.Errorf("%s is on the list already: %w", domain, ErrInvalid)
+	if i >= 0 {
+		return nil
 	}
-	found, err := s.Hosting.Domains(s.netlify[at].Token)
+	found, err := s.Hosting.Domains(n.Token)
 	if err != nil {
 		return err
 	}
 	if !slices.ContainsFunc(found, func(d HostDomain) bool { return d.Name == domain }) {
-		return fmt.Errorf("%s is not a domain whose DNS is on Netlify in %s: %w", domain, s.netlify[at].Name, ErrInvalid)
+		return fmt.Errorf("%s is not a domain whose DNS is on Netlify in %s: %w", domain, n.Name, ErrInvalid)
 	}
-	s.netlify[at].Domains = append(s.netlify[at].Domains, domain)
-	slices.Sort(s.netlify[at].Domains)
+	n.Domains = append(n.Domains, domain)
+	slices.Sort(n.Domains)
 	s.save()
 	return nil
 }
 
-// RemoveNetlifyDomain takes a domain off the list again. The sites that
-// have an address under it keep it; no new ones can be made there.
-func (s *Store) RemoveNetlifyDomain(id, domain string) error {
+// SetNetlifyAllDomains is an administrator saying that sites may get
+// addresses under every domain in an account, also the ones that come
+// later. Switched off, the domains that were picked one by one count again.
+func (s *Store) SetNetlifyAllDomains(id string, all bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	at := slices.IndexFunc(s.netlify, func(n Netlify) bool { return n.ID == id })
 	if at < 0 {
 		return fmt.Errorf("Netlify account %q: %w", id, ErrNotFound)
 	}
-	i := slices.Index(s.netlify[at].Domains, domain)
-	if i < 0 {
-		return fmt.Errorf("Domain %q: %w", domain, ErrNotFound)
-	}
-	s.netlify[at].Domains = slices.Delete(s.netlify[at].Domains, i, i+1)
+	s.netlify[at].AllDomains = all
 	s.save()
 	return nil
 }
 
 // HostDomains returns the domains in an account on Netlify that a site can
-// be given an address under: the ones an administrator has added, as long
-// as their DNS is still there.
+// be given an address under: the ones an administrator has switched on, as
+// long as their DNS is still there.
 func (s *Store) HostDomains(id string) ([]HostDomain, error) {
 	s.mu.Lock()
 	n, err := s.netlifyAccount(id)
@@ -301,7 +343,7 @@ func (s *Store) HostDomains(id string) ([]HostDomain, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(n.Domains) == 0 {
+	if !n.AllDomains && len(n.Domains) == 0 {
 		return []HostDomain{}, nil
 	}
 	found, err := hosting.Domains(n.Token)
@@ -310,7 +352,7 @@ func (s *Store) HostDomains(id string) ([]HostDomain, error) {
 	}
 	allowed := []HostDomain{}
 	for _, d := range found {
-		if slices.Contains(n.Domains, d.Name) {
+		if n.allows(d.Name) {
 			allowed = append(allowed, d)
 		}
 	}
@@ -319,7 +361,7 @@ func (s *Store) HostDomains(id string) ([]HostDomain, error) {
 
 // planSite checks that an environment can become a site of its own on
 // Netlify, before anything is made anywhere: the account is there, the
-// address is under a domain an administrator has added, whose DNS is on
+// address is under a domain an administrator has switched on, whose DNS is on
 // Netlify, and it is free. It returns the account, the domain and the address in full.
 func (s *Store) planSite(p *Project, e Environment) (Netlify, HostDomain, string, error) {
 	fail := func(err error) (Netlify, HostDomain, string, error) { return Netlify{}, HostDomain{}, "", err }
@@ -339,8 +381,8 @@ func (s *Store) planSite(p *Project, e Environment) (Netlify, HostDomain, string
 	if len(name)+1+len(e.Domain) > 63 {
 		return fail(fmt.Errorf("%s.%s is too long for Netlify, which takes 63 letters. Pick a shorter name: %w", name, e.Domain, ErrInvalid))
 	}
-	if !slices.Contains(n.Domains, e.Domain) {
-		return fail(fmt.Errorf("%s is not a domain that sites can get an address under. An administrator adds it on the administration page: %w", e.Domain, ErrInvalid))
+	if !n.allows(e.Domain) {
+		return fail(fmt.Errorf("%s is not a domain that sites can get an address under. An administrator switches it on on the administration page: %w", e.Domain, ErrInvalid))
 	}
 	domains, err := s.Hosting.Domains(n.Token)
 	if err != nil {

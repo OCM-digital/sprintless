@@ -94,3 +94,26 @@ func TestBranchToDeployFrom(t *testing.T) {
 		t.Errorf("GitHub was asked %q, want %q", asked, want)
 	}
 }
+
+// The branches of a repository are read a page at a time.
+func TestBranches(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/acme/webshop/branches", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") != "1" {
+			fmt.Fprint(w, `[]`)
+			return
+		}
+		fmt.Fprint(w, `[{"name": "main"}, {"name": "release"}]`)
+	})
+	mux.HandleFunc("GET /repos/acme/webshop", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"default_branch": "main"}`)
+	})
+	forge := httptest.NewServer(mux)
+	defer forge.Close()
+	c := New("acme", "token")
+	c.API = forge.URL
+	names, main, err := c.Branches("webshop")
+	if err != nil || main != "main" || !slices.Equal(names, []string{"main", "release"}) {
+		t.Errorf("branches = %v, main %q, %v", names, main, err)
+	}
+}

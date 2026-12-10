@@ -7,13 +7,13 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -21,25 +21,6 @@ import (
 	"github.com/OCM-digital/sprintless/internal/agent"
 	"github.com/OCM-digital/sprintless/internal/model"
 )
-
-// Notes holds the last thing the agent said, for the bottom of the screen.
-type Notes struct {
-	mu   sync.Mutex
-	last string
-}
-
-// Add records a line from the agent.
-func (n *Notes) Add(line string) {
-	n.mu.Lock()
-	n.last = line
-	n.mu.Unlock()
-}
-
-func (n *Notes) get() string {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.last
-}
 
 const (
 	screenMain = iota
@@ -58,14 +39,28 @@ const (
 type app struct {
 	cfg    agent.Config
 	client *agent.Client
-	notes  *Notes
-	agent  string // who runs the agent: this window, or the background service
+	// What happens on this machine, written down by the agent and by this
+	// window, and the end of it as it was last read.
+	activity *agent.Activity
+	log      []agent.Entry
+	agent    string // who does the agent's work: this window, or another
+	// Keeping sprintless up to date: how, whether it is being updated now,
+	// and whether the window closes to start the new one.
+	update   *Update
+	updating bool
+	restart  bool
+	// notice is a message in the middle of the window that takes the keys
+	// until it is answered, such as that sprintless starts again.
+	notice  *notice
+	stopped bool // the window has stopped doing the agent's work
 
 	projects []model.ProjectView // the ones the developer has access to
+	term     string              // what a request for change is called on the server
 	project  int
 	cursor   int
 	screen   int
 	message  string // the answer to the last thing the developer did
+	loadErr  string // what went wrong the last time the projects were asked for
 	loaded   bool
 	width    int
 	height   int
@@ -100,6 +95,18 @@ type app struct {
 	placeErr error
 }
 
+// notice is a message that has to be answered with OK. While it is up, the
+// rest of the window is not shown and does nothing.
+type notice struct {
+	title, text string
+	restart     bool      // OK starts sprintless again on the newest one; else it quits
+	at          time.Time // when it is answered by itself, for a machine nobody sits at
+}
+
+// restartAfter is how long a notice that sprintless starts again waits for
+// OK before it does so by itself.
+const restartAfter = 10 * time.Second
+
 type task struct {
 	model.Feature
 	epic string
@@ -112,9 +119,13 @@ type folder struct {
 }
 
 type (
-	tickMsg   struct{}
-	loadedMsg struct {
+	tickMsg      struct{}
+	newerMsg     bool
+	installedMsg struct{ err error }
+	loadedMsg    struct {
 		projects []model.ProjectView
+		term     string
+		log      []agent.Entry
 		err      error
 	}
 	doneMsg struct {
@@ -130,10 +141,35 @@ type (
 )
 
 // Run shows the terminal UI until the developer quits.
-func Run(cfg agent.Config, notes *Notes, agentIs string) error {
-	_, err := tea.NewProgram(&app{cfg: cfg, client: agent.NewClient(cfg.Server, cfg.Token), notes: notes, agent: agentIs}).Run()
+// Update is how the window keeps sprintless up to date with the server:
+// every so often it asks whether the server has a newer one, and when it
+// has, puts it in place and starts it in place of this one.
+type Update struct {
+	Every   time.Duration
+	Newer   func() (bool, error)
+	Install func() error
+	Restart func() // does not return
+	Stop    func() // stops the agent's work this window does, if it does it
+}
+
+func Run(cfg agent.Config, activity *agent.Activity, agentIs string, update *Update) error {
+	a := &app{cfg: cfg, client: agent.NewClient(cfg.Server, cfg.Token), activity: activity, agent: agentIs, update: update}
+	_, err := tea.NewProgram(a).Run()
+	// Updated, the window has closed itself so the new one can take its place.
+	if err == nil && a.restart {
+		update.Restart()
+	}
 	return err
 }
+
+// askUpdate asks the server whether it has a newer sprintless.
+func (a *app) askUpdate() tea.Msg {
+	newer, _ := a.update.Newer()
+	return newerMsg(newer)
+}
+
+// installUpdate puts the newer sprintless in place.
+func (a *app) installUpdate() tea.Msg { return installedMsg{a.update.Install()} }
 
 func (a *app) Init() tea.Cmd { return tea.Batch(a.load, tick(), tea.RequestBackgroundColor) }
 
@@ -149,8 +185,26 @@ func (a *app) load() tea.Msg {
 			mine = append(mine, p)
 		}
 	}
-	return loadedMsg{mine, err}
+	term, _ := a.client.ChangeTerm()
+	return loadedMsg{mine, term, a.activity.Last(logKept), err}
 }
+
+// note writes down what was done in this window, with the project it was
+// done in, and shows it in the log at once.
+func (a *app) note(text string) {
+	if p := a.current(); p != nil {
+		text = p.Name + ": " + text
+	}
+	a.activity.Add(text)
+	a.log = a.activity.Last(logKept)
+}
+
+// How many of the last things that happened are kept to show.
+const logKept = 200
+
+// words says what Sprintless writes with pull request in it with the name
+// an administrator has picked for a request for change.
+func (a *app) words(text string) string { return model.Words(text, a.term) }
 
 // run makes one request to the server and shows what came of it.
 func (a *app) run(say string, fn func() (model.ProjectView, error)) tea.Cmd {
@@ -203,23 +257,67 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		setTheme(msg.IsDark())
 	case tickMsg:
 		a.frame++
-		if a.frame%8 == 0 {
-			return a, tea.Batch(a.load, tick())
+		cmds := []tea.Cmd{tick()}
+		// Nobody may be at the machine to click OK, so it is done for them.
+		if n := a.notice; n != nil && n.restart && !a.updating && !time.Now().Before(n.at) {
+			cmds = append(cmds, a.do("notice.ok"))
 		}
-		return a, tick()
-	case loadedMsg:
+		if a.frame%8 == 0 {
+			cmds = append(cmds, a.load)
+		}
+		if a.update != nil && a.update.Newer != nil && a.notice == nil && a.update.Every > 0 && a.frame%max(1, int(a.update.Every/(125*time.Millisecond))) == 0 {
+			cmds = append(cmds, a.askUpdate)
+		}
+		return a, tea.Batch(cmds...)
+	case newerMsg:
+		if bool(msg) && a.notice == nil {
+			a.mustRestart("Sprintless has been updated",
+				"The server at "+a.cfg.Server+" has a newer sprintless. This one has stopped its work, and starts again on the new one when you click OK.")
+		}
+	case installedMsg:
+		a.updating = false
 		if msg.err != nil {
-			a.message = msg.err.Error()
+			a.activity.Add("Could not update sprintless: " + msg.err.Error())
+			a.log = a.activity.Last(logKept)
+			a.notice.text = "Could not update sprintless: " + msg.err.Error() + ". Click OK to try again, or it tries again by itself."
+			a.notice.at = time.Now().Add(restartAfter)
 			break
 		}
+		a.activity.Add("Updated sprintless; it starts again on the new one")
+		a.restart = true
+		return a, tea.Quit
+	case loadedMsg:
+		a.log = msg.log
+		if errors.Is(msg.err, agent.ErrTooOld) {
+			if a.notice == nil {
+				a.mustRestart("This sprintless is too old",
+					"It is older than the Sprintless server at "+a.cfg.Server+" and cannot keep up with it. It has stopped its work, and starts again on the newest one when you click OK.")
+			}
+			break
+		}
+		if msg.err != nil {
+			a.message = a.words(msg.err.Error())
+			a.loadErr = a.message
+			break
+		}
+		// The server answers again, so what it said when it did not is old news.
+		if a.loadErr != "" && a.message == a.loadErr {
+			a.message = ""
+		}
+		a.loadErr = ""
 		a.projects, a.loaded = msg.projects, true
+		if msg.term != "" {
+			a.term = msg.term
+		}
 		a.clamp()
 	case doneMsg:
 		if msg.err != nil {
-			a.message = msg.err.Error()
+			a.message = a.words(msg.err.Error())
+			a.note(msg.err.Error())
 			break
 		}
-		a.message = msg.say
+		a.message = a.words(msg.say)
+		a.note(msg.say)
 		before, _ := a.rows()
 		for i := range a.projects {
 			if a.projects[i].ID == msg.project.ID {
@@ -233,14 +331,19 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.clamp()
 	case placedMsg:
 		if msg.err != nil {
-			a.message = msg.err.Error()
+			a.message = a.words(msg.err.Error())
+			a.note(msg.err.Error())
 			break
 		}
 		a.cfg, a.message = msg.cfg, msg.say
+		a.note(msg.say)
 	case tea.MouseMotionMsg:
 		a.hover = zoneAt(a.zones, msg.X, msg.Y)
 	case tea.MouseClickMsg:
 		id := zoneAt(a.zones, msg.X, msg.Y)
+		if a.notice != nil && id != "notice.ok" {
+			break
+		}
 		if msg.Button != tea.MouseLeft || id == "" {
 			break
 		}
@@ -263,9 +366,36 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.String() == "ctrl+c" {
 			return a, tea.Quit
 		}
+		if a.notice != nil {
+			switch msg.String() {
+			case "enter", "space", "o":
+				return a, a.do("notice.ok")
+			case "q":
+				return a, tea.Quit
+			}
+			return a, nil
+		}
 		return a, a.key(msg.String(), msg.Key().Text)
 	}
 	return a, nil
+}
+
+// mustRestart stops the window's work and asks the developer to let
+// sprintless start again on the newest one.
+func (a *app) mustRestart(title, text string) {
+	installed := a.update != nil && a.update.Install != nil
+	a.notice = &notice{title: title, text: text, restart: installed, at: time.Now().Add(restartAfter)}
+	if !installed {
+		// Not an installed sprintless, so there is nothing to put in its place.
+		before, _, _ := strings.Cut(text, ", and starts again")
+		a.notice.text = before + ". Click OK to quit, and start the newest one yourself."
+	}
+	if !a.stopped && a.update != nil && a.update.Stop != nil {
+		a.update.Stop()
+	}
+	a.stopped = true
+	a.activity.Add(title + ": sprintless stopped its work until it starts again")
+	a.log = a.activity.Last(logKept)
 }
 
 func (a *app) clamp() {
@@ -388,13 +518,13 @@ func (a *app) can(id string) string {
 	case "open":
 		switch {
 		case sel == nil || sel.Kind != "branch":
-			return "Pick one of your changes to open a pull request for."
+			return a.words("Pick one of your changes to submit as a pull request.")
 		case sel.State != model.StateReady:
 			return "Not passed yet: " + strings.Join(notPassed(*sel), ", ")
 		}
 	case "ready":
 		if sel == nil || !sel.Draft {
-			return "Pick a draft pull request to mark ready."
+			return a.words("Pick a draft pull request to mark ready.")
 		}
 	case "checks":
 		switch {
@@ -413,6 +543,18 @@ func (a *app) do(id string) tea.Cmd {
 	a.message = ""
 	if id == "quit" {
 		return tea.Quit
+	}
+	if id == "notice.ok" {
+		switch {
+		case a.notice == nil, a.updating:
+			return nil
+		case !a.notice.restart:
+			return tea.Quit
+		}
+		a.updating = true
+		a.activity.Add("Updating sprintless to the one " + a.cfg.Server + " has")
+		a.log = a.activity.Last(logKept)
+		return a.installUpdate
 	}
 	if p == nil {
 		return nil
@@ -512,9 +654,9 @@ func (a *app) do(id string) tea.Cmd {
 		it, draft := a.opening, a.draft
 		a.screen = screenMain
 		ws := agent.Workspace{Dir: a.cfg.Folder(p.ID)}
-		say := fmt.Sprintf("Opened a pull request for %q.", it.Title)
+		say := fmt.Sprintf("Submitted a pull request for %q.", it.Title)
 		if draft {
-			say = fmt.Sprintf("Opened a draft pull request for %q.", it.Title)
+			say = fmt.Sprintf("Submitted a draft pull request for %q.", it.Title)
 		}
 		return a.run(say, func() (model.ProjectView, error) {
 			// The pull request is made of what GitHub has, so the branch goes there first.

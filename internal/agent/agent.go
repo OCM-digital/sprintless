@@ -25,6 +25,11 @@ type Agent struct {
 	seen  map[string]string // per project: the change the server last had this machine on
 	ran   map[string]string // per change: the commit its checks were last run on
 	env   map[string]string // per project: the secrets its .env file was last written from
+	wrote map[string]bool   // per project: whether this tool's .env file should be there
+	// Per project: its local server, make up, when it was started here.
+	servers map[string]*devServer
+	// Per project and change: what the agent saw of it the last time.
+	glimpses map[string]map[string]glimpse
 }
 
 func (a *Agent) say(format string, args ...any) {
@@ -67,6 +72,7 @@ func (a *Agent) Run(ctx context.Context) {
 		}
 		select {
 		case <-ctx.Done():
+			a.stopDevServers()
 			return
 		case <-time.After(2 * time.Second):
 		}
@@ -97,6 +103,7 @@ func (a *Agent) Tick(ctx context.Context) error {
 		if !slices.Contains(p.Members, a.Config.User) {
 			continue
 		}
+		a.notice(p)
 		if err := a.project(ctx, p); err != nil && first == nil {
 			first = fmt.Errorf("%s: %w", p.Name, err)
 		}
@@ -127,8 +134,15 @@ func (a *Agent) project(ctx context.Context, p model.ProjectView) error {
 		a.seen, a.ran = map[string]string{}, map[string]string{}
 	}
 	ws := a.Workspace(p.ID)
+	a.devServer(p, ws)
 	mine := Local(p, a.Config.User)
 	wantID := p.Checkouts[a.Config.Machine]
+	// Someone else's change, picked to work on here as well.
+	if find(mine, func(it model.ItemView) bool { return it.ID == wantID }) == nil {
+		if it := find(p.Items, func(it model.ItemView) bool { return it.ID == wantID && it.Kind == "branch" }); it != nil {
+			mine = append(mine, *it)
+		}
+	}
 	want := find(mine, func(it model.ItemView) bool { return it.ID == wantID })
 	// A project gets its folder when the first change is worked on here.
 	if !ws.Exists() {
@@ -167,6 +181,24 @@ func (a *Agent) project(ctx context.Context, p model.ProjectView) error {
 		}
 		a.say("%s: switched to %q on the branch %s", p.Name, want.Title, want.Ref)
 		onBranch = want
+	case want == nil && wantID == "" && onBranch != nil && (!known || seen != ""):
+		// The developer put the change down on the website, now or while this
+		// was not running: the folder goes back to the main branch, so it is
+		// on none of their changes.
+		err := ws.Switch("main")
+		if errors.Is(err, ErrNotClean) {
+			a.say("%s: commit your work before putting %q down. Staying on it.", p.Name, onBranch.Title)
+			if _, err := a.Client.Checkout(p.ID, a.Config.Machine, onBranch.ID); err != nil {
+				return err
+			}
+			a.seen[p.ID] = onBranch.ID
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("could not put %q down: %w", onBranch.Title, err)
+		}
+		a.say("%s: put %q down; the folder is on main", p.Name, onBranch.Title)
+		onBranch = nil
 	case onBranch != nil:
 		// The developer switched branch by hand; tell the server.
 		if _, err := a.Client.Checkout(p.ID, a.Config.Machine, onBranch.ID); err != nil {
@@ -206,9 +238,10 @@ func (a *Agent) secrets(p model.ProjectView, ws Workspace) {
 	// Asked again when the secrets change, and when who may see them does.
 	now := fmt.Sprintf("%d %v", p.SecretVersions[id], p.SecretAccess[id])
 	if a.env == nil {
-		a.env = map[string]string{}
+		a.env, a.wrote = map[string]string{}, map[string]bool{}
 	}
-	if last, asked := a.env[p.ID]; asked && last == now {
+	// Asked again too when the file it wrote has been deleted.
+	if last, asked := a.env[p.ID]; asked && last == now && (!a.wrote[p.ID] || ws.HasEnv()) {
 		return
 	}
 	if p.SecretVersions[id] == 0 {
@@ -219,14 +252,20 @@ func (a *Agent) secrets(p model.ProjectView, ws Workspace) {
 	if err != nil {
 		return // tried again at the next look
 	}
+	deleted := a.wrote[p.ID] && !ws.HasEnv()
 	a.env[p.ID] = now
+	a.wrote[p.ID] = false
 	if !allowed {
 		return
 	}
 	switch wrote, err := ws.WriteEnv(p.Steps[local].Name, text); {
 	case err != nil:
 		a.say("%s: %v", p.Name, err)
+	case wrote && deleted:
+		a.wrote[p.ID] = true
+		a.say("%s: wrote .env again from the secrets of %s", p.Name, p.Steps[local].Name)
 	case wrote:
+		a.wrote[p.ID] = true
 		a.say("%s: wrote .env from the secrets of %s", p.Name, p.Steps[local].Name)
 	}
 }

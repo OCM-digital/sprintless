@@ -281,3 +281,90 @@ func (s *Store) RemoveEnvironment(projectID, envID string) (ProjectView, error) 
 	p.advance()
 	return p.view(), nil
 }
+
+// Branches is what an environment can be deployed from: a repository's
+// branches, without the main branch, and which environment each one is
+// deployed to already, if any.
+type Branches struct {
+	Main     string   `json:"main"`
+	Branches []string `json:"branches"`
+	// Per branch: the environment that is deployed from it, or the change
+	// that is worked on in it. Those cannot be picked.
+	Taken map[string]string `json:"taken"`
+}
+
+// Branches returns the branches an environment of a project can be deployed
+// from.
+func (s *Store) Branches(projectID string) (Branches, error) {
+	s.mu.Lock()
+	p, err := s.project(projectID)
+	if err != nil {
+		s.mu.Unlock()
+		return Branches{}, err
+	}
+	forge, id := p.forge, p.ID
+	out := Branches{Main: "main", Branches: []string{}, Taken: map[string]string{}}
+	for _, st := range p.Steps {
+		if st.Kind == StepEnvironment && st.Branch != "" {
+			out.Taken[st.Branch] = st.Name
+		}
+	}
+	for _, it := range p.Items {
+		if it.Branch != "" && it.Kind == "branch" {
+			out.Taken[it.Branch] = "the change " + it.Title
+		}
+	}
+	names := slices.Clone(p.demoBranches)
+	if forge == nil {
+		for b := range out.Taken {
+			names = append(names, b)
+		}
+	}
+	s.mu.Unlock()
+	// GitHub is asked without holding the lock.
+	if forge != nil {
+		if names, out.Main, err = forge.Branches(id); err != nil {
+			return Branches{}, err
+		}
+	}
+	for _, b := range names {
+		if b != out.Main && !slices.Contains(out.Branches, b) {
+			out.Branches = append(out.Branches, b)
+		}
+	}
+	slices.Sort(out.Branches)
+	return out, nil
+}
+
+// CreateBranch makes a new branch in a project's repository from its main
+// branch, for an environment to be deployed from.
+func (s *Store) CreateBranch(projectID, branch string) (Branches, error) {
+	branch = strings.TrimSpace(branch)
+	if !branchName.MatchString(branch) || strings.Contains(branch, "..") || strings.HasSuffix(branch, ".") || strings.HasSuffix(branch, ".lock") {
+		return Branches{}, fmt.Errorf("A branch is named with letters, digits, dots, hyphens and underscores, such as release: %w", ErrInvalid)
+	}
+	have, err := s.Branches(projectID)
+	if err != nil {
+		return Branches{}, err
+	}
+	if branch == have.Main || slices.Contains(have.Branches, branch) {
+		return Branches{}, fmt.Errorf("There is a branch called %s already: %w", branch, ErrInvalid)
+	}
+	s.mu.Lock()
+	p, err := s.project(projectID)
+	if err != nil {
+		s.mu.Unlock()
+		return Branches{}, err
+	}
+	forge, id := p.forge, p.ID
+	if forge == nil {
+		p.demoBranches = append(p.demoBranches, branch)
+	}
+	s.mu.Unlock()
+	if forge != nil {
+		if _, err := forge.EnsureBranch(id, branch); err != nil {
+			return Branches{}, err
+		}
+	}
+	return s.Branches(projectID)
+}

@@ -7,16 +7,26 @@ setup: ## Install the pinned toolchain and dependencies
 	mise install
 	$(GO) mod download
 
-up: ## Run the server on http://127.0.0.1:7700, on a Gitea in a container in place of GitHub
+up: ## Run the server on http://127.0.0.1:7700, on a Gitea in a container in place of GitHub. It restarts and the page reloads when the code changes
 	docker compose -f dev/compose.yml up --detach --wait --quiet-pull
 	dev/seed.sh
-	$(GO) run ./cmd/sprintless server -org acme -env dev/.env -data dev/sprintless-acme.json
+	dev/watch.sh "$(GO)" -org acme -env dev/.env -data dev/sprintless-acme.json
 
 test-unit: ## Run the unit tests
 	$(GO) test ./...
 
-package: ## Build a single binary into dist/
-	$(GO) build -o dist/sprintless ./cmd/sprintless
+# The kinds of machine developers get the sprintless tool for.
+PLATFORMS := linux-amd64 linux-arm64 darwin-amd64 darwin-arm64
+
+package: ## Build a single binary into dist/, carrying the sprintless tool for Linux and macOS
+	@# The tool for each kind of machine, packed into the server, which hands them out.
+	rm -rf internal/tools/builds && mkdir -p internal/tools/builds
+	@for p in $(PLATFORMS); do \
+		echo "sprintless for $$p"; \
+		CGO_ENABLED=0 GOOS=$${p%-*} GOARCH=$${p#*-} $(GO) build -trimpath -o internal/tools/builds/sprintless-$$p ./cmd/sprintless || exit 1; \
+		gzip -9 -f internal/tools/builds/sprintless-$$p || exit 1; \
+	done
+	$(GO) build -tags tools -o dist/sprintless ./cmd/sprintless
 
 # For working on Sprintless itself; no pipeline calls these.
 down: ## Stop the server and the Gitea that `make up` started. Add WIPE=1 to throw away what is in the Gitea

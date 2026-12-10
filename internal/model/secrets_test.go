@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/OCM-digital/sprintless/internal/vault"
@@ -19,12 +20,22 @@ func TestSecretsAreForThoseAllowed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The creator may from the start; nobody else.
+	// The creator may from the start, and an administrator always; nobody else.
 	v, err := s.SetSecrets("webshop", "prod", "Anna", map[string]string{"STRIPE_KEY": "sk_live"})
 	if err != nil || v.SecretVersions["prod"] != 1 || v.Creator != "Anna" {
 		t.Fatalf("the creator sets them: %+v, %v", v.SecretVersions, err)
 	}
-	for _, who := range []string{"Jonas", "Mikkel", "Sara", "nobody"} {
+	if got, err := s.Secrets("webshop", "prod", "Mikkel", vault.Viewed); err != nil || got["STRIPE_KEY"] != "sk_live" {
+		t.Errorf("an administrator sees %v, %v", got, err)
+	}
+	// Nothing an administrator is left out of takes it away.
+	if _, err := s.SetSecretAccess("webshop", "prod", "Anna", SecretAccess{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetSecrets("webshop", "staging", "Mikkel", map[string]string{"DB_URL": "postgres://x"}); err != nil {
+		t.Errorf("an administrator changes them: %v", err)
+	}
+	for _, who := range []string{"Jonas", "Sara", "nobody"} {
 		if _, err := s.Secrets("webshop", "prod", who, vault.Viewed); !errors.Is(err, ErrForbidden) {
 			t.Errorf("%s sees them: %v, want ErrForbidden", who, err)
 		}
@@ -101,10 +112,13 @@ func TestEnvFile(t *testing.T) {
 // keeper is a GitHub that remembers the secrets it was given.
 type keeper struct {
 	fakeForge
-	got  map[string]string
-	gone []string
-	env  string
+	got   map[string]string
+	gone  []string
+	env   string
+	gitea bool // a Gitea, which has no secrets per environment
 }
+
+func (k *keeper) KeepsSecrets() bool { return !k.gitea }
 
 func (k *keeper) SetEnvironmentSecrets(name, environment string, values map[string]string, gone []string) error {
 	k.env, k.got, k.gone = name+"/"+environment, values, gone
@@ -140,5 +154,18 @@ func TestSecretsCopiedToGitHub(t *testing.T) {
 	k.env = ""
 	if _, err := s.SetSecrets("webshop", "prod", "", map[string]string{"A": "1"}); err != nil || k.env != "" {
 		t.Errorf("prod was copied to %q: %v", k.env, err)
+	}
+
+	// A Gitea has nowhere to copy to: turning it on is refused, and saving
+	// an environment that was turned on before saves without a copy.
+	k.gitea = true
+	if _, err := s.SetSecretAccess("webshop", "prod", "", SecretAccess{GitHub: true}); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "Gitea") {
+		t.Errorf("turned on for a Gitea: %v", err)
+	}
+	if _, err := s.SetSecrets("webshop", "staging", "", map[string]string{"A": "4"}); err != nil || k.got["A"] != "3" {
+		t.Errorf("saved on a Gitea: %v, the copy has %v", err, k.got)
+	}
+	if s.CopiesSecrets() {
+		t.Error("a Gitea is said to take copies of secrets")
 	}
 }

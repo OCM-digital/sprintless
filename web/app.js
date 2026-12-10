@@ -30,6 +30,7 @@ const state = {
   people: [], // everyone, with their machines
   user: null,
   machines: load("sprintless.machines", {}), // the machine each person is sitting at
+  recent: load("sprintless.recent", {}), // per project: the changes picked to work on, the latest first
   open: load("sprintless.open", []), // the projects that have a tab in the top bar
   itemId: null, // the item whose results are shown on the pipeline
   drag: null, // what is being dragged: {id, kind}, kind being a requirement kind, "action" or "feature"
@@ -37,7 +38,27 @@ const state = {
   folded: load("sprintless.folded", []), // the epics that are folded in the epic view
 };
 
-const KIND_MARK = { suite: "T", approval: "A", review: "AI" };
+// The icon of each kind of requirement: a flask for a test, sparkles for an
+// AI review, a person with a tick for an approval. Drawn as lines, in the
+// colour of the kind.
+const KIND_ICON = {
+  suite: [["path", { d: "M9 3h6" }], ["path", { d: "M10 3v6l-5.2 9.1A2 2 0 0 0 6.5 21h11a2 2 0 0 0 1.7-2.9L14 9V3" }], ["path", { d: "M7.2 15h9.6" }]],
+  review: [["path", { d: "M11 3.5l1.9 5.1 5.1 1.9-5.1 1.9L11 17.5l-1.9-5.1-5.1-1.9 5.1-1.9z" }], ["path", { d: "M18.5 14.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" }]],
+  approval: [["circle", { cx: "9", cy: "7", r: "3.5" }], ["path", { d: "M2.5 20c0-3.6 2.9-6.5 6.5-6.5 1.3 0 2.5.4 3.5 1" }], ["path", { d: "M14 17.5l3 3 5.5-6" }]],
+};
+function kindIcon(kind) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "kind-icon");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  for (const [tag, attrs] of KIND_ICON[kind] ?? []) {
+    const el = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.append(el);
+  }
+  return svg;
+}
 const KIND_TITLE = { suite: "Test suite", approval: "Approval by a person", review: "Review by an AI agent" };
 const STATE_LABEL = { blocked: "Blocked", running: "Running", waiting: "Waiting", ready: "Ready to move on", done: "Live" };
 const ROLES = { developer: "Developer", devops: "DevOps", owner: "Product owner" };
@@ -56,8 +77,9 @@ const mayApprove = (c) => !state.me.login || (c.user ? c.user === state.user : h
 // per environment; so does an administrator. Whoever may change may see.
 const grantsMe = (grants) => (grants ?? []).some((g) => (g.user ? g.user === state.user : state.me.roles.includes(g.role)));
 const mayGrantSecrets = (p) => !state.me.login || state.me.admin || p.creator === state.user;
+// An administrator always may see and change secrets.
 const maySecrets = (p, envId, edit) =>
-  !state.me.login || p.creator === state.user || grantsMe(p.secretAccess[envId]?.edit) || (!edit && grantsMe(p.secretAccess[envId]?.view));
+  !state.me.login || state.me.admin || p.creator === state.user || grantsMe(p.secretAccess[envId]?.edit) || (!edit && grantsMe(p.secretAccess[envId]?.view));
 // Who gives an approval, in words.
 const approver = (r) => r.user || ROLES[r.role || "owner"];
 // The make commands every project answers to.
@@ -114,6 +136,25 @@ function fill(el, ...children) {
   el.replaceChildren(...children.flat(Infinity).filter((child) => child != null && child !== false));
 }
 
+// What a request for change is called everywhere: GitHub says pull request,
+// and an administrator names it on the administration page.
+const term = () => state.me.changeTerm || "change request";
+// words says text that is written with pull request in it with the name
+// the administrator has picked instead.
+const words = (text) =>
+  typeof text === "string" ? text.replace(/pull request/g, term()).replace(/Pull request/g, term()[0].toUpperCase() + term().slice(1)) : text;
+
+// named puts the picked name into what Sprintless itself says in a project
+// from the server: the steps it makes and the problems it tells of.
+function named(data) {
+  if (Array.isArray(data)) return data.forEach(named);
+  if (!data || typeof data !== "object") return;
+  for (const s of Array.isArray(data.steps) ? data.steps : []) {
+    if (s.id === "do-open-pr" || s.id === "preview") Object.assign(s, { name: words(s.name), detail: words(s.detail) });
+  }
+  for (const i of Array.isArray(data.items) ? data.items : []) i.problem = words(i.problem);
+}
+
 async function api(method, path, body) {
   const res = await fetch(path, {
     method,
@@ -123,7 +164,8 @@ async function api(method, path, body) {
   const data = await res.json().catch(() => ({}));
   // Signed out since the page was opened, here or by the server.
   if (res.status === 401) showSignIn();
-  if (!res.ok) throw new Error(data.error || `The server answered ${res.status}`);
+  if (!res.ok) throw new Error(words(data.error) || `The server answered ${res.status}`);
+  named(data);
   return data;
 }
 
@@ -150,7 +192,9 @@ async function change(method, path, body) {
 const project = () => state.projects.find((p) => p.id === state.projectId);
 // A developer can have several machines; machine() is the one they are at.
 const myMachines = () => state.people.find((x) => x.name === state.user)?.machines ?? [];
-const machine = () => (myMachines().includes(state.machines[state.user]) ? state.machines[state.user] : myMachines()[0]);
+// It is one the developer has chosen in the dev environment picker; until
+// they have, there is none, and no change can be started.
+const machine = () => (myMachines().includes(state.machines[state.user]) ? state.machines[state.user] : undefined);
 // A machine is online while the sprintless tool on it keeps telling the server so.
 const online = (m) => Boolean(state.people.find((x) => x.name === state.user)?.online?.includes(m));
 const selectedItem = () => project().items.find((i) => i.id === state.itemId);
@@ -160,15 +204,19 @@ const gates = (p) => p.steps.filter((s) => s.kind === "gate");
 // The checks done while developing happen only on the developer's machine.
 const canRun = (step, runner) => (step.local ? Boolean(runner.developer) : step.developer || !runner.developer);
 // Where a requirement in a gate can be met: an AI review only where an agent
-// can run, an approval never on the developer's own machine.
+// can run, an approval only on the Sprintless server.
 const canPlace = (gate, runner, kind) =>
-  canRun(gate, runner) && (kind !== "review" || runner.reviews) && (kind !== "approval" || !runner.developer);
+  canRun(gate, runner) && (kind !== "review" || runner.reviews) && (kind !== "approval" || runner.id === "sprintless");
 
 function pill(kind, label) {
   return h("span", { class: `pill ${kind}` }, label);
 }
 
 // ---- Drag and drop ----
+
+// isCheck says whether what is dragged is a check, which goes in a gate, and
+// not a change or an action.
+const isCheck = (drag) => ["suite", "review", "approval"].includes(drag.kind);
 
 function startDrag(el, e, drag) {
   state.drag = drag;
@@ -249,7 +297,7 @@ function card(req, check, where = "gate") {
     h(
       "div",
       { class: "card-top" },
-      h("span", { class: "card-kind", title: KIND_TITLE[req.kind] }, KIND_MARK[req.kind]),
+      h("span", { class: "card-kind", title: KIND_TITLE[req.kind] }, kindIcon(req.kind)),
       h("span", { class: "card-name" }, req.name),
       addedBy && h("span", { class: "new-mark", title: `Added by the change “${addedBy.title}”, and in no gate yet` }, "New"),
       removable &&
@@ -280,11 +328,12 @@ function card(req, check, where = "gate") {
       h(
         "div",
         { class: "card-status" },
-        pill(check.status, STATUS_LABEL[check.status]),
+        check.later ? pill("waiting", "After the tests") : pill(check.status, STATUS_LABEL[check.status]),
         // What an AI review found, in the line it gives.
         req.kind === "review" && check.summary && h("span", { class: "card-summary", title: check.summary }, check.summary),
         req.kind === "approval" &&
           check.status === "waiting" &&
+          !check.later &&
           mayApprove(check) &&
           h(
             "button",
@@ -348,61 +397,252 @@ function secretsButton(step) {
 // web, unless it is this machine.
 const link = (url) => (url.includes("://") ? url : `${/^(localhost|127\.|\[::1\])/.test(url) ? "http" : "https"}://${url}`);
 
-// environmentEl draws an environment. The one the selected change can be
-// seen in is yellow and says so, with its address as a link.
-function environmentEl(step, column, shows) {
+// environmentEl draws an environment. One that holds drafts is yellow: they
+// stay in it, to be looked at, until they are marked ready.
+function environmentEl(step, column, drafts = []) {
   // Only an environment that was added here can be taken out again.
   const edit = step.branch &&
     can.pipeline() && [
       h("button", { class: "card-remove card-edit", title: "Change its name and settings", "aria-label": `Change ${step.name}`, onclick: () => openEnvironmentForm(step) }, "✎"),
       h("button", { class: "card-remove", title: "Take out of the pipeline", "aria-label": `Take ${step.name} out of the pipeline`, onclick: () => openRemoveEnvironment(step) }, "×"),
     ];
-  const version = step.version && h("span", { class: "env-version", title: step.branch ? `The commit the branch ${step.branch} is at` : null }, step.version);
-  if (shows)
-    return h(
-      "div",
-      { class: "env shows", style: at(column, ENV_ROW) },
-      h("span", { class: "env-shows", title: shows.title }, shows.draft ? `Preview of ${shows.title}` : `${shows.title} is here`),
-      h("span", { class: "env-top" }, h("span", { class: "env-name" }, step.name), version, secretsButton(step), edit),
-      step.url
-        ? h("a", { class: "env-link", href: link(step.url), target: "_blank", rel: "noopener", title: `Open ${step.url}` }, `${step.url} ↗`)
-        : h("span", { class: "env-url" }, "It has no address to open.")
-    );
   return h(
     "div",
     // A note means there are several of it, so it is drawn as a stack.
-    { class: `env${step.detail ? " many" : ""}`, style: at(column, ENV_ROW) },
+    { class: `env${step.detail ? " many" : ""}${drafts.length ? " shows" : ""}`, style: at(column, ENV_ROW) },
     h("span", { class: "env-top" }, h("span", { class: "env-name" }, step.name), edit),
     step.detail && h("span", { class: "env-url" }, step.detail),
     secretsButton(step),
-    version,
-    (step.branch || step.url) &&
+    step.version && h("span", { class: "env-version", title: step.branch ? `The commit the branch ${step.branch} is at` : null }, step.version),
+    !drafts.length &&
+      (step.branch || step.url) &&
       h(
         "span",
         { class: "env-url", title: step.subsite ? `A subsite of ${step.subsite.hostName} on Netlify, deployed from the branch ${step.branch}` : step.site ? `The site ${step.site.name} on Netlify, deployed from the branch ${step.branch}` : step.branch ? `Deployed from the branch ${step.branch}` : null },
         [step.branch && `Branch ${step.branch}`, step.url].filter(Boolean).join(" · ")
+      ),
+    drafts.map((i) =>
+      h(
+        "div",
+        { class: "env-draft" },
+        itemEl(i),
+        step.url
+          ? h("a", { class: "env-link", href: link(step.url), target: "_blank", rel: "noopener", title: `Open the preview of ${i.title}` }, `${step.url} ↗`)
+          : h("span", { class: "env-url" }, "It has no address to open yet."),
+        mayReady(i) && readyButton(i)
       )
+    )
   );
+}
+
+// A draft is marked ready by the developer whose change it is, or by an
+// administrator.
+const mayReady = (i) => i.draft && (i.owner === state.user ? can.start() : state.me.admin);
+const readyButton = (i, then) =>
+  h(
+    "button",
+    {
+      type: "button",
+      class: "switch ready",
+      title: words("Make it a pull request on GitHub, and let it be merged"),
+      onclick: async () => {
+        await change("POST", `/items/${i.id}/ready`);
+        then?.();
+      },
+    },
+    "Mark ready"
+  );
+
+// errorIcon is a warning triangle with an exclamation mark, drawn as lines.
+function errorIcon() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "err-icon");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of ["M10.3 3.9 2.4 17.6A2 2 0 0 0 4.1 20.6h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z", "M12 9v4.5", "M12 17h.01"]) {
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+// openDevServerError shows why the local server could not be started or
+// stopped by itself, with the end of what make up printed.
+function openDevServerError(p, m, d) {
+  const dialog = document.getElementById("dialog");
+  const el = h(
+    "div",
+    { class: "runs" },
+    h("h2", {}, h("span", { class: "dev-server-err static" }, errorIcon(), "ERR"), `The local server of ${p.name} stopped`),
+    h(
+      "dl",
+      { class: "run-facts" },
+      [
+        ["What happened", d.problem],
+        ["Machine", m],
+        ["Command", "make up, in the project's folder"],
+      ].map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)])
+    ),
+    h("div", { class: "form-label" }, "What make up printed"),
+    d.log ? h("pre", { class: "run-log", tabindex: "0" }, d.log) : h("p", { class: "form-note" }, "It printed nothing."),
+    h(
+      "div",
+      { class: "form-buttons" },
+      h(
+        "button",
+        {
+          type: "button",
+          onclick: async () => {
+            dialog.close();
+            await change("PUT", `/dev-servers/${encodeURIComponent(m)}`, { run: true, person: state.user });
+          },
+        },
+        "Try again"
+      ),
+      h("button", { type: "button", class: "primary", onclick: () => dialog.close() }, "Close")
+    )
+  );
+  dialog.classList.add("wide");
+  dialog.replaceChildren(el);
+  dialog.showModal();
+  // The end of the output is where the error is.
+  const log = el.querySelector(".run-log");
+  if (log) log.scrollTop = log.scrollHeight;
+}
+
+// devServerEl shows whether the project's local server, make up, runs on
+// the machine the developer is at, with a button to start or stop it. Its
+// address is only shown while it runs.
+function devServerEl(p, env) {
+  const m = machine();
+  const d = (m && p.devServers?.[m]) || {};
+  const starting = d.wanted && !d.running;
+  const stopping = !d.wanted && d.running;
+  const offline = m && !online(m);
+  const [lampClass, status] = !m
+    ? ["", "No machine chosen"]
+    : offline
+      ? ["", `${m} is not connected`]
+      : starting
+        ? ["busy", "Starting…"]
+        : stopping
+          ? ["busy", "Stopping…"]
+          : d.running
+            ? ["on", "Running"]
+            : ["", "Not running"];
+  // Starting it went wrong: a red ERR that opens what make up printed.
+  const failed = m && !offline && !d.wanted && !d.running && d.problem;
+  const toggle = h(
+    "button",
+    {
+      type: "button",
+      class: `switch dev-server-toggle${d.wanted ? " stop" : ""}`,
+      disabled: !m || offline || (!d.wanted && d.running),
+      title: !m ? "Choose your machine first" : offline ? `Start the sprintless tool on ${m} first` : d.wanted ? `Stop make up on ${m}` : `Run make up for ${p.name} on ${m}`,
+      onclick: () => change("PUT", `/dev-servers/${encodeURIComponent(m)}`, { run: !d.wanted, person: state.user }),
+    },
+    d.wanted ? "■ Stop" : "▶ Start"
+  );
+  return [
+    h(
+      "span",
+      { class: "dev-env-prop" },
+      h("span", { class: "dev-env-prop-name" }, "Server"),
+      failed
+        ? h(
+            "span",
+            { class: "dev-server-state" },
+            h(
+              "button",
+              { type: "button", class: "dev-server-err", title: `${d.problem}. Click to see what make up printed.`, onclick: () => openDevServerError(p, m, d) },
+              errorIcon(),
+              "ERR"
+            )
+          )
+        : h("span", { class: "dev-server-state" }, h("span", { class: `lamp ${lampClass}` }), status),
+      toggle
+    ),
+    h(
+      "span",
+      { class: "dev-env-prop" },
+      h("span", { class: "dev-env-prop-name" }, "Address"),
+      d.running && env.url
+        ? h("a", { class: "env-link", href: link(env.url), target: "_blank", rel: "noopener", title: `Open ${env.url} on this computer` }, `${env.url} ↗`)
+        : h("span", { class: "dev-env-hint" }, env.url ? "Start the local server to see its address" : "The environment has no address")
+    ),
+  ];
+}
+
+// workingChange is the change the developer has checked out on the machine
+// they are at, and the local checks it has not passed yet.
+function workingChange(p) {
+  const gate = p.steps.find((s) => s.kind === "gate" && s.local);
+  const working = gate && can.start() ? p.items.find((i) => i.gateId === gate.id && i.owner === state.user && i.id === p.checkouts[machine()]) : null;
+  return { working, missing: working ? working.checks.filter((c) => c.status !== "passed").map((c) => c.name) : [] };
+}
+
+// envAfter is the environment a change is put in right behind a gate, before
+// the next one.
+function envAfter(p, gate) {
+  for (const s of p.steps.slice(p.steps.indexOf(gate) + 1)) {
+    if (s.kind === "gate") return null;
+    if (s.kind === "action" && s.to) return p.steps.find((e) => e.kind === "environment" && e.id === s.to) ?? null;
+  }
+  return null;
+}
+
+// placeOf says where a change is drawn. It moves along the gate it waits at,
+// from check to check: it is at the first one, from the top, it has not
+// passed. A draft that has passed them all stays in the environment behind
+// the gate. Anything else is at the head of its gate.
+function placeOf(p, item) {
+  const gate = p.steps.find((s) => s.kind === "gate" && s.id === item.gateId);
+  if (!gate || gate.local) return { gate };
+  const status = Object.fromEntries(item.checks.map((c) => [c.requirementId, c]));
+  const order = p.runners.flatMap((runner) => (gate.requirements || []).filter((r) => r.runsOn === runner.id));
+  const at = order.find((r) => status[r.id] && status[r.id].status !== "passed");
+  if (at) return { gate, check: status[at.id] };
+  const env = item.draft ? envAfter(p, gate) : null;
+  return { gate, env };
 }
 
 // actionEls returns an action on its runner's row, a cell on every runner it
 // could move to, and its arrow across the divide.
 function actionEls(action, column, p) {
   const row = p.runners.findIndex((r) => r.id === action.runsOn) + FIRST_RUNNER_ROW;
-  const box = h(
-    "div",
-    {
-      class: `action${action.fixed || !can.pipeline() ? " fixed" : ""}`,
-      style: at(column, row),
-      draggable: action.fixed || !can.pipeline() ? null : "true",
-      title: action.fixed || !can.pipeline() ? null : "Drag to another runner",
-      ondragstart: (e) => startDrag(box, e, { id: action.id, kind: "action" }),
-      ondragend: () => endDrag(box),
-    },
-    h("div", { class: "step-label" }, "Action"),
-    h("span", { class: "action-name" }, action.name),
-    action.detail && h("span", { class: "action-detail" }, action.detail)
-  );
+  // The action that takes a change off the developer's machine is theirs to
+  // carry out: it is the button that opens the pull request.
+  const opens = action.developer && action.from && can.start();
+  const { working, missing } = opens ? workingChange(p) : { missing: [] };
+  const blocked = !working || missing.length > 0;
+  const box = opens
+    ? h(
+        "div",
+        {
+          class: `action press${blocked ? " blocked" : ""}`,
+          style: at(column, row),
+          title: !machine() ? "Choose the machine you are at under Dev environment first" : !working ? `No change is checked out on ${machine()}` : missing.length ? `Not passed yet: ${missing.join(", ")}` : words(`Drag ${working.title} here to submit it as a pull request`),
+        },
+        h("span", { class: "step-label" }, "Action"),
+        h("span", { class: "action-name" }, action.name),
+        h("span", { class: "action-detail" }, !machine() ? "Choose your machine" : !working ? "Nothing checked out" : missing.length ? "Checks not passed" : "Drag your change here")
+      )
+    : h(
+        "div",
+        {
+          class: `action${action.fixed || !can.pipeline() ? " fixed" : ""}`,
+          style: at(column, row),
+          draggable: action.fixed || !can.pipeline() ? null : "true",
+          title: action.fixed || !can.pipeline() ? null : "Drag to another runner",
+          ondragstart: (e) => startDrag(box, e, { id: action.id, kind: "action" }),
+          ondragend: () => endDrag(box),
+        },
+        h("div", { class: "step-label" }, "Action"),
+        h("span", { class: "action-name" }, action.name),
+        action.detail && h("span", { class: "action-detail" }, action.detail)
+      );
 
   const cells = p.runners.map((runner, i) => {
     const usable = !action.fixed && canRun(action, runner);
@@ -422,6 +662,14 @@ function actionEls(action, column, p) {
     return cell;
   });
 
+  // The change being worked on is submitted by dropping it on the action.
+  if (opens) {
+    makeDropTarget(
+      box,
+      (drag) => drag.kind === "change" && drag.id === working?.id,
+      () => (missing.length ? toast(`Not passed yet: ${missing.join(", ")}`) : openPullRequestForm(working))
+    );
+  }
   const parts = [box, ...cells];
   if (action.to) {
     const flow = flowState(p, action);
@@ -438,17 +686,35 @@ function actionEls(action, column, p) {
 
 // itemEl draws a change where it is waiting: its name, then what it is right
 // now (branch, pull request or version), who owns it and what it covers.
-function itemEl(i) {
+const AT_CHECK = { failed: ["problem", "Failed here: click to see why"], running: ["running", "Running now"], waiting: ["waiting", "Waiting"] };
+// dragOf says what dragging a change does, if anything: the one being worked
+// on is submitted on the action, another of yours is worked on in its place
+// when it is dropped on Working on, and one that is submitted and not merged is
+// put back in development, by whoever owns it or an administrator.
+function dragOf(i) {
+  if (i.kind === "branch" && i.id === workingChange(project()).working?.id) return { kind: "change", id: i.id };
+  if (i.kind === "branch" && i.owner === state.user && can.start() && machine()) return { kind: "local", id: i.id };
+  if (i.kind === "pr" && (i.owner === state.user ? can.start() : state.me.admin)) return { kind: "submitted", id: i.id };
+  return null;
+}
+
+function itemEl(i, check) {
+  const drag = dragOf(i);
   return h(
     "button",
     {
       class: "gate-item",
+      draggable: drag ? "true" : null,
+      ondragstart: drag && ((e) => startDrag(e.currentTarget, e, drag)),
+      ondragend: drag && ((e) => endDrag(e.currentTarget)),
       "data-item": i.id,
       "aria-pressed": String(i.id === state.itemId),
       title: `${STATE_LABEL[i.state]}${i.about ? `\n${i.about}` : ""}${i.features.length ? `\n${i.features.map((f) => `${f.ref} ${f.title}`).join("\n")}` : ""}`,
-      onclick: () => select(i.id),
+      onclick: () => openChange(i.id),
     },
-    h("span", { class: `dot ${i.state}` }),
+    check?.status === "failed" || (!check && i.state === "blocked")
+      ? h("span", { class: "cross", "aria-label": "Failed" }, "✕")
+      : h("span", { class: `dot ${check ? check.status : i.state}` }),
     h(
       "span",
       { class: "gate-item-text" },
@@ -457,10 +723,11 @@ function itemEl(i) {
         "span",
         { class: "gate-item-meta" },
         h("span", { class: "gate-item-ref" }, i.ref),
-        i.draft && h("span", { class: "draft-mark", title: "A draft only exists in Sprintless. It is tested and gets a preview, and becomes a pull request on GitHub when it is marked ready" }, "Draft"),
+        i.draft && h("span", { class: "draft-mark", title: words("A draft only exists in Sprintless. It is tested and gets a preview, and becomes a pull request on GitHub when it is marked ready") }, "Draft"),
         i.owner && ` · ${i.owner}`,
         i.features.length > 0 && ` · ${i.features.map((f) => f.ref).join(" ")}`
       ),
+      check && AT_CHECK[check.status] && h("span", { class: `sync ${AT_CHECK[check.status][0]}` }, check.kind === "approval" && check.status === "waiting" ? "Waiting for approval" : AT_CHECK[check.status][1]),
       i.problem && h("span", { class: "sync problem", title: i.problem }, i.problem),
       // Tests this change adds to the Makefile. They exist only on its branch until it is merged.
       i.kind !== "release" &&
@@ -490,6 +757,209 @@ const lamp = (m) =>
     "aria-label": online(m) ? "Online" : "Offline",
     title: online(m) ? `${m} is online` : `${m} is offline: sprintless is not running on it`,
   });
+
+// localChange draws one of your changes in development, with an ✕ in its
+// corner to delete it. Somebody else's change shows whose it is, and only
+// its owner deletes it.
+function localChange(i) {
+  const mine = i.owner === state.user;
+  return h(
+    "div",
+    { class: "local-change" },
+    itemEl(i),
+    mine
+      ? h("button", { type: "button", class: "delete-x", title: `Delete ${i.title} and its branch`, "aria-label": `Delete ${i.title}`, onclick: () => openDeleteChange(i) }, "✕")
+      : h("span", { class: "shared-with", title: `${i.owner}'s change. You work on its branch too.` }, i.owner)
+  );
+}
+
+// How many of your changes are shown besides the one you are working on.
+const SHOWN_CHANGES = 2;
+
+// remember puts a change first among the ones you picked to work on.
+function remember(p, id) {
+  if (!id) return;
+  state.recent[p.id] = [id, ...(state.recent[p.id] || []).filter((x) => x !== id)].slice(0, 30);
+  save("sprintless.recent", state.recent);
+}
+
+// yourChanges is every change in local development that is yours to work
+// on: the ones you picked, the latest first, then the rest of your own.
+function yourChanges(p, changes) {
+  const byId = new Map(changes.map((i) => [i.id, i]));
+  const picked = (state.recent[p.id] || []).map((id) => byId.get(id)).filter(Boolean);
+  return [...picked, ...changes.filter((i) => i.owner === state.user && !picked.includes(i))];
+}
+
+// workOn checks a change out on the machine you are at. The one that was
+// there stays first among your other changes, so the oldest drops out of
+// sight.
+async function workOn(p, id, working) {
+  if (working) remember(p, working.id);
+  remember(p, id);
+  await change("POST", "/checkouts", { machine: machine(), itemId: id });
+}
+
+// openPickChange lists every change in local development, yours and
+// everybody else's, to pick one to work on. Several people can work on the
+// same branch.
+function openPickChange(p, changes, working) {
+  const dialog = document.getElementById("dialog");
+  const search = h("input", { type: "search", class: "change-search", placeholder: "Search changes", "aria-label": "Search changes", oninput: () => draw() });
+  const list = h("div", { class: "pick-changes" });
+  const row = (i) =>
+    h(
+      "button",
+      {
+        type: "button",
+        class: `pick-change${working?.id === i.id ? " current" : ""}`,
+        disabled: !machine() || working?.id === i.id,
+        title: working?.id === i.id ? `${machine()} is working on it` : `Work on ${i.title} on ${machine()}`,
+        onclick: async () => {
+          dialog.close();
+          await workOn(p, i.id, working);
+        },
+      },
+      h("span", { class: "pick-change-title" }, i.title),
+      h("span", { class: "pick-change-meta" }, [i.branch, i.owner, i.ref !== i.branch && i.ref].filter(Boolean).join(" · ")),
+      working?.id === i.id && h("span", { class: "pick-change-now" }, "Working on")
+    );
+  const draw = () => {
+    const q = search.value.trim().toLowerCase();
+    const hit = changes.filter((i) => !q || [i.title, i.branch, i.owner, i.ref].some((x) => (x || "").toLowerCase().includes(q)));
+    const mine = hit.filter((i) => i.owner === state.user);
+    const others = hit.filter((i) => i.owner !== state.user);
+    list.replaceChildren(
+      ...[
+        h("div", { class: "form-label" }, "Your changes"),
+        mine.length ? mine.map(row) : h("p", { class: "form-note" }, q ? "None match." : "You have no changes in development."),
+        h("div", { class: "form-label" }, "Other people's changes"),
+        others.length ? others.map(row) : h("p", { class: "form-note" }, q ? "None match." : "Nobody else has a change in development."),
+      ].flat()
+    );
+  };
+  draw();
+  dialog.classList.remove("wide");
+  dialog.replaceChildren(
+    h(
+      "div",
+      { class: "pick-change-form" },
+      h("h2", {}, "Work on a change"),
+      h(
+        "p",
+        { class: "form-note" },
+        machine()
+          ? `The one you pick is checked out on ${machine()}. Somebody else's change is worked on on its own branch, together with them.`
+          : "Choose the machine you are at under Dev environment first."
+      ),
+      search,
+      list,
+      h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"))
+    )
+  );
+  dialog.showModal();
+  search.focus();
+}
+
+// openDeleteChange asks before a change is thrown away for good. Its branch
+// is deleted on GitHub with it, so the branch's name has to be written out.
+function openDeleteChange(item) {
+  const dialog = document.getElementById("dialog");
+  const error = h("p", { class: "form-error", role: "alert", hidden: true });
+  const submit = h("button", { type: "submit", class: "danger", disabled: true }, "Delete change");
+  const field = h("input", {
+    name: "confirm",
+    autocomplete: "off",
+    spellcheck: "false",
+    placeholder: item.branch,
+    "aria-label": `Write ${item.branch} to delete it`,
+    oninput: (e) => (submit.disabled = e.target.value.trim() !== item.branch),
+  });
+  const el = h(
+    "form",
+    {
+      class: "delete-form",
+      onsubmit: async (e) => {
+        e.preventDefault();
+        if (field.value.trim() !== item.branch) return;
+        submit.disabled = true;
+        try {
+          const updated = await api("DELETE", `/api/projects/${state.projectId}/items/${item.id}`);
+          state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
+          dialog.close();
+          render();
+          toast(`${item.title} is deleted.`);
+        } catch (err) {
+          error.textContent = err.message;
+          error.hidden = false;
+          submit.disabled = false;
+        }
+      },
+    },
+    h("h2", {}, "Delete change"),
+    h("p", { class: "form-note" }, h("b", {}, item.title), ` · ${item.ref}`),
+    h(
+      "p",
+      { class: "form-warning" },
+      `This deletes the branch ${item.branch} on GitHub, with every commit on it, and takes the change out of Sprintless. It cannot be undone.`,
+      item.features.length > 0 && ` ${item.features.map((f) => f.ref).join(" ")} can be taken up by another change afterwards.`
+    ),
+    item.unsynced && h("p", { class: "form-note" }, `${machine() || "The machine"} has work that was never pushed: ${item.unsynced}. It stays on the machine.`),
+    h("label", { class: "form-label" }, "Write ", h("code", {}, item.branch), " to delete it"),
+    field,
+    error,
+    h(
+      "div",
+      { class: "form-buttons" },
+      h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"),
+      submit
+    )
+  );
+  dialog.classList.remove("wide");
+  dialog.replaceChildren(el);
+  if (!dialog.open) dialog.showModal();
+  field.focus();
+}
+
+// othersEl lists your latest changes that this machine is not working on,
+// and a … for the rest. The one in Working on is dragged here to put it
+// down, which leaves the machine on the main branch.
+function othersEl(others, all, more) {
+  const list = h(
+    "div",
+    { class: "gate-items others" },
+    others.map(localChange),
+    !all && h("div", { class: "local-empty" }, "Nothing yet. Start a change."),
+    all > 0 && !others.length && h("div", { class: "local-empty" }, "No other changes."),
+    more
+  );
+  makeDropTarget(
+    list,
+    (drag) => drag.kind === "change" && Boolean(machine()),
+    () => change("POST", "/checkouts", { machine: machine(), itemId: "" })
+  );
+  return list;
+}
+
+// workingEl is where the change this machine is on sits. Another of your
+// changes is dragged in to work on that one instead, and the one that was
+// there goes back among the others.
+function workingEl(working) {
+  const zone = h(
+    "div",
+    { class: `working-on${working ? "" : " idle"}`, title: machine() ? `What ${machine()} has checked out` : null },
+    h("span", { class: "step-label" }, "Working on"),
+    working
+      ? localChange(working)
+      : h("div", { class: "local-empty" }, machine() ? "Drag a change here to start working on it" : "Choose the machine you are at under Dev environment first")
+  );
+  makeDropTarget(
+    zone,
+    (drag) => drag.kind === "local" && Boolean(machine()),
+    (drag) => workOn(project(), drag.id, working)
+  );
+  return zone;
+}
 
 // devEnvPicker chooses the machine the developer is at. Each one has a lamp,
 // which a plain select cannot show.
@@ -524,7 +994,9 @@ function devEnvPicker() {
           render();
         },
       },
-      machine() ? [lamp(machine()), h("span", { class: "dev-env-name" }, machine())] : h("span", { class: "dev-env-name none" }, "No machine connected yet"),
+      machine()
+        ? [lamp(machine()), h("span", { class: "dev-env-name" }, machine())]
+        : h("span", { class: "dev-env-name none" }, myMachines().length ? "Choose your machine" : "No machine connected yet"),
       h("span", { class: "dev-env-chevron", "aria-hidden": "true" }, "▾")
     ),
     devEnvOpen &&
@@ -561,9 +1033,11 @@ function localEl(p, gate, runner, env) {
   // Only a developer has a machine of their own here. Everyone else sees
   // what is being worked on, by whom.
   const developer = can.start();
-  const mine = changes.filter((i) => i.owner === state.user);
   const here = p.checkouts[machine()]; // the change checked out on this machine
-  const working = developer ? mine.find((i) => i.id === here) : null;
+  // Yours, and other people's you picked to work on with them.
+  const mine = yourChanges(p, changes);
+  const working = developer ? changes.find((i) => i.id === here) : null;
+  const rest = mine.filter((i) => i.id !== here);
   // The checks show how the selected change is doing; with none selected,
   // the one being worked on.
   const item = focused ? selected : working;
@@ -575,10 +1049,9 @@ function localEl(p, gate, runner, env) {
   );
   makeDropTarget(
     list,
-    (drag) => can.local() && drag.kind !== "action" && canPlace(gate, runner, drag.kind),
+    (drag) => can.local() && isCheck(drag) && canPlace(gate, runner, drag.kind),
     (drag) => change("POST", "/move", { requirementId: drag.id, gateId: gate.id, runsOn: runner.id })
   );
-  const missing = working ? working.checks.filter((c) => c.status !== "passed").map((c) => c.name) : [];
   const el = h(
     "div",
     { class: `local${focused ? " focus" : ""}`, style: `grid-column: 2; grid-row: ${ENV_ROW} / -1` },
@@ -588,7 +1061,16 @@ function localEl(p, gate, runner, env) {
             "div",
             { class: "local-head" },
             h("h3", { class: "local-title" }, "Development"),
-            h("button", { class: "new-change", onclick: openChangeForm }, "+ New change")
+            h(
+              "button",
+              {
+                class: "new-change",
+                disabled: !machine(),
+                title: machine() ? `Start a change on ${machine()}` : myMachines().length ? "Choose the machine you are at under Dev environment first" : "Connect a machine with the sprintless tool first",
+                onclick: openChangeForm,
+              },
+              "+ New change"
+            )
           ),
           // The machine the developer sits at, and whether its agent answers.
           h(
@@ -596,29 +1078,36 @@ function localEl(p, gate, runner, env) {
             { class: "dev-env" },
             h("span", { class: "step-label", id: "dev-env-label" }, "Dev environment"),
             devEnvPicker(),
-            env?.url && h("span", { class: "env-url" }, env.url),
-            env && secretsButton(env)
+            h("button", { class: "get-cli", onclick: openInstall }, "Get sprintless on your machine"),
+            // What the chosen environment has: its address and its secrets.
+            env &&
+              h(
+                "div",
+                { class: "dev-env-props" },
+                devServerEl(p, env),
+                h("span", { class: "dev-env-prop" }, h("span", { class: "dev-env-prop-name" }, "Secrets"), secretsButton(env))
+              )
           ),
-          h("div", { class: "step-label" }, "Your changes"),
           h(
             "div",
-            { class: "gate-items" },
-            mine.length
-              ? mine.map((i) =>
-                  h(
-                    "div",
-                    { class: `change-row${i.id === here ? " here" : ""}` },
-                    itemEl(i),
-                    i.id === here
-                      ? h("span", { class: "checked-out", title: `Checked out on ${machine()}` }, "Working on")
-                      : h(
-                          "button",
-                          { class: "switch", title: `Check it out on ${machine()}`, onclick: () => change("POST", "/checkouts", { machine: machine(), itemId: i.id }) },
-                          "Switch to"
-                        )
-                  )
-                )
-              : h("div", { class: "local-empty" }, "Nothing yet. Start a change.")
+            { class: "your-changes-head" },
+            h("span", { class: "step-label" }, "Your changes"),
+            h(
+              "button",
+              { type: "button", class: "add-change", title: "Work on another change: one of yours or somebody else's", onclick: () => openPickChange(p, changes, working) },
+              "+ Add"
+            )
+          ),
+          workingEl(working),
+          othersEl(
+            rest.slice(0, SHOWN_CHANGES),
+            mine.length + (working && !mine.includes(working) ? 1 : 0),
+            rest.length > SHOWN_CHANGES &&
+              h(
+                "button",
+                { type: "button", class: "more-changes", title: `${rest.length - SHOWN_CHANGES} more of your changes`, onclick: () => openPickChange(p, changes, working) },
+                "…"
+              )
           ),
         ]
       : [
@@ -626,24 +1115,14 @@ function localEl(p, gate, runner, env) {
           h("div", { class: "gate-items" }, changes.length ? changes.map(itemEl) : h("div", { class: "local-empty" }, "Nobody is working on a change right now.")),
         ],
     // The checks are shown to those who run them and those who set them up.
-    can.local() && [h("div", { class: "step-label" }, "Checks before a pull request"), list],
-    developer && [
-      h(
-        "button",
-        {
-          class: "open-pr",
-          disabled: !working || missing.length > 0,
-          title: !working
-            ? `No change is checked out on ${machine()}`
-            : missing.length
-              ? `Not passed yet: ${missing.join(", ")}`
-              : `Open a pull request for ${working.title}`,
-          onclick: () => openPullRequestForm(working),
-        },
-        "Open pull request"
-      ),
-      h("button", { class: "get-cli", onclick: openInstall }, "Get sprintless on your machine"),
-    ]
+    can.local() && [h("div", { class: "step-label" }, words("Checks before a pull request")), list],
+    developer && h("div", { class: "local-next" }, words("When the checks have passed, drag the change onto Submit pull request →"))
+  );
+  // A submitted change is put back here to be worked on before it is submitted again.
+  makeDropTarget(
+    el,
+    (drag) => drag.kind === "submitted",
+    (drag) => change("POST", `/items/${drag.id}/back`)
   );
   el.dataset.step = "local";
   el.dataset.name = developer ? "Development" : "In development";
@@ -672,7 +1151,9 @@ function gateEls(gate, column, p) {
   const last = p.runners.findLastIndex((runner) => canRun(gate, runner));
   const lowered = first > 0;
 
-  // The head holds what is waiting at the gate right now.
+  // A change is drawn at the check it has got to. The head only holds what
+  // is at none: one that has passed them all and has not moved on.
+  const places = waiting.map((i) => ({ i, ...placeOf(p, i) }));
   const head = h(
     "div",
     { class: "gate-head", style: lowered ? null : at(column, HEAD_ROW) },
@@ -682,29 +1163,7 @@ function gateEls(gate, column, p) {
     h(
       "div",
       { class: "gate-items" },
-      waiting.map((i) =>
-        i.draft && (i.owner === state.user ? can.start() : state.me.admin)
-          ? h(
-              "div",
-              { class: "change-ready" },
-              itemEl(i),
-              // Under the change, since what happens next is further down: the
-              // gate's checks. The change is selected so they show how it does.
-              h(
-                "button",
-                {
-                  class: "switch",
-                  title: "Make it a pull request on GitHub, and let it be merged when the gate is met",
-                  onclick: () => {
-                    state.itemId = i.id;
-                    change("POST", `/items/${i.id}/ready`);
-                  },
-                },
-                "Mark ready ↓"
-              )
-            )
-          : itemEl(i)
-      )
+      places.filter((x) => !x.check && !x.env).map((x) => (mayReady(x.i) ? h("div", { class: "env-draft" }, itemEl(x.i), readyButton(x.i)) : itemEl(x.i)))
     )
   );
 
@@ -722,12 +1181,14 @@ function gateEls(gate, column, p) {
         "aria-disabled": usable ? null : "true",
       },
       lowered && i === first && head,
-      requirements.filter((r) => r.runsOn === runner.id).map((r) => card(r, checks[r.id]))
+      requirements
+        .filter((r) => r.runsOn === runner.id)
+        .map((r) => [card(r, checks[r.id]), places.filter((x) => x.check?.requirementId === r.id).map((x) => h("div", { class: "at-check" }, itemEl(x.i, x.check)))])
     );
     if (usable) {
       makeDropTarget(
         cell,
-        (drag) => can.pipeline() && drag.kind !== "action" && canPlace(gate, runner, drag.kind),
+        (drag) => can.pipeline() && isCheck(drag) && canPlace(gate, runner, drag.kind),
         (drag) => change("POST", "/move", { requirementId: drag.id, gateId: gate.id, runsOn: runner.id })
       );
     }
@@ -813,33 +1274,14 @@ function renderPipeline(whole) {
     return tracks.length + 1;
   });
 
-  // Where the selected change can be seen: the environment the gate it waits
-  // at tests against. A gate with nothing deployed before it says so.
-  const chosen = p.items.find((it) => it.id === state.itemId);
-  const chosenGate = chosen && columns.find((s) => s.kind === "gate" && s.id === chosen.gateId);
-  const chosenEnv =
-    chosenGate &&
-    before(
-      p,
-      chosenGate,
-      (s) => s.kind === "environment",
-      (s) => s.from
-    );
+  // The drafts that stay in an environment until they are marked ready.
+  const staying = p.items.map((it) => ({ it, ...placeOf(p, it) })).filter((x) => x.env);
 
   columns.forEach((step, i) => {
     const column = columnOf[i];
     const els = step.kind === "gate" ? gateEls(step, column, p) : actionEls(step, column, p);
     const env = step.to && p.steps.find((s) => s.kind === "environment" && s.id === step.to);
-    if (env) els.push(environmentEl(env, column, env === chosenEnv && chosen));
-    if (step === chosenGate && !chosenEnv)
-      els.push(
-        h(
-          "div",
-          { class: "env shows env-note", style: at(column, ENV_ROW) },
-          h("span", { class: "env-shows" }, `No preview of ${chosen.title}`),
-          h("span", { class: "env-url" }, "Nothing deploys a change before this gate, so there is nowhere to open it yet.")
-        )
-      );
+    if (env) els.push(environmentEl(env, column, staying.filter((x) => x.env === env).map((x) => x.it)));
     // The scroll bar draws a small copy of every step from these.
     for (const el of els) {
       if (el.matches(".gate-frame, .action, .env")) {
@@ -866,7 +1308,7 @@ function renderPipeline(whole) {
   // The last track takes whatever room is left, and at least what the last
   // environment needs to reach past its action.
   pipeline.style.gridTemplateColumns = `190px ${tracks.join(" ")} minmax(64px, 1fr)`;
-  pipeline.style.gridTemplateRows = `auto 34px auto repeat(${p.runners.length}, auto)`;
+  pipeline.style.gridTemplateRows = `max-content 34px auto repeat(${p.runners.length}, auto)`;
   pipeline.replaceChildren(...parts, ...front);
   pipeline.scrollLeft = scroll;
   drawMinimap();
@@ -909,7 +1351,7 @@ function catalogRow(p, test) {
   return h(
     "div",
     { class: "catalog-row" },
-    h("b", { class: `card-kind ${test.kind}`, title: KIND_TITLE[test.kind] }, KIND_MARK[test.kind]),
+    h("b", { class: `card-kind ${test.kind}`, title: KIND_TITLE[test.kind] }, kindIcon(test.kind)),
     h(
       "div",
       { class: "catalog-what" },
@@ -1172,7 +1614,13 @@ function boardEl(p) {
     return h(
       "section",
       { class: "board-column" },
-      h("h2", {}, label, h("span", { class: "board-count" }, String(here.length))),
+      h(
+        "h2",
+        {},
+        label,
+        h("span", { class: "board-count" }, String(here.length)),
+        id === "backlog" && h("button", { type: "button", class: "board-add", title: "Add a requirement to the backlog", "aria-label": "Add a requirement to the backlog", onclick: () => openRequirementForm() }, "+")
+      ),
       sortableList(
         h(
           "div",
@@ -1214,7 +1662,6 @@ const REQUIREMENT_VIEWS = { epics: "Epic view", board: "Board view" };
 
 function renderRequirements(p) {
   const board = state.requirementView === "board";
-  document.getElementById("new-requirement").onclick = () => openRequirementForm();
   fill(
     document.getElementById("requirement-views"),
     Object.entries(REQUIREMENT_VIEWS).map(([id, label]) =>
@@ -1233,7 +1680,7 @@ function renderRequirements(p) {
     )
   );
   document.getElementById("requirements-hint").textContent = board
-    ? "In progress while a change is developed, in review from the pull request on, done when the issue is closed. Drag up or down to put the most pressing first."
+    ? words("In progress while a change is developed, in review from the pull request on, done when the issue is closed. Drag up or down to put the most pressing first.")
     : "Epics and their features: the issues and sub-issues of the project's repository on GitHub.";
   const epics = document.getElementById("epics");
   const boardBox = document.getElementById("board");
@@ -1390,8 +1837,8 @@ function closeTab(id) {
   else renderTop();
 }
 
-// The top bar: the projects you have open, each as a tab, the way to open
-// another, and who you are.
+// The top bar: the front page and the projects you have open, each as a tab,
+// the way to open another, and who you are.
 function renderTop() {
   const known = visible();
   const open = state.open.filter((id) => known.some((p) => p.id === id));
@@ -1401,8 +1848,15 @@ function renderTop() {
     state.open = open;
     save("sprintless.open", open);
   }
+  // The front page always has the first tab, and it cannot be closed.
+  const home = !state.page && !state.projectId;
   fill(
     document.getElementById("projects"),
+    h(
+      "div",
+      { class: "project-tab project-tab-home", "aria-current": String(home) },
+      h("button", { class: "project-tab-name", title: "Your tasks and all projects", onclick: () => home || go(null) }, "Home")
+    ),
     open.map((id) => {
       const p = known.find((x) => x.id === id);
       const current = id === state.projectId;
@@ -1437,7 +1891,7 @@ function renderTop() {
 // you can open, with the change it is for.
 const myTasks = () =>
   visible().flatMap((p) =>
-    p.items.flatMap((i) => i.checks.filter((c) => c.kind === "approval" && c.status !== "passed" && mayApprove(c)).map((c) => ({ p, i, c })))
+    p.items.flatMap((i) => i.checks.filter((c) => c.kind === "approval" && c.status !== "passed" && !c.later && mayApprove(c)).map((c) => ({ p, i, c })))
   );
 
 // taskEl draws one of them: the change, where it waits and the way to approve it.
@@ -1469,7 +1923,7 @@ function taskEl({ p, i, c }) {
     h(
       "button",
       { class: "my-task-open", title: "Show it in the pipeline", onclick: () => go(p.id, "pipeline", i.id) },
-      h("span", { class: "my-task-title" }, h("b", { class: "card-kind approval" }, KIND_MARK.approval), i.title, h("span", { class: "item-ref" }, i.ref)),
+      h("span", { class: "my-task-title" }, h("b", { class: "card-kind approval" }, kindIcon("approval")), i.title, h("span", { class: "item-ref" }, i.ref)),
       h("span", { class: "muted" }, [p.name, gate?.name, i.owner && `by ${i.owner}`].filter(Boolean).join(" · ")),
       i.about && h("span", { class: "my-task-about" }, i.about),
       h(
@@ -1598,6 +2052,7 @@ async function start() {
     [state.projects, state.people, info] = await Promise.all([api("GET", "/api/projects"), api("GET", "/api/people"), api("GET", "/api/info")]);
     // On a real GitHub organization nothing is made up.
     state.demo = info.demo;
+    state.copiesSecrets = info.copiesSecrets;
     document.querySelector(".demo").hidden = !info.demo;
     state.user = state.me.login ? state.me.name : (state.people[0]?.name ?? null);
     // You always arrive at the front page, unless the address names a project.
@@ -1993,6 +2448,7 @@ function openAddProject() {
 let settings = null; // what the server says is set, asked for when the page opens
 let backups = null; // the backups of the repositories, asked for when the page opens
 let backupTimer; // asks again while a backup is being made
+let netlifyDomains = {}; // the domains of each account on Netlify, asked for when the page shows the account
 const openBackups = new Set(); // the days whose repositories are shown
 
 // size is a number of bytes in words: 3.4 MB.
@@ -2142,6 +2598,19 @@ async function renderAdministration() {
     }
     render();
   };
+  // What a request for change is called. Saved, it is asked for again with
+  // the projects, so what is on the page says the new name.
+  const termInput = h("input", { name: "term", value: settings.changeTerm ?? term(), placeholder: "change request", autocomplete: "off", "aria-label": "What a request for change is called" });
+  const saveTerm = async (value) => {
+    try {
+      settings = await api("PUT", "/api/settings/change-term", { term: value });
+      state.me = await api("GET", "/api/me");
+      state.projects = await api("GET", "/api/projects");
+    } catch (err) {
+      toast(err.message);
+    }
+    render();
+  };
   const netlifyName = h("input", { name: "name", placeholder: "Name, such as Acme", autocomplete: "off", required: true });
   const netlifyToken = h("input", { type: "password", name: "token", placeholder: "Personal access token", autocomplete: "off", required: true });
   const netlifyAdd = h("button", { type: "submit", class: "primary" }, "Add");
@@ -2153,6 +2622,43 @@ async function renderAdministration() {
       toast(err.message);
     }
     render();
+  };
+  // The domains of an account on Netlify, each with a switch for whether
+  // sites of their own may get an address under it, below one for all of them.
+  const toggle = (label, on, change, off) =>
+    h("label", { class: "toggle" }, h("input", { type: "checkbox", role: "switch", checked: on, disabled: off, onchange: (e) => change(e.target.checked) }), h("span", {}, label));
+  const askDomains = async (a) => {
+    netlifyDomains[a.id] = { asking: true };
+    try {
+      netlifyDomains[a.id] = { list: await api("GET", `/api/settings/netlify/${encodeURIComponent(a.id)}/domains`) };
+    } catch (err) {
+      netlifyDomains[a.id] = { error: err.message };
+    }
+    if (state.page === "administration" && !document.getElementById("dialog").open) render();
+  };
+  const domainsEl = (a) => {
+    const at = `/${encodeURIComponent(a.id)}`;
+    const got = netlifyDomains[a.id];
+    if (!got) askDomains(a);
+    return h(
+      "div",
+      { class: "netlify-domains" },
+      h("div", { class: "form-label" }, "Domains for sites of their own"),
+      h("p", { class: "hint" }, "A new Netlify site can get an address under the domains that are switched on, such as shop.example.com. Sites that have an address under one that is switched off keep it."),
+      toggle("All domains on this Netlify", a.allDomains, (on) => setNetlify("PUT", `${at}/all-domains`, { all: on })),
+      got?.error && h("p", { class: "form-error" }, got.error, " ", h("button", { type: "button", class: "switch", onclick: () => askDomains(a) }, "Try again")),
+      got?.list &&
+        (got.list.length
+          ? h(
+              "div",
+              { class: "domain-list" },
+              got.list.map((d) =>
+                toggle(d.name, a.allDomains || a.domains.includes(d.name), (on) => setNetlify("PUT", `${at}/domains/${encodeURIComponent(d.name)}`, { allowed: on }), a.allDomains)
+              )
+            )
+          : h("p", { class: "hint" }, "No domain has its DNS on Netlify in this account.")),
+      (!got || got.asking) && h("p", { class: "hint" }, "Asking Netlify for the domains…")
+    );
   };
   page.replaceChildren(
     h("div", { class: "section-head" }, h("h1", {}, "Administration")),
@@ -2168,7 +2674,7 @@ async function renderAdministration() {
           "tr",
           {},
           h("th", {}, "Person"),
-          h("th", { title: "Starts changes and opens pull requests" }, "Developer"),
+          h("th", { title: words("Starts changes and opens pull requests") }, "Developer"),
           h("th", { title: "Changes the pipeline and where things run" }, "DevOps"),
           h("th", { title: "Approves what waits at a gate" }, "Product owner"),
           h("th", { title: "Adds projects, hands out roles, sets keys" }, "Administrator")
@@ -2180,6 +2686,23 @@ async function renderAdministration() {
         state.people.map((person) => h("tr", {}, h("td", {}, person.name), Object.keys(ROLES).map((id) => box(person, id)), box(person, "admin")))
       )
     ),
+    h("h2", {}, "Semantics"),
+    h("p", { class: "hint" }, "The words Sprintless uses, on these pages and in the sprintless tool in the terminal."),
+    h(
+      "form",
+      {
+        class: "key-form",
+        onsubmit: (e) => {
+          e.preventDefault();
+          saveTerm(termInput.value);
+        },
+      },
+      h("label", { for: "change-term" }, "What should we call a request for change?"),
+      Object.assign(termInput, { id: "change-term" }),
+      h("button", { type: "submit", class: "primary" }, "Save"),
+      settings.changeTerm !== "change request" && h("button", { type: "button", onclick: () => saveTerm("") }, "Back to change request")
+    ),
+    h("p", { class: "hint" }, "GitHub calls it a pull request. Write it in small letters as it reads in a sentence, such as change request or merge request."),
     h("h2", {}, "Anthropic API key"),
     h("p", { class: "hint" }, "For AI reviews and agents that run on this server. Nothing uses it yet. It is kept on the server and never shown again."),
     h(
@@ -2200,54 +2723,21 @@ async function renderAdministration() {
     h(
       "p",
       { class: "hint" },
-      "An account on Netlify, for environments that are a site there: a site of its own at an address under one of the domains you add below, or a subsite, which Sprintless makes a site for and has another site hand a path over to. The token is made on Netlify under User settings, Applications, Personal access tokens. It is kept on the server and never shown again."
+      "An account on Netlify, for environments that are a site there: a site of its own at an address under one of the domains you switch on below, or a subsite, which Sprintless makes a site for and has another site hand a path over to. The token is made on Netlify under User settings, Applications, Personal access tokens. It is kept on the server and never shown again."
     ),
-    ...(settings.netlify ?? []).map((a) => {
-      const at = `/${encodeURIComponent(a.id)}`;
-      const domain = h("input", { name: "domain", placeholder: "example.com", autocomplete: "off", required: true, "aria-label": `A domain in ${a.name}` });
-      return h(
+    ...(settings.netlify ?? []).map((a) =>
+      h(
         "div",
         { class: "netlify-account" },
         h(
           "div",
           { class: "key-form" },
           h("span", { class: "key-state set" }, `${a.name}, with a token ending in ${a.ending || "…"}`),
-          h("button", { type: "button", onclick: () => setNetlify("DELETE", at) }, "Remove")
+          h("button", { type: "button", onclick: () => setNetlify("DELETE", `/${encodeURIComponent(a.id)}`) }, "Remove")
         ),
-        h(
-          "div",
-          { class: "netlify-domains" },
-          h("div", { class: "form-label" }, "Domains for sites of their own"),
-          h(
-            "p",
-            { class: "hint" },
-            a.domains.length
-              ? "A new Netlify site can get an address under one of these, such as shop.example.com."
-              : "None yet, so nobody can add a Netlify site in this account. Add the domains that sites may get an address under, such as shop.example.com."
-          ),
-          a.domains.map((d) =>
-            h(
-              "div",
-              { class: "key-form" },
-              h("span", { class: "key-state" }, d),
-              h("button", { type: "button", title: "Sites that have an address under it keep it", onclick: () => setNetlify("DELETE", `${at}/domains/${encodeURIComponent(d)}`) }, "Remove")
-            )
-          ),
-          h(
-            "form",
-            {
-              class: "key-form",
-              onsubmit: (e) => {
-                e.preventDefault();
-                setNetlify("POST", `${at}/domains`, { domain: domain.value });
-              },
-            },
-            domain,
-            h("button", { type: "submit" }, "Add domain")
-          )
-        )
-      );
-    }),
+        domainsEl(a)
+      )
+    ),
     state.demo
       ? h("p", { class: "hint" }, "Made-up projects are not hosted anywhere, so there is nothing to add here.")
       : h(
@@ -2282,7 +2772,7 @@ addEventListener("popstate", () => {
 
 makeDropTarget(
   document.getElementById("tray-wrap"),
-  (drag) => drag.kind !== "action",
+  (drag) => isCheck(drag),
   (drag) => change("POST", "/move", { requirementId: drag.id, gateId: "" })
 );
 
@@ -2345,7 +2835,7 @@ async function openTemplateUpdate(p) {
         )
       : h("p", { class: "form-note" }, "None of its files hold anything new."),
     count("take") > 0 &&
-      h("p", { class: "form-note" }, "The change gets a branch with one commit that brings over the files that can be. It then goes through the pipeline like any other change: check it out, let the tests run and open the pull request."),
+      h("p", { class: "form-note" }, words("The change gets a branch with one commit that brings over the files that can be. It then goes through the pipeline like any other change: check it out, let the tests run and open the pull request.")),
     count("yours") > 0 &&
       h("p", { class: "form-note" }, `${count("yours") === 1 ? "One file is" : `${count("yours")} files are`} left as you have ${count("yours") === 1 ? "it" : "them"}, because this project has changed ${count("yours") === 1 ? "it" : "them"} too. Bring ${count("yours") === 1 ? "that" : "those"} over by hand if you want ${count("yours") === 1 ? "it" : "them"}.`),
     error,
@@ -2376,7 +2866,7 @@ const ranOn = (run) => [run.commit && run.commit.slice(0, 7), run.machine || run
 async function openRuns(req) {
   const dialog = document.getElementById("dialog");
   const projectId = state.projectId;
-  const heading = (...more) => h("h2", {}, h("b", { class: `card-kind ${req.kind}` }, KIND_MARK[req.kind]), req.kind === "suite" && !req.catalog ? `make test-${req.name}` : req.name, more);
+  const heading = (...more) => h("h2", {}, h("b", { class: `card-kind ${req.kind}` }, kindIcon(req.kind)), req.kind === "suite" && !req.catalog ? `make test-${req.name}` : req.name, more);
   const close = () => h("button", { type: "button", onclick: () => dialog.close() }, "Close");
 
   const list = async () => {
@@ -2514,7 +3004,7 @@ function openForm(kind, existing) {
         }
       },
     },
-    h("h2", {}, h("b", { class: `card-kind ${kind}` }, KIND_MARK[kind]), existing ? existing.name : form.title),
+    h("h2", {}, h("b", { class: `card-kind ${kind}` }, kindIcon(kind)), existing ? existing.name : form.title),
     !existing &&
       form.fields.map((f) =>
         h(
@@ -2559,7 +3049,7 @@ const ENVIRONMENT_KINDS = [
   {
     id: "netlify-site",
     title: "Netlify site",
-    text: "A site of its own on Netlify, at an address of its own under a domain an administrator has added, such as shop.example.com. Sprintless makes the site and points the address at it. Other environments can be subsites of it.",
+    text: "A site of its own on Netlify, at an address of its own under a domain an administrator has switched on, such as shop.example.com. Sprintless makes the site and points the address at it. Other environments can be subsites of it.",
   },
   {
     id: "netlify-subsite",
@@ -2601,17 +3091,47 @@ async function openEnvironmentForm(step) {
   const kindOf = () => ENVIRONMENT_KINDS.find((k) => k.id === kind);
 
   const name = h("input", { name: "name", value: step?.name, placeholder: "Production", required: true, autocomplete: "off" });
-  const branch = h("input", {
-    name: "branch",
-    value: step?.branch,
-    disabled: editing,
-    placeholder: "release",
-    required: true,
-    autocomplete: "off",
-    maxlength: 100,
-    pattern: "[A-Za-z0-9][A-Za-z0-9._\\-]*",
-  });
+  // The branch it is deployed from: one the repository has, or a new one
+  // made from the main branch. Once it is added, it stays.
+  const branch = editing ? h("input", { name: "branch", value: step.branch, disabled: true }) : h("select", { name: "branch", required: true });
   const branchHelp = h("small", {});
+  const NEW_BRANCH = "\u0000new";
+  let chosenBranch = "";
+  let branchesAsked = false;
+  const drawBranches = (found, pick = chosenBranch) => {
+    fill(
+      branch,
+      h("option", { value: "" }, found.branches.length ? "Choose a branch" : "The repository has only its main branch"),
+      found.branches.map((n) => h("option", { value: n, disabled: Boolean(found.taken[n]) }, found.taken[n] ? `${n} · used by ${found.taken[n]}` : n)),
+      h("option", { value: NEW_BRANCH }, "+ Create new branch…")
+    );
+    branch.value = found.branches.includes(pick) && !found.taken[pick] ? pick : "";
+    chosenBranch = branch.value;
+    branch.disabled = false;
+  };
+  const askBranches = async () => {
+    if (editing || branchesAsked) return;
+    branchesAsked = true;
+    fill(branch, h("option", { value: "" }, "Reading the branches…"));
+    branch.disabled = true;
+    try {
+      drawBranches(await api("GET", `/api/projects/${p.id}/branches`));
+    } catch (err) {
+      branchesAsked = false;
+      // A new one can still be made.
+      fill(branch, h("option", { value: "" }, err.message), h("option", { value: NEW_BRANCH }, "+ Create new branch…"));
+      branch.disabled = false;
+    }
+  };
+  if (!editing)
+    branch.addEventListener("change", () => {
+      if (branch.value !== NEW_BRANCH) {
+        chosenBranch = branch.value;
+        return;
+      }
+      branch.value = chosenBranch;
+      openNewBranch(p, (found, made) => drawBranches(found, made));
+    });
   const url = h("input", { name: "url", value: step && !step.subsite && !step.site ? step.url : null, placeholder: "webshop.netlify.app", autocomplete: "off" });
   const account = h("select", { name: "netlify" }, accounts.map((a) => h("option", { value: a.id }, a.name)));
 
@@ -2644,7 +3164,7 @@ async function openEnvironmentForm(step) {
   const domain = h("select", { name: "domain", required: true });
   const taken = h("small", { class: "form-error", hidden: true });
   let domains = [];
-  const noDomains = h("small", { class: "form-error", hidden: true }, "An administrator adds the domains that sites can get an address under, on the administration page under Netlify.");
+  const noDomains = h("small", { class: "form-error", hidden: true }, "An administrator switches on the domains that sites can get an address under, on the administration page under Netlify.");
   const checkTaken = () => {
     const address = `${subdomain.value}.${domain.value}`;
     const used = Boolean(subdomain.value) && domains.some((d) => d.name === domain.value && d.taken.includes(address));
@@ -2694,7 +3214,7 @@ async function openEnvironmentForm(step) {
     if (kind === "netlify-site") {
       ask(domain, "domains", (found) => {
         domains = found;
-        fill(domain, found.length ? found.map((d) => h("option", { value: d.name }, d.name)) : h("option", { value: "" }, "No domain is added for sites here"));
+        fill(domain, found.length ? found.map((d) => h("option", { value: d.name }, d.name)) : h("option", { value: "" }, "No domain is switched on for sites here"));
         noDomains.hidden = found.length > 0;
         checkTaken();
       });
@@ -2726,7 +3246,7 @@ async function openEnvironmentForm(step) {
             h("span", { class: "address-pick" }, subdomain, h("b", { "aria-hidden": "true" }, "."), domain),
             taken,
             noDomains,
-            h("small", {}, "A name of your choice under one of the domains an administrator has added. It can have dots in it, as test1.staging. Sprintless makes the site there, points the address at it and asks for its certificate.")
+            h("small", {}, "A name of your choice under one of the domains an administrator has switched on. It can have dots in it, as test1.staging. Sprintless makes the site there, points the address at it and asks for its certificate.")
           ),
       !editing &&
         h(
@@ -2792,9 +3312,10 @@ async function openEnvironmentForm(step) {
     checkHost();
     for (const [id, el] of Object.entries(fields)) el.hidden = el.disabled = id !== kind;
     accountField.hidden = !onNetlify() || accounts.length < 2;
+    askBranches();
     branchHelp.textContent = editing
       ? "The branch it is deployed from."
-      : "Made on GitHub from the main branch, unless it is there already. " +
+      : "One the repository has, or a new one made from the main branch. " +
         (kind === "branch" ? "Set it as the branch to deploy where the site is hosted." : kind === "netlify-subsite" ? "The subsite is deployed from it." : "The site is deployed from it.");
     askNetlify();
     name.focus();
@@ -2858,18 +3379,26 @@ async function openEnvironmentForm(step) {
 // ---- Secrets ----
 
 // grantPicker is the roles and the people of a project as boxes to tick.
+// Administrators always may, so they are ticked and cannot be taken off.
 function grantPicker(p, label, chosen) {
-  const people = state.people.map((x) => x.name).filter((name) => p.members.includes(name) && name !== p.creator);
+  const admins = new Set(state.people.filter((x) => x.admin).map((x) => x.name));
+  const people = state.people.map((x) => x.name).filter((name) => p.members.includes(name) && name !== p.creator && !admins.has(name));
   const has = (g) => chosen.some((c) => (c.role ?? "") === (g.role ?? "") && (c.user ?? "") === (g.user ?? ""));
   const box = (g, text) => h("label", { class: "grant" }, h("input", { type: "checkbox", checked: has(g) ? "" : null, "data-grant": JSON.stringify(g) }), text);
   const el = h(
     "fieldset",
     { class: "grants" },
     h("legend", {}, label),
+    h(
+      "label",
+      { class: "grant always", title: "An administrator always may see and change the secrets" },
+      h("input", { type: "checkbox", checked: "", disabled: "" }),
+      admins.size ? `Administrators: ${[...admins].join(", ")}` : "Administrators"
+    ),
     Object.entries(ROLES).map(([id, name]) => box({ role: id }, `Everyone who is ${name}`)),
     people.map((name) => box({ user: name }, name))
   );
-  el.read = () => [...el.querySelectorAll("input:checked")].map((i) => JSON.parse(i.dataset.grant));
+  el.read = () => [...el.querySelectorAll("input:checked:not(:disabled)")].map((i) => JSON.parse(i.dataset.grant));
   return el;
 }
 
@@ -2926,7 +3455,8 @@ async function openSecrets(step) {
   const viewers = grant && grantPicker(p, "May see them", access.view);
   const editors = grant && grantPicker(p, "May see and change them", access.edit);
   // GitHub can be given a copy, for what runs there. Not of local development.
-  const github = grant && !local && !state.demo && h("input", { type: "checkbox", checked: access.github ? "" : null });
+  // Where a Gitea stands in for GitHub, there is nowhere to copy them to.
+  const github = grant && !local && state.copiesSecrets && h("input", { type: "checkbox", checked: access.github ? "" : null });
 
   const el = h(
     "form",
@@ -2951,6 +3481,13 @@ async function openSecrets(step) {
           if (updated) state.projects = state.projects.map((x) => (x.id === updated.id ? updated : x));
           dialog.close();
           render();
+          // Whoever may now add secrets, and has none to look at yet, goes
+          // straight on to adding them.
+          const now = project();
+          if (now && maySecrets(now, step.id, true) && (!edit || !now.secretVersions[step.id])) {
+            await openSecrets(step);
+            dialog.querySelector(".secret-name:not([disabled])")?.focus();
+          }
         } catch (err) {
           error.textContent = err.message;
           error.hidden = false;
@@ -2977,6 +3514,7 @@ async function openSecrets(step) {
             names.length > 0 && h("a", { href: `${base}/env`, download: `${step.id}.env`, title: "What is saved, as a .env file" }, "Download .env")
           ),
           !edit && h("p", { class: "form-note" }, "You may see these, not change them."),
+          edit && !names.length && h("p", { class: "form-note" }, "There are none yet. Add the first one above, or paste the lines of a .env file into a name."),
         ]
       : h("p", { class: "form-note" }, "You decide who may see these, but are not one of them yourself. Tick yourself below to see them."),
     grant && [
@@ -3229,6 +3767,264 @@ function openChangeForm() {
   dialog.showModal();
 }
 
+// openNewBranch asks what a new branch is to be called, makes it in the
+// repository from the main branch, and hands the branches there are, with
+// the new one, to made. It opens on top of the window that asked for it.
+function openNewBranch(p, made) {
+  const sub = h("dialog", { class: "dialog sub-dialog" });
+  const name = h("input", { name: "name", placeholder: "release", required: true, autocomplete: "off", maxlength: 100, pattern: "[A-Za-z0-9][A-Za-z0-9._\\-]*" });
+  const error = h("p", { class: "form-error", role: "alert", hidden: true });
+  const submit = h("button", { type: "submit", class: "primary" }, "Create branch");
+  const form = h(
+    "form",
+    {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        submit.disabled = true;
+        submit.textContent = "Creating…";
+        error.hidden = true;
+        try {
+          const found = await api("POST", `/api/projects/${p.id}/branches`, { name: name.value.trim() });
+          made(found, name.value.trim());
+          sub.close();
+        } catch (err) {
+          error.textContent = err.message;
+          error.hidden = false;
+          submit.disabled = false;
+          submit.textContent = "Create branch";
+        }
+      },
+    },
+    h("h2", {}, "New branch"),
+    h(
+      "label",
+      {},
+      h("span", {}, "Name"),
+      name,
+      h("small", {}, `Made in ${p.repo} from the main branch, as it is now. Letters, digits, dots, hyphens and underscores.`)
+    ),
+    error,
+    h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: () => sub.close() }, "Cancel"), submit)
+  );
+  sub.append(form);
+  sub.addEventListener("close", () => sub.remove());
+  document.body.append(sub);
+  sub.showModal();
+  name.focus();
+}
+
+// openChange shows one change as it is: what it is, where it has got to, and
+// its journey: every gate it has been through and the one it is at, with how
+// each check went. A check opens on what it printed.
+async function openChange(id) {
+  const dialog = document.getElementById("dialog");
+  const projectId = state.projectId;
+  const p = project();
+  const item = p.items.find((i) => i.id === id);
+  if (!item) return;
+  state.itemId = id;
+  render();
+  // The runs that are kept of it, the newest of each check first.
+  const latest = new Map();
+  try {
+    for (const run of await api("GET", `/api/projects/${projectId}/items/${encodeURIComponent(id)}/runs`)) {
+      if (!latest.has(run.requirementId)) latest.set(run.requirementId, run);
+    }
+  } catch (err) {
+    // The journey is still worth showing without them.
+  }
+  const close = () => dialog.close();
+  // A change of yours still in development can be submitted or deleted from here.
+  const local = item.kind === "branch" && item.owner === state.user;
+  const unpassed = (item.checks || []).filter((c) => c.status !== "passed").map((c) => c.name);
+
+  const checkRow = (c, live) => {
+    const run = latest.get(c.requirementId);
+    const more = h("div", { class: "journey-more", hidden: true });
+    let loaded = false;
+    const open = async () => {
+      more.hidden = !more.hidden;
+      row.setAttribute("aria-expanded", String(!more.hidden));
+      if (loaded || more.hidden) return;
+      loaded = true;
+      let full = null;
+      if (run) {
+        try {
+          full = await api("GET", `/api/projects/${projectId}/runs/${run.id}`);
+        } catch (err) {
+          full = null;
+        }
+      }
+      const facts = full
+        ? [
+            ["How it went", full.summary],
+            ["Commit", full.commit],
+            ["Ran on", [full.machine, full.runsOn].filter(Boolean).join(", ")],
+            ["Started by", full.by],
+            ["When", new Date(full.at).toLocaleString()],
+          ]
+        : [["How it went", c.summary]];
+      const log = full?.log || c.log;
+      fill(
+        more,
+        h(
+          "dl",
+          { class: "run-facts" },
+          facts.filter(([, value]) => value).map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)])
+        ),
+        log
+          ? h("pre", { class: "run-log", tabindex: "0" }, log)
+          : h(
+              "p",
+              { class: "form-note" },
+              c.kind === "approval"
+                ? c.status === "passed"
+                  ? "It was approved."
+                  : `It waits for ${c.user || ROLES[c.role] || "an approval"}.`
+                : c.status === "waiting"
+                  ? "It has not run yet."
+                  : c.status === "running"
+                    ? "It is running now."
+                    : "Nothing it printed has been kept. Runs on GitHub are kept by GitHub."
+            )
+      );
+    };
+    const row = h(
+      "button",
+      { type: "button", class: "run-row journey-row", "aria-expanded": "false", onclick: open },
+      pill(c.status, STATUS_LABEL[c.status]),
+      h("span", { class: "pick-name" }, h("b", { class: `card-kind ${c.kind}` }, kindIcon(c.kind)), " ", c.name),
+      h("span", { class: "run-when", title: run ? new Date(run.at).toLocaleString() : null }, run ? ago(run.at) : ""),
+      h("span", { class: "pick-about" }, c.summary || (run ? ranOn(run) : ""))
+    );
+    // What went wrong is what there is to see when a check failed.
+    if (live && c.status === "failed") open();
+    return [
+      row,
+      live &&
+        c.kind === "approval" &&
+        c.status === "waiting" &&
+        !c.later &&
+        mayApprove(c) &&
+        h(
+          "div",
+          { class: "journey-act" },
+          h(
+            "button",
+            {
+              type: "button",
+              class: "approve",
+              onclick: async () => {
+                await change("POST", `/items/${id}/approvals`, { requirementId: c.requirementId });
+                openChange(id);
+              },
+            },
+            "Approve"
+          )
+        ),
+      more,
+    ];
+  };
+  const stage = (title, when, checks, live) =>
+    h(
+      "section",
+      { class: `journey-stage${live ? " now" : ""}` },
+      h("h3", {}, title, when && h("span", { class: "run-when", title: new Date(when).toLocaleString() }, ago(when))),
+      checks.length ? h("div", { class: "run-list" }, checks.map((c) => checkRow(c, live))) : h("p", { class: "form-note" }, "This gate asks for nothing.")
+    );
+
+  const where = placeOf(p, item);
+  const now = !where.gate
+    ? "Through the whole pipeline."
+    : where.gate.local
+      ? `On ${item.owner}'s machine, in development.`
+      : where.env
+        ? [`In ${where.env.name}, until it is marked ready. `, where.env.url ? h("a", { href: link(where.env.url), target: "_blank", rel: "noopener" }, `${where.env.url} ↗`) : "It has no address to open yet."]
+        : where.check
+          ? `At ${where.gate.name}: ${where.check.status === "failed" ? "failed" : where.check.status === "running" ? "running" : "waiting for"} ${where.check.name}.`
+          : `At ${where.gate.name}.`;
+
+  const el = h(
+    "div",
+    { class: "runs change-view" },
+    h("h2", {}, item.title, h("span", { class: "item-ref" }, item.ref), item.draft && h("span", { class: "draft-mark" }, "Draft"), pill(item.state, STATE_LABEL[item.state])),
+    h(
+      "dl",
+      { class: "run-facts" },
+      [
+        ["Where it is", now],
+        ["What it does", item.about],
+        ["Covers", item.features.map((f) => `${f.ref} ${f.title}`).join(", ")],
+        ["By", item.owner],
+        ["Branch", item.branch],
+        ["Merged as", item.commit],
+        ["Problem", item.problem],
+      ]
+        .filter(([, value]) => value)
+        .map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)])
+    ),
+    h("div", { class: "form-label" }, "Its journey"),
+    h(
+      "div",
+      { class: "journey" },
+      (item.journey || []).map((g) => stage(`Passed ${g.name}`, g.at, g.checks || [], false)),
+      where.gate ? stage(`Now at ${where.gate.name}`, null, item.checks, true) : h("p", { class: "form-note" }, "It has been through every gate.")
+    ),
+    h(
+      "div",
+      { class: "form-buttons" },
+      dragOf(item)?.kind === "submitted" &&
+        h(
+          "button",
+          {
+            type: "button",
+            title: words("Back to Your changes, to be changed and submitted again. Its pull request on GitHub is closed; the branch stays."),
+            onclick: async () => {
+              await change("POST", `/items/${id}/back`);
+              close();
+            },
+          },
+          "Move back to development"
+        ),
+      local &&
+        h(
+          "button",
+          { type: "button", class: "danger-quiet", title: `Delete ${item.title} and its branch`, onclick: () => (dialog.classList.remove("wide"), openDeleteChange(item)) },
+          "Delete change"
+        ),
+      mayReady(item) && readyButton(item, close),
+      h("button", { type: "button", onclick: close }, "Close"),
+      local &&
+        h(
+          "button",
+          {
+            type: "button",
+            class: "primary",
+            disabled: unpassed.length > 0,
+            title: unpassed.length ? `Not passed yet: ${unpassed.join(", ")}` : words("Submit it as a pull request"),
+            onclick: () => (dialog.classList.remove("wide"), openPullRequestForm(item)),
+          },
+          words("Submit pull request")
+        )
+    )
+  );
+  dialog.classList.add("wide");
+  dialog.replaceChildren(el);
+  dialog.addEventListener(
+    "close",
+    () => {
+      // Another window may have taken its place by then.
+      if (state.itemId === id && !dialog.open) {
+        state.itemId = null;
+        render();
+      }
+    },
+    { once: true }
+  );
+  if (!dialog.open) dialog.showModal();
+}
+
 // openPullRequestForm asks the one thing there is to decide when a change
 // leaves the machine: may it be merged, or is it only there to be looked at.
 function openPullRequestForm(item) {
@@ -3252,22 +4048,22 @@ function openPullRequestForm(item) {
         }
       },
     },
-    h("h2", {}, "Open pull request"),
+    h("h2", {}, words("Submit pull request")),
     h("p", { class: "form-note" }, h("b", {}, item.title), ` · ${item.ref}`, item.features.length > 0 && ` · closes ${item.features.map((f) => f.ref).join(" ")}`),
     choice("no", "Ready to merge", "It is merged by itself as soon as everything in the next gate is met.", true),
-    choice("yes", "Draft", "It stays in Sprintless: it gets a preview and is tested, and becomes a pull request on GitHub when you mark it ready."),
-    item.unsynced && h("p", { class: "form-note" }, `${machine()} is not clean: ${item.unsynced}. Only what is committed goes into the pull request.`),
+    choice("yes", "Draft", words("It stays in Sprintless: it gets a preview and is tested, and becomes a pull request on GitHub when you mark it ready.")),
+    item.unsynced && h("p", { class: "form-note" }, words(`${machine()} is not clean: ${item.unsynced}. Only what is committed goes into the pull request.`)),
     error,
     h(
       "div",
       { class: "form-buttons" },
       h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"),
-      h("button", { type: "submit", class: "primary" }, "Open pull request")
+      h("button", { type: "submit", class: "primary" }, words("Submit pull request"))
     )
   );
   dialog.classList.remove("wide");
   dialog.replaceChildren(el);
-  dialog.showModal();
+  if (!dialog.open) dialog.showModal();
 }
 
 // openInstall shows the one line that puts the sprintless tool on a machine.
@@ -3304,16 +4100,16 @@ async function openInstall() {
       h(
         "p",
         { class: "form-note" },
-        "Run this in a terminal on the machine you develop on. Linux only.",
+        "Run this in a terminal on the machine you develop on, Linux or a Mac.",
         state.me.login && " The line is yours alone: it lets a machine act as you, so do not pass it on."
       ),
       h("pre", { class: "command" }, command),
       h(
         "p",
         { class: "form-note" },
-        "It installs the sprintless tool and its agent. The agent keeps the project folders, switches branches, runs the checks and tells this server how it goes. Run ",
+        "It installs the sprintless tool. While ",
         h("code", {}, "sprintless"),
-        " to start changes and open pull requests from the terminal."
+        " is open in a terminal, it keeps the project folders, switches branches, runs the checks and tells this server how it goes, and it keeps itself up to date with this server."
       ),
       h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Close"), copy)
     )

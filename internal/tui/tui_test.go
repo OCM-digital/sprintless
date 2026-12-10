@@ -1,11 +1,13 @@
 package tui
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -23,7 +25,7 @@ func demo(t *testing.T) *app {
 	srv := httptest.NewServer(server.New(model.NewDemoStore(), nil, nil))
 	t.Cleanup(srv.Close)
 	cfg := agent.Config{Server: srv.URL, User: "Anna", Machine: "laptop", Root: filepath.Join(t.TempDir(), "projects")}
-	a := &app{cfg: cfg, client: agent.NewClient(cfg.Server, ""), notes: &Notes{}, agent: "this window"}
+	a := &app{cfg: cfg, client: agent.NewClient(cfg.Server, ""), activity: agent.OpenActivity(), agent: "this window"}
 	a.Update(tea.WindowSizeMsg{Width: 120, Height: 50})
 	a.Update(a.load())
 	a.View()
@@ -63,7 +65,8 @@ func TestZonesAreWhereTheyAreDrawn(t *testing.T) {
 
 func TestEveryScreenFitsTheTerminal(t *testing.T) {
 	a := demo(t)
-	for _, size := range [][2]int{{120, 50}, {80, 24}, {50, 20}} {
+	a.activity.Add("webshop: switched to \"Search suggestions\" on the branch search-suggestions, a line long enough to be wrapped in the log at the right of the screen")
+	for _, size := range [][2]int{{200, 60}, {120, 50}, {80, 24}, {50, 20}} {
 		a.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		for _, open := range []string{"", "new", "folder"} {
 			a.screen = screenMain
@@ -160,5 +163,133 @@ func TestPickingAFolder(t *testing.T) {
 	// It is remembered for the agent, which reads it from the disk.
 	if saved, err := agent.LoadConfig(); err != nil || saved.Folder(p.ID) != want {
 		t.Errorf("saved: %v %v", saved.Folders, err)
+	}
+}
+
+// With room to spare, the log is at the right, and what is done in the
+// window is in it at once.
+func TestTheLogIsAtTheRight(t *testing.T) {
+	a := demo(t)
+	a.Update(tea.WindowSizeMsg{Width: 200, Height: 60})
+	a.note("Opened a pull request for \"Wishlist page\".")
+	screen := stripped(a.View().Content)
+	if !strings.Contains(screen, "Log · laptop") || !strings.Contains(screen, "Webshop: Opened a change request for") {
+		t.Fatalf("no log at the right:\n%s", screen)
+	}
+	// A terminal of an ordinary width has it too, beside a narrower rest.
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 50})
+	if screen := stripped(a.View().Content); !strings.Contains(screen, "Log · laptop") {
+		t.Fatalf("no log at 120 wide:\n%s", screen)
+	}
+	a.Update(tea.WindowSizeMsg{Width: 100, Height: 50})
+	screen = stripped(a.View().Content)
+	if strings.Contains(screen, "Log · laptop") || !strings.Contains(screen, "Webshop: Opened a change request for") {
+		t.Errorf("a narrow screen has the log beside it, or not the latest line under it:\n%s", screen)
+	}
+}
+
+// When the server has a newer sprintless, the window stops its work and says
+// so in a notice; OK puts the new one in place and closes the window to be
+// started again on it.
+func TestTheWindowUpdatesItself(t *testing.T) {
+	a := demo(t)
+	a.width, a.height = 120, 40
+	installed, stopped := false, false
+	a.update = &Update{Every: 125 * time.Millisecond, Newer: func() (bool, error) { return true, nil },
+		Install: func() error { installed = true; return nil }, Stop: func() { stopped = true }}
+	_, cmd := a.Update(tickMsg{})
+	var asked tea.Msg
+	for _, c := range cmd().(tea.BatchMsg) {
+		if msg, ok := c().(newerMsg); ok {
+			asked = msg
+		}
+	}
+	if asked == nil {
+		t.Fatal("the server was not asked")
+	}
+	a.Update(asked)
+	screen := stripped(a.View().Content)
+	if !stopped || !strings.Contains(screen, "Sprintless has been updated") || !strings.Contains(screen, "OK") {
+		t.Fatalf("stopped %v, and the window says:\n%s", stopped, screen)
+	}
+	if installed {
+		t.Fatal("it updated before OK was clicked")
+	}
+	// Other keys do nothing while the notice is up.
+	if _, cmd := a.Update(tea.KeyPressMsg{Code: 'n', Text: "n"}); cmd != nil || a.screen != screenMain {
+		t.Fatal("a key went past the notice")
+	}
+	cmd = press(t, a, "notice.ok")
+	if !strings.Contains(stripped(a.View().Content), "Updating sprintless") {
+		t.Fatalf("it does not say it is updating:\n%s", stripped(a.View().Content))
+	}
+	_, cmd = a.Update(cmd())
+	if !installed || !a.restart {
+		t.Fatalf("installed %v, restart %v", installed, a.restart)
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Error("the window did not close to start the new one")
+	}
+}
+
+// A sprintless the server finds too old stops and starts again on the newest.
+func TestTooOld(t *testing.T) {
+	a := demo(t)
+	a.update = &Update{Install: func() error { return nil }, Stop: func() {}}
+	a.Update(loadedMsg{err: fmt.Errorf("%w: quit it", agent.ErrTooOld)})
+	if a.notice == nil || !a.notice.restart || !strings.Contains(stripped(a.View().Content), "This sprintless is too old") {
+		t.Fatalf("the window says:\n%s", stripped(a.View().Content))
+	}
+	// Run with go run, there is nothing to put in its place: OK quits.
+	b := demo(t)
+	b.update = &Update{Stop: func() {}}
+	b.Update(loadedMsg{err: agent.ErrTooOld})
+	if b.notice.restart || !strings.Contains(b.notice.text, "start the newest one yourself") {
+		t.Fatalf("the notice: %+v", b.notice)
+	}
+	if _, ok := b.do("notice.ok")().(tea.QuitMsg); !ok {
+		t.Error("OK did not quit")
+	}
+}
+
+// A server that does not answer for a moment, as when it is started again,
+// is not said to be away once it answers again.
+func TestTheServerAnswersAgain(t *testing.T) {
+	a := demo(t)
+	a.Update(loadedMsg{err: fmt.Errorf("the Sprintless server at %s does not answer", a.cfg.Server)})
+	if !strings.Contains(stripped(a.View().Content), "does not answer") {
+		t.Fatal("it does not say the server is away")
+	}
+	a.Update(a.load())
+	if screen := stripped(a.View().Content); strings.Contains(screen, "does not answer") {
+		t.Fatalf("it still says the server is away:\n%s", screen)
+	}
+}
+
+// Nobody may be at the machine: the notice starts sprintless again by itself.
+func TestTheNoticeAnswersItself(t *testing.T) {
+	a := demo(t)
+	installed := false
+	a.update = &Update{Install: func() error { installed = true; return nil }, Stop: func() {}}
+	a.Update(newerMsg(true))
+	if !strings.Contains(stripped(a.View().Content), "Starts again by itself in 10 s") {
+		t.Fatalf("no countdown:\n%s", stripped(a.View().Content))
+	}
+	a.Update(tickMsg{})
+	if a.updating {
+		t.Fatal("it did not wait")
+	}
+	a.notice.at = time.Now()
+	_, cmd := a.Update(tickMsg{})
+	if !a.updating {
+		t.Fatal("it did not start updating when the time was up")
+	}
+	for _, c := range cmd().(tea.BatchMsg) {
+		if msg, ok := c().(installedMsg); ok {
+			a.Update(msg)
+		}
+	}
+	if !installed || !a.restart {
+		t.Errorf("installed %v, restart %v", installed, a.restart)
 	}
 }

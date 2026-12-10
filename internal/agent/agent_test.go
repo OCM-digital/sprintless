@@ -121,4 +121,139 @@ func TestAgentFollowsTheServer(t *testing.T) {
 	if on := projects[0].Checkouts[cfg.Machine]; on != "wishlist" {
 		t.Errorf("the server has the machine on %q, want wishlist", on)
 	}
+
+	// Put down on the website, the folder goes back to main and stays there.
+	if _, err := c.Checkout("webshop", cfg.Machine, ""); err != nil {
+		t.Fatal(err)
+	}
+	tick()
+	tick()
+	if branch, _ := ws.Branch(); branch != "main" {
+		t.Errorf("branch = %q after the change was put down, want main", branch)
+	}
+	projects, _ = c.Projects()
+	if on, ok := projects[0].Checkouts[cfg.Machine]; ok {
+		t.Errorf("the machine is on %q again after it was put down", on)
+	}
+}
+
+// The local server is started when the developer asks for it, stopped when
+// they ask again, and said to have stopped when it stops by itself.
+func TestDevServer(t *testing.T) {
+	srv := httptest.NewServer(server.New(model.NewDemoStore(), nil, nil))
+	defer srv.Close()
+	c := NewClient(srv.URL, "")
+	cfg := Config{Server: srv.URL, User: "Anna", Machine: "test-machine", Root: t.TempDir()}
+	if err := c.AddMachine(cfg.User, cfg.Machine); err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{Config: cfg, Client: c}
+	defer a.stopDevServers()
+	ws := a.Workspace("webshop")
+	if err := ws.InitDemo("Webshop", nil); err != nil {
+		t.Fatal(err)
+	}
+	makefile := "up:\n\t@echo serving on localhost:3000\n\t@sleep 60\n"
+	if err := os.WriteFile(filepath.Join(ws.Dir, "Makefile"), []byte(makefile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(run bool) {
+		t.Helper()
+		if err := c.do("PUT", "/api/projects/webshop/dev-servers/test-machine", map[string]any{"run": run, "person": "Anna"}, &model.ProjectView{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := func() model.DevServer {
+		t.Helper()
+		projects, err := c.Projects()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range projects {
+			if p.ID == "webshop" {
+				return p.DevServers[cfg.Machine]
+			}
+		}
+		return model.DevServer{}
+	}
+	tick := func() {
+		t.Helper()
+		a.Tick(context.Background())
+	}
+
+	ask(true)
+	tick()
+	got := a.servers["webshop"]
+	if got == nil || got.exited() || !state().Running {
+		t.Fatalf("make up does not run: %+v", state())
+	}
+	ask(false)
+	tick()
+	if !got.exited() || state().Running {
+		t.Fatalf("make up was not stopped: %+v", state())
+	}
+
+	// One that stops by itself is said to have, with what it printed last.
+	os.WriteFile(filepath.Join(ws.Dir, "Makefile"), []byte("up:\n\t@echo port 3000 is in use\n\t@exit 1\n"), 0o644)
+	ask(true)
+	tick()
+	<-a.servers["webshop"].done
+	tick()
+	if s := state(); s.Running || s.Wanted || !strings.Contains(s.Problem, "port 3000 is in use") {
+		t.Errorf("after it stopped by itself: %+v", s)
+	}
+	// It is not started again until it is asked for again.
+	tick()
+	if !a.servers["webshop"].exited() {
+		t.Error("it was started again without being asked")
+	}
+}
+
+// The .env file is written from the secrets of local development, and
+// written again when someone deletes it.
+func TestEnvIsWrittenAgainWhenDeleted(t *testing.T) {
+	store := model.NewDemoStore()
+	p := store.Projects()[0]
+	local := ""
+	for _, s := range p.Steps {
+		if s.Kind == model.StepEnvironment {
+			local = s.ID
+			break
+		}
+	}
+	if _, err := store.SetSecrets(p.ID, local, "", map[string]string{"API_KEY": "abc123"}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(server.New(store, nil, nil))
+	defer srv.Close()
+	c := NewClient(srv.URL, "")
+	cfg := Config{Server: srv.URL, User: "Anna", Machine: "test-machine", Root: t.TempDir()}
+	if err := c.AddMachine(cfg.User, cfg.Machine); err != nil {
+		t.Fatal(err)
+	}
+	var said []string
+	a := &Agent{Config: cfg, Client: c, Log: func(line string) { said = append(said, line) }}
+	if _, err := c.Checkout(p.ID, cfg.Machine, "suggestions"); err != nil {
+		t.Fatal(err)
+	}
+	env := filepath.Join(a.Workspace(p.ID).Dir, ".env")
+	tick := func() {
+		t.Helper()
+		if err := a.Tick(context.Background()); err != nil {
+			t.Fatalf("tick: %v\n%s", err, strings.Join(said, "\n"))
+		}
+	}
+	tick() // makes the folder
+	tick() // writes .env
+	if data, err := os.ReadFile(env); err != nil || !strings.Contains(string(data), "API_KEY=") {
+		t.Fatalf(".env = %q, %v", data, err)
+	}
+	os.Remove(env)
+	tick()
+	if data, err := os.ReadFile(env); err != nil || !strings.Contains(string(data), "API_KEY=") {
+		t.Fatalf("after deleting it, .env = %q, %v\n%s", data, err, strings.Join(said, "\n"))
+	}
+	if !strings.Contains(strings.Join(said, "\n"), "wrote .env again") {
+		t.Errorf("it did not say it wrote .env again:\n%s", strings.Join(said, "\n"))
+	}
 }

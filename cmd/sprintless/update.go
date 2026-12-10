@@ -1,130 +1,121 @@
 package main
 
 import (
-	"crypto/sha256"
-	"debug/elf"
+	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"syscall"
 	"time"
 
 	"github.com/OCM-digital/sprintless/internal/agent"
 )
 
-// runUpdate replaces this program with the one the server hands out. The
-// server gives the tool as its own binary, so the latest there is, is the one
-// the server runs. Nothing is changed when the two are the same already.
+// How often a running sprintless asks the server whether it has a newer one.
+const updateEvery = 5 * time.Minute
+
+// runUpdate replaces this program with the one the server hands out for this
+// kind of machine. sprintless does so by itself when it starts and while it
+// runs; this is for doing it now.
 func runUpdate() error {
 	cfg, err := agent.LoadConfig()
 	if err != nil {
 		return err
 	}
-	exe, err := os.Executable()
+	retireService()
+	self, err := agent.Installed()
 	if err != nil {
-		return err
-	}
-	// Installed through a link, it is the file the link points at that changes.
-	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return err
 	}
 	client := agent.NewClient(cfg.Server, cfg.Token)
-
-	fmt.Printf("Asking %s for its sprintless\n", client.Server)
-	req, err := http.NewRequest("GET", client.Server+"/download/sprintless", nil)
+	newer, err := client.Newer(self)
 	if err != nil {
 		return err
 	}
-	if client.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+client.Token)
-	}
-	// The program is some megabytes, so it gets longer than a question does.
-	res, err := (&http.Client{Timeout: 10 * time.Minute}).Do(req)
-	if err != nil {
-		return fmt.Errorf("the Sprintless server at %s does not answer", client.Server)
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("the server has no sprintless to hand out: it answered %s", res.Status)
-	}
-
-	// The new one is written next to the old, so it can take its place in one
-	// step: a download that stops halfway leaves the old one as it was.
-	next, err := os.CreateTemp(filepath.Dir(exe), ".sprintless-update-*")
-	if err != nil {
-		return fmt.Errorf("sprintless cannot be replaced where it is, in %s: %w", filepath.Dir(exe), err)
-	}
-	defer os.Remove(next.Name()) // nothing is left there once it has taken the old one's place
-	sum := sha256.New()
-	_, err = io.Copy(io.MultiWriter(next, sum), res.Body)
-	if closeErr := next.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return fmt.Errorf("the download stopped before it was done: %w", err)
-	}
-
-	mine, err := sumOf(exe)
-	if err != nil {
-		return err
-	}
-	if string(sum.Sum(nil)) == mine {
+	if !newer {
 		fmt.Println("Already up to date: this is the sprintless the server has.")
 		return nil
 	}
-	// The server hands out the program it runs itself, which may be made for
-	// another kind of machine than this one.
-	theirs, err := machineOf(next.Name())
-	if err != nil {
-		return fmt.Errorf("what the server handed out is not a program for Linux: %w", err)
-	}
-	if ours, err := machineOf(exe); err == nil && ours != theirs {
-		return fmt.Errorf("the server only has sprintless for %s, and this machine is %s", theirs, ours)
-	}
-	if err := os.Chmod(next.Name(), 0o755); err != nil {
+	fmt.Printf("Updating sprintless to the one %s has\n", client.Server)
+	if err := client.Update(self); err != nil {
 		return err
 	}
-	if err := os.Rename(next.Name(), exe); err != nil {
-		return err
-	}
-	fmt.Printf("Updated %s to the sprintless of %s.\n", agent.ShortPath(exe), client.Server)
-
-	// A program that runs keeps being the old one until it is started again.
-	const service = "sprintless-agent.service"
-	if exec.Command("systemctl", "--user", "is-active", "--quiet", service).Run() == nil {
-		if out, err := exec.Command("systemctl", "--user", "restart", service).CombinedOutput(); err != nil {
-			fmt.Printf("The agent in the background still runs the old one: %s\n", out)
-		} else {
-			fmt.Println("The agent in the background was started again on the new one.")
-		}
-	} else {
-		fmt.Println("A sprintless that is open, or an agent you started yourself, is the old one until it is started again.")
-	}
+	fmt.Printf("Updated %s. A sprintless that is open updates itself within %s.\n", agent.ShortPath(self.Path), updateEvery)
 	return nil
 }
 
-// sumOf is the SHA-256 of what is in a file.
-func sumOf(path string) (string, error) {
-	f, err := os.Open(path)
+// updateFirst puts the newer sprintless in place before anything else is
+// done, and starts it in place of this one. When there is none, or the server
+// cannot be asked, this one goes on as it is.
+func updateFirst(cfg agent.Config) {
+	self, err := agent.Installed()
 	if err != nil {
-		return "", err
+		return
 	}
-	defer f.Close()
-	sum := sha256.New()
-	if _, err := io.Copy(sum, f); err != nil {
-		return "", err
+	client := agent.NewClient(cfg.Server, cfg.Token)
+	if newer, err := client.Newer(self); err != nil || !newer {
+		return
 	}
-	return string(sum.Sum(nil)), nil
+	fmt.Printf("Updating sprintless to the one %s has …\n", client.Server)
+	if err := client.Update(self); err != nil {
+		fmt.Fprintf(os.Stderr, "Could not update: %v. Going on with this one.\n", err)
+		return
+	}
+	restart(self)
 }
 
-// machineOf is the kind of processor a program is made for.
-func machineOf(path string) (elf.Machine, error) {
-	f, err := elf.Open(path)
+// restart starts the installed sprintless again in place of this one, with
+// the same arguments. What this one holds open, such as the agent's lock, is
+// let go of on the way.
+func restart(self agent.Self) {
+	err := syscall.Exec(self.Path, os.Args, os.Environ())
+	fmt.Fprintf(os.Stderr, "Updated, but could not start the new sprintless: %v. Start it again yourself.\n", err)
+	os.Exit(1)
+}
+
+// keepUpdated asks the server every so often whether it has a newer
+// sprintless, and when it has, puts it in place and starts it in place of
+// this one. It is for `sprintless agent`, which shows nothing; the window
+// does the same and shows it.
+func keepUpdated(cfg agent.Config, say func(string)) {
+	self, err := agent.Installed()
 	if err != nil {
-		return 0, err
+		return
 	}
-	defer f.Close()
-	return f.Machine, nil
+	client := agent.NewClient(cfg.Server, cfg.Token)
+	for range time.Tick(updateEvery) {
+		if newer, err := client.Newer(self); err != nil || !newer {
+			continue
+		}
+		say("Updating sprintless to the one " + client.Server + " has")
+		if err := client.Update(self); err != nil {
+			say("Could not update sprintless: " + err.Error())
+			continue
+		}
+		restart(self)
+	}
+}
+
+// retireService stops and removes the agent that ran in the background
+// before sprintless did its work only while it is open. Nothing is done on a
+// machine that never had one.
+func retireService() {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return
+	}
+	unit := filepath.Join(dir, "systemd", "user", "sprintless-agent.service")
+	if _, err := os.Stat(unit); errors.Is(err, os.ErrNotExist) || err != nil {
+		return
+	}
+	exec.Command("systemctl", "--user", "disable", "--now", "sprintless-agent.service").Run()
+	if os.Remove(unit) == nil {
+		exec.Command("systemctl", "--user", "daemon-reload").Run()
+		fmt.Println("The sprintless agent no longer runs in the background: sprintless does its work while it is open.")
+	}
 }

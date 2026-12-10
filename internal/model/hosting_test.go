@@ -208,17 +208,34 @@ func TestNetlifySite(t *testing.T) {
 	if _, err := s.AddEnvironment("website", Environment{Kind: EnvNetlifySite, Name: "Production", Branch: "release", Netlify: "acme", Domain: "example.com", Subdomain: "new"}); !errors.Is(err, ErrInvalid) {
 		t.Errorf("a site under a domain nobody added was taken: %v", err)
 	}
-	if err := s.AddNetlifyDomain("acme", "other.com"); !errors.Is(err, ErrInvalid) {
-		t.Errorf("a domain that is not on Netlify was added: %v", err)
+	if err := s.SetNetlifyDomain("acme", "other.com", true); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a domain that is not on Netlify was switched on: %v", err)
 	}
-	if err := s.AddNetlifyDomain("other", "example.com"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("a domain was added to an account nobody added: %v", err)
+	if err := s.SetNetlifyDomain("other", "example.com", true); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a domain was switched on in an account nobody added: %v", err)
 	}
-	if err := s.AddNetlifyDomain("acme", " Example.com "); err != nil {
+	// With all of them switched on every domain is offered, and switched
+	// off again only the ones that were picked are.
+	if err := s.SetNetlifyAllDomains("acme", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AddNetlifyDomain("acme", "example.com"); !errors.Is(err, ErrInvalid) {
-		t.Errorf("a domain was added twice: %v", err)
+	if d, err := s.HostDomains("acme"); err != nil || len(d) != 2 {
+		t.Fatalf("all domains: %+v %v", d, err)
+	}
+	if got := s.NetlifyAccounts(); !got[0].AllDomains {
+		t.Fatalf("the account: %+v", got)
+	}
+	if err := s.SetNetlifyAllDomains("acme", false); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.SetNetlifyDomain("acme", " Example.com ", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []NetlifyDomain{{Name: "example.com", Allowed: true}, {Name: "private.com"}}
+	if got, err := s.NetlifyDomains("acme"); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("the domains to pick among: %+v %v", got, err)
 	}
 	if d, err := s.HostDomains("acme"); err != nil || len(d) != 1 || d[0].Name != "example.com" {
 		t.Fatalf("domains: %+v %v", d, err)
@@ -247,8 +264,8 @@ func TestNetlifySite(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := v.Steps[len(v.Steps)-1]
-	want := &HostedSite{Netlify: "acme", Site: "id-new-example-com", Name: "new-example-com", Address: "new.example.com"}
-	if last.URL != "new.example.com" || last.Branch != "release" || !reflect.DeepEqual(last.Site, want) {
+	wantSite := &HostedSite{Netlify: "acme", Site: "id-new-example-com", Name: "new-example-com", Address: "new.example.com"}
+	if last.URL != "new.example.com" || last.Branch != "release" || !reflect.DeepEqual(last.Site, wantSite) {
 		t.Errorf("the environment: %+v %+v", last, last.Site)
 	}
 	if !reflect.DeepEqual(hosting.made, []string{"new-example-com new.example.com org/website release"}) {
@@ -295,11 +312,10 @@ func TestNetlifySite(t *testing.T) {
 
 	// A domain taken off the list is not offered any more; the site that has
 	// an address under it keeps it.
-	if err := s.RemoveNetlifyDomain("acme", "private.com"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("a domain that is not on the list was removed: %v", err)
-	}
-	if err := s.RemoveNetlifyDomain("acme", "example.com"); err != nil {
-		t.Fatal(err)
+	for _, d := range []string{"private.com", "example.com"} {
+		if err := s.SetNetlifyDomain("acme", d, false); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if d, err := s.HostDomains("acme"); err != nil || len(d) != 0 {
 		t.Errorf("domains after one was removed: %+v %v", d, err)
