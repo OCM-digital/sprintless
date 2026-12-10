@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -60,7 +62,7 @@ func (w Workspace) Setup(ctx context.Context) error {
 	}
 	if exec.CommandContext(ctx, "make", "-C", w.Dir, "--dry-run", "setup").Run() != nil {
 		// No setup target, so nothing to set up.
-		os.WriteFile(w.setUpMark(), []byte("there is no make setup here\n"), 0o644)
+		os.WriteFile(w.setUpMark(), []byte(w.setupPrint()), 0o644)
 		return nil
 	}
 	if out, err := exec.CommandContext(ctx, "make", "-C", w.Dir, "setup").CombinedOutput(); err != nil {
@@ -73,19 +75,44 @@ func (w Workspace) Setup(ctx context.Context) error {
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 		return fmt.Errorf("make setup failed: %s", strings.Join(lines[max(0, len(lines)-5):], " / "))
 	}
-	// Remembered in the folder, so a project is set up once and not at every start.
-	os.WriteFile(w.setUpMark(), []byte("make setup has run here\n"), 0o644)
+	// Remembered in the folder, so a project is set up once for what it
+	// asks for and not at every start.
+	os.WriteFile(w.setUpMark(), []byte(w.setupPrint()), 0o644)
 	return nil
+}
+
+// The files in a project's folder that say which tools and packages it
+// needs. When one of them changes, make setup has something new to install.
+var setupFiles = []string{
+	"Makefile", "mise.toml", ".mise.toml", ".tool-versions",
+	"package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock",
+	"go.mod", "go.sum", "Cargo.toml", "Cargo.lock",
+	"pyproject.toml", "uv.lock", "poetry.lock", "requirements.txt",
+	"Gemfile", "Gemfile.lock", "composer.json", "composer.lock",
+}
+
+// setupPrint is what make setup installs from, as one line that changes
+// when any of it does.
+func (w Workspace) setupPrint() string {
+	sum := sha256.New()
+	for _, name := range setupFiles {
+		if data, err := os.ReadFile(filepath.Join(w.Dir, name)); err == nil {
+			fmt.Fprintf(sum, "%s %d\n", name, len(data))
+			sum.Write(data)
+		}
+	}
+	return hex.EncodeToString(sum.Sum(nil))
 }
 
 // setUpMark is the file that says make setup has run in the folder. It is
 // kept with git's own files, so it is never committed.
 func (w Workspace) setUpMark() string { return filepath.Join(w.Dir, ".git", "sprintless-setup") }
 
-// IsSetUp reports whether make setup has run in the folder and gone well.
+// IsSetUp reports whether make setup has run in the folder and gone well,
+// for the tools and packages the folder asks for now.
 func (w Workspace) IsSetUp() bool {
-	_, err := os.Stat(w.setUpMark())
-	return err == nil
+	was, err := os.ReadFile(w.setUpMark())
+	return err == nil && string(was) == w.setupPrint()
 }
 
 // InitDemo makes the folder for a made-up project, which has no repository on

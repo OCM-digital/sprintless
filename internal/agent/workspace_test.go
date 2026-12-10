@@ -95,4 +95,14 @@ func TestSetupIsRemembered(t *testing.T) {
 	if err := ws.Setup(context.Background()); err != nil || !ws.IsSetUp() {
 		t.Fatalf("a setup that went well: err = %v, remembered = %v", err, ws.IsSetUp())
 	}
+	// A change that asks for other packages has the folder set up again.
+	if err := os.WriteFile(filepath.Join(ws.Dir, "package.json"), []byte(`{"dependencies":{"next":"16"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ws.IsSetUp() {
+		t.Fatal("the folder still counts as set up after its packages changed")
+	}
+	if err := ws.Setup(context.Background()); err != nil || !ws.IsSetUp() {
+		t.Fatalf("set up again: err = %v, remembered = %v", err, ws.IsSetUp())
+	}
 }

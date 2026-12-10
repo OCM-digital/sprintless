@@ -365,8 +365,13 @@ machine runs the same versions. Docker is not required.
 The sprintless tool installs what the contract needs on a developer's machine
 when it is not there: mise with mise's own installer, and git, make and curl
 the way the machine has of it. Where that takes a password, or a yes to macOS
-installing its command line developer tools, it says what to do. A folder
-whose `make setup` has not gone well yet is set up again when the tool starts.
+installing its command line developer tools, it says what to do.
+
+It also runs `make setup` for you: when a project is first fetched, when it
+has not gone well yet, and again when the change you start working on asks
+for other tools or packages than the folder has, which it tells by the
+Makefile, `mise.toml` and the lock files of the usual package managers. So
+`make setup` is where a project installs everything it needs.
 
 ## Working on Sprintless
 

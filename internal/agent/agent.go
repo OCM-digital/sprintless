@@ -33,8 +33,9 @@ type Agent struct {
 	servers map[string]*devServer
 	// Per project and change: what the agent saw of it the last time.
 	glimpses map[string]map[string]glimpse
-	// Per project: whether make setup has been tried since this started.
-	setUp map[string]bool
+	// Per project: what make setup was last tried for since this started,
+	// so one that fails is not run over and over.
+	setUp map[string]string
 	// Whether installing mise has been tried since this started.
 	triedMise bool
 	// What the line the server asks things over answers from.
@@ -168,12 +169,6 @@ func (a *Agent) project(ctx context.Context, p model.ProjectView) error {
 			return err
 		}
 	}
-	// A folder that was never set up, as when a tool was missing the first
-	// time, is set up now: without it neither the website nor a test starts.
-	if !ws.IsSetUp() && !a.setUp[p.ID] {
-		a.say("%s: setting up %s with make setup", p.Name, ws.Dir)
-		a.setup(ctx, p, ws)
-	}
 	a.secrets(p, ws)
 	branch, err := ws.Branch()
 	if err != nil {
@@ -227,6 +222,14 @@ func (a *Agent) project(ctx context.Context, p model.ProjectView) error {
 		}
 		a.seen[p.ID] = onBranch.ID
 	}
+	// The folder is set up for what is in it now: when it never was, as when
+	// a tool was missing the first time, and again when the change that is
+	// worked on asks for other tools or packages than the folder has. Without
+	// it neither the website nor a test starts.
+	if print := ws.setupPrint(); !ws.IsSetUp() && a.setUp[p.ID] != print {
+		a.say("%s: installing what the project needs, with make setup in %s", p.Name, ws.Dir)
+		a.setup(ctx, p, ws)
+	}
 	if onBranch == nil {
 		return nil
 	}
@@ -247,14 +250,14 @@ func (a *Agent) project(ctx context.Context, p model.ProjectView) error {
 	return a.check(ctx, p, ws, *onBranch)
 }
 
-// setup runs make setup in a project's folder, once each time this runs. A
+// setup runs make setup in a project's folder, once for what is in it. A
 // machine without mise, which every project runs its tools through, gets it
 // first.
 func (a *Agent) setup(ctx context.Context, p model.ProjectView, ws Workspace) {
 	if a.setUp == nil {
-		a.setUp = map[string]bool{}
+		a.setUp = map[string]string{}
 	}
-	a.setUp[p.ID] = true
+	a.setUp[p.ID] = ws.setupPrint()
 	err := ws.Setup(ctx)
 	if errors.Is(err, ErrNoMise) && !a.triedMise {
 		a.triedMise = true
