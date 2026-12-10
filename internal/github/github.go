@@ -842,6 +842,39 @@ func (c *Client) UpdateTemplate(name string, files fs.FS) (bool, error) {
 	return err == nil, err
 }
 
+// StartedFrom tells which template of the organization a repository was
+// made from, and which commit the template was at then, as GitHub remembers
+// it. Both are empty for a repository that was not made from one.
+func (c *Client) StartedFrom(name string) (template, commit string, err error) {
+	if c.Gitea {
+		return "", "", nil // Gitea does not say what a repository was made from
+	}
+	var repo struct {
+		CreatedAt string `json:"created_at"`
+		Template  *struct {
+			Name  string `json:"name"`
+			Owner struct {
+				Login string `json:"login"`
+			} `json:"owner"`
+		} `json:"template_repository"`
+	}
+	if err := c.call("GET", "/repos/"+c.Org+"/"+url.PathEscape(name), nil, &repo); err != nil {
+		return "", "", err
+	}
+	if repo.Template == nil || !strings.EqualFold(repo.Template.Owner.Login, c.Org) || repo.CreatedAt == "" {
+		return "", "", nil
+	}
+	// The template as it was when the repository was made of it.
+	var then []struct {
+		SHA string `json:"sha"`
+	}
+	at := "/repos/" + c.Org + "/" + url.PathEscape(repo.Template.Name) + "/commits?per_page=1&until=" + url.QueryEscape(repo.CreatedAt)
+	if err := c.call("GET", at, nil, &then); err != nil || len(then) == 0 {
+		return "", "", err
+	}
+	return repo.Template.Name, then[0].SHA, nil
+}
+
 // StartTemplate puts a template in an organization that has none made for
 // Sprintless, so there is always something to start a project from. It
 // reports whether it did. An organization that looks after templates of its

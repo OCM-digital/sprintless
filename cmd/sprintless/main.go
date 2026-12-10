@@ -219,6 +219,7 @@ func runServer(args []string) {
 		// GitHub is asked now and then, not told to call back: that needs a
 		// GitHub App, which comes before this runs on a real organization.
 		// Every repository is listed, but only the ones that are projects are read.
+		asked := map[string]bool{}
 		sync := func() error {
 			people, all, err := gh.List()
 			if err != nil {
@@ -236,6 +237,17 @@ func runServer(args []string) {
 				repos = append(repos, snap)
 			}
 			store.Apply(people, all, repos)
+			// A project made from a template on GitHub before Sprintless
+			// remembered that is asked about once.
+			for _, id := range store.Untemplated() {
+				if asked[id] {
+					continue
+				}
+				if template, commit, err := gh.StartedFrom(id); err == nil {
+					asked[id] = true
+					store.StartedFrom(id, template, commit)
+				}
+			}
 			// A project started from a template is told when the template moves on.
 			heads := map[string]string{}
 			for _, template := range store.Templates() {

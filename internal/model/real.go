@@ -282,6 +282,38 @@ func (s *Store) Templates() []string {
 	return out
 }
 
+// Untemplated returns the projects that are not known to be started from a
+// template: added as repositories that were already there, or before
+// Sprintless remembered such things.
+func (s *Store) Untemplated() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, p := range s.projects {
+		if p.Template == "" {
+			out = append(out, p.ID)
+		}
+	}
+	return out
+}
+
+// StartedFrom records the template a project was made from and the commit
+// the template was at then, when the forge knows and Sprintless did not. The
+// template has to be one made for Sprintless.
+func (s *Store) StartedFrom(projectID, template, commit string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.project(projectID)
+	if err != nil || p.Template != "" || template == "" || commit == "" {
+		return
+	}
+	if !slices.ContainsFunc(s.repos, func(r Repository) bool { return r.Name == template && r.Template && r.Sprintless }) {
+		return
+	}
+	p.Template, p.TemplateCommit = template, commit
+	s.save()
+}
+
 // TemplateHeads records the latest commit of each template, so a project
 // started from one shows when the template has changed since.
 func (s *Store) TemplateHeads(heads map[string]string) {

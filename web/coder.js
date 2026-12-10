@@ -29,9 +29,13 @@ const coder = {
   matches: null, // what the last search found
   chat: { running: false, turns: [] },
   engine: load("sprintless.coder.engine", ""),
-  panes: load("sprintless.coder.panes", { preview: true, chat: true }),
+  panes: { editor: true, preview: true, chat: true, ...load("sprintless.coder.panes", {}) },
+  // How wide the parts are, in pixels. The first of editor, preview and
+  // chat that is shown takes the room that is left.
+  sizes: { side: 240, preview: 460, chat: 340, ...load("sprintless.coder.sizes", {}) },
   preview: null, // {url} or {problem}, for the key
   previewPath: "/",
+  out: { preview: null, chat: null }, // the windows of the parts that are shown in a window of their own
   box: null, // how the environment on the server is, when that is the machine
   boxTimer: null,
   monaco: null,
@@ -40,6 +44,62 @@ const coder = {
   loading: null,
   el: {},
 };
+
+// A window that shows one part of the Coder by itself, opened from the
+// Coder with ?only=chat in its address.
+const SOLO = new URLSearchParams(location.search).get("only") === "chat" ? "chat" : null;
+if (SOLO) {
+  document.body.classList.add("coder-solo");
+  coder.panes = { editor: false, preview: false, chat: true };
+}
+
+// The icon for moving a part to a window of its own: a window with an arrow out of it.
+function popOutIcon() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "coder-icon");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of ["M14 4h6v6", "M20 4l-8.5 8.5", "M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"]) {
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+// popOut moves the preview or the chat to a browser window of its own. The
+// Coder takes it back when that window is closed.
+function popOut(id) {
+  const [projectId] = coder.key.split("\n");
+  const to = id === "preview" ? coder.preview.url.replace(/\/$/, "") + coder.previewPath : `/${projectId}/coder?only=chat`;
+  const size = id === "preview" ? "width=1200,height=850" : "width=480,height=800";
+  const win = window.open(to, `sprintless-${id}-${projectId}`, `popup,${size}`);
+  if (!win) return toast("The browser did not let the window open. Allow pop-ups for Sprintless.");
+  coder.out[id] = win;
+  // Something stays in the Coder.
+  if (!["editor", "preview", "chat"].some((part) => coder.panes[part] && !coder.out[part])) coder.panes.editor = true;
+  renderCoder(project());
+}
+
+// dock takes a part back into the Coder, closing its window if it is open.
+function dock(id) {
+  const win = coder.out[id];
+  coder.out[id] = null;
+  if (win && !win.closed) win.close();
+  coder.panes[id] = true;
+  save("sprintless.coder.panes", coder.panes);
+  if (state.tab === "coder") renderCoder(project());
+  if (id === "preview") drawPreview(true);
+}
+
+// A window that was closed gives its part back.
+setInterval(() => {
+  for (const id of ["preview", "chat"]) if (coder.out[id]?.closed) dock(id);
+}, 500);
+
+const popOutButton = (id, label) =>
+  h("button", { class: "coder-pop-out", title: `Move ${label} to a window of its own`, "aria-label": `Move ${label} to a window of its own`, onclick: () => popOut(id) }, popOutIcon());
 
 const coderAt = (rest) => {
   const [project, machine] = coder.key.split("\n");
@@ -803,7 +863,6 @@ function drawPreview(navigate) {
     h("span", { class: "coder-pane-title" }, "Preview"),
     h("button", { class: "switch", title: "Load the page again", disabled: !url, onclick: () => drawPreview(true) }, "⟳"),
     path,
-    url && h("a", { class: "switch", href: at, target: "_blank", rel: "noopener", title: "Open it in a tab of its own. The address works in any browser, through the sprintless tool on the machine, for as long as that runs." }, "Open ↗"),
     url &&
       h(
         "button",
@@ -816,12 +875,13 @@ function drawPreview(navigate) {
           },
         },
         "Copy link"
-      )
+      ),
+    url && popOutButton("preview", "the preview")
   );
   previewNote.hidden = Boolean(url);
   frame.hidden = !url;
   previewNote.textContent = coder.preview?.problem || "Finding where the local server is shown…";
-  if (url && navigate && coder.panes.preview) frame.src = at;
+  if (url && navigate && coder.panes.preview && !coder.out.preview) frame.src = at;
 }
 
 // ---- The chat ----
@@ -945,7 +1005,8 @@ function drawChat() {
         },
       },
       "New chat"
-    )
+    ),
+    !SOLO && popOutButton("chat", "the chat")
   );
   const near = chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 60;
   const turns = coder.chat.turns;
@@ -976,7 +1037,8 @@ function drawChat() {
                 {
                   class: `coder-did${p.failed ? " failed" : ""}`,
                   title: p.failed ? "This did not work" : file ? `Open ${file.path}` : null,
-                  onclick: () => file && openFile(file.path),
+                  // From a window of its own, the file opens in the Coder.
+                  onclick: () => file && (SOLO ? window.opener?.openFile?.(file.path) : openFile(file.path)),
                 },
                 h("b", {}, p.name),
                 p.detail && h("span", {}, file?.path || p.detail)
@@ -1116,7 +1178,12 @@ function buildCoder() {
   );
   el.chat = h("section", { class: "coder-chat", "aria-label": "Claude" }, el.chatHead, el.chatLog, el.chatNote, el.chatForm);
   el.main = h("section", { class: "coder-main" }, el.tabs, el.banner, el.editor, el.differ, el.empty, el.status);
-  el.body = h("div", { class: "coder-body" }, el.side, el.main, el.preview, el.chat);
+  el.handles = ["main", "preview", "chat"].map((part) => {
+    const handle = h("div", { class: "coder-handle", role: "separator", "aria-orientation": "vertical", title: "Drag to make room" });
+    dragHandle(handle, part);
+    return handle;
+  });
+  el.body = h("div", { class: "coder-body" }, el.side, el.handles[0], el.main, el.handles[1], el.preview, el.handles[2], el.chat);
   fill(root, h("div", { class: "coder" }, el.bar, el.gate, el.body));
   coder.built = true;
 }
@@ -1131,22 +1198,106 @@ function coderLocal(p) {
   return { gate, env, changes };
 }
 
-function paneToggle(id, label) {
+// paneToggle is the switch that shows or hides one part of the Coder. The
+// last part that is shown cannot be hidden.
+function paneToggle(id, label, ready) {
+  const out = Boolean(coder.out[id]);
+  const on = coder.panes[id] && !out;
+  const last = on && ["editor", "preview", "chat"].filter((part) => coder.panes[part] && !coder.out[part]).length === 1;
   return h(
-    "button",
-    {
-      class: "switch coder-pane-toggle",
-      "aria-pressed": String(coder.panes[id]),
-      title: coder.panes[id] ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`,
-      onclick: () => {
-        coder.panes[id] = !coder.panes[id];
-        save("sprintless.coder.panes", coder.panes);
-        renderCoder(project());
-        if (id === "preview" && coder.panes.preview) drawPreview(true);
+    "label",
+    { class: `coder-toggle${ready && !last ? "" : " off"}` },
+    h("span", { title: out ? "In a window of its own. Switch it on to take it back." : null }, out ? `${label} ↗` : label),
+    h(
+      "button",
+      {
+        type: "button",
+        class: "ios-switch",
+        role: "switch",
+        "aria-checked": String(on),
+        "aria-label": `Show ${label.toLowerCase()}`,
+        disabled: !ready || last,
+        onclick: () => {
+          if (out) return dock(id);
+          coder.panes[id] = !on;
+          save("sprintless.coder.panes", coder.panes);
+          renderCoder(project());
+          if (id === "preview" && coder.panes.preview) drawPreview(true);
+        },
       },
-    },
-    label
+      h("span", { class: "ios-knob" })
+    )
   );
+}
+
+// The parts beside each other, from the left. The files belong to the editor.
+const PARTS = ["side", "main", "preview", "chat"];
+const partShown = (part) => {
+  const id = part === "side" || part === "main" ? "editor" : part;
+  return coder.panes[id] && !coder.out[id];
+};
+// The part that takes the room the others leave.
+const elastic = () => ["main", "preview", "chat"].find(partShown);
+
+// layoutCoder gives every part its width and shows the delimiters between
+// the ones that are shown.
+function layoutCoder() {
+  const el = coder.el;
+  const flex = elastic();
+  for (const part of PARTS) {
+    el[part].hidden = !partShown(part);
+    // In a narrow window the parts with a width of their own give way too,
+    // so the one that takes the rest is never squeezed out.
+    el[part].style.flex = part === flex ? "1 1 0" : `0 1 ${coder.sizes[part]}px`;
+    el[part].style.minWidth = part === flex ? "300px" : "140px";
+  }
+  // A delimiter stands in front of a part, and is there when something is shown on both sides of it.
+  PARTS.slice(1).forEach((part, i) => {
+    el.handles[i].hidden = !partShown(part) || !PARTS.slice(0, i + 1).some(partShown);
+  });
+}
+
+// dragHandle makes the delimiter in front of a part something to drag: the
+// parts on either side of it trade room.
+function dragHandle(handle, part) {
+  handle.addEventListener("pointerdown", (e) => {
+    const at = PARTS.indexOf(part);
+    const left = PARTS.slice(0, at).findLast(partShown);
+    const flex = elastic();
+    // From the widths as they are drawn, which a narrow window makes smaller than asked for.
+    const width = (name) => coder.el[name].getBoundingClientRect().width;
+    const start = { x: e.clientX, left: width(left), right: width(part) };
+    // Never so narrow that a part cannot be used, nor so wide that the one that gives way is gone.
+    const room = width(flex) - 300;
+    handle.setPointerCapture(e.pointerId);
+    handle.classList.add("dragging");
+    const move = (ev) => {
+      let dx = ev.clientX - start.x;
+      if (left !== flex && part !== flex) {
+        // Two parts with a width of their own: what one gets, the other gives.
+        dx = Math.max(160 - start.left, Math.min(start.right - 160, dx));
+        coder.sizes[left] = start.left + dx;
+        coder.sizes[part] = start.right - dx;
+      } else if (left === flex) {
+        dx = Math.max(-room, Math.min(start.right - 160, dx));
+        coder.sizes[part] = start.right - dx;
+      } else {
+        dx = Math.max(160 - start.left, Math.min(room, dx));
+        coder.sizes[left] = start.left + dx;
+      }
+      layoutCoder();
+    };
+    const done = () => {
+      handle.classList.remove("dragging");
+      handle.removeEventListener("pointermove", move);
+      for (const name of Object.keys(coder.sizes)) coder.sizes[name] = Math.round(coder.sizes[name]);
+      save("sprintless.coder.sizes", coder.sizes);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", done, { once: true });
+    handle.addEventListener("pointercancel", done, { once: true });
+    e.preventDefault();
+  });
 }
 
 // renderCoder draws the Coder for the project. It is called whenever
@@ -1166,6 +1317,8 @@ function renderCoder(p) {
 
   const mine = yourChanges(p, changes);
   const pickable = working && !mine.includes(working) ? [working, ...mine] : mine;
+  // There is something to edit when a change is checked out on a machine that answers.
+  const ready = can.start() && Boolean(gate) && Boolean(m) && coder.connected && Boolean(working);
   fill(
     el.bar,
     h("span", { class: "coder-name" }, coderIcon(), "Coder"),
@@ -1175,22 +1328,29 @@ function renderCoder(p) {
       h(
         "select",
         {
-          class: "coder-change",
+          class: `coder-change${working ? "" : " none"}`,
           "aria-label": "The change being worked on",
-          title: working ? `${machineName(m)} has ${working.title} checked out` : "Pick the change to work on",
+          title: working ? `${machineName(m)} has ${working.title} checked out` : "Select the change to work on",
           disabled: !coder.connected,
-          onchange: (e) => e.target.value && workOn(p, e.target.value, working),
+          onchange: (e) => {
+            const picked = e.target.value;
+            if (picked === "+new") {
+              // Not a change to switch to: the list goes back to what it showed.
+              e.target.value = working?.id ?? "";
+              return openChangeForm();
+            }
+            if (picked) workOn(p, picked, working);
+          },
         },
-        !working && h("option", { value: "", selected: true }, "Pick a change…"),
-        pickable.map((i) => h("option", { value: i.id, selected: i.id === working?.id }, i.title))
+        !working && h("option", { value: "", selected: true, disabled: true }, "Select change"),
+        pickable.map((i) => h("option", { value: i.id, selected: i.id === working?.id }, i.title)),
+        h("option", { disabled: true }, "──────────"),
+        h("option", { value: "+new" }, "+ Create new change")
       ),
-    m && gate && h("button", { class: "switch", disabled: !coder.connected, title: `Start a change on ${machineName(m)}`, onclick: openChangeForm }, "+ New change"),
-    coder.tree?.branch && h("span", { class: "coder-branch", title: "The git branch the folder is on" }, coder.tree.branch),
     h("span", { class: "coder-bar-space" }),
-    m && env && coder.connected && h("div", { class: "coder-bar-server" }, devServerEl(p, env)),
+    ready && env && h("div", { class: "coder-bar-server" }, devServerEl(p, env)),
     onServer && coder.box?.state === "running" && h("button", { class: "switch", title: "Stop the environment on the Sprintless server. Your work there is kept.", onclick: stopServerEnvironment }, "Stop environment"),
-    paneToggle("preview", "Preview"),
-    paneToggle("chat", "Claude")
+    h("div", { class: "coder-toggles" }, paneToggle("editor", "Editor", ready), paneToggle("preview", "Preview", ready), paneToggle("chat", "Claude", ready))
   );
 
   // What has to be in place before there is something to edit.
@@ -1227,20 +1387,17 @@ function renderCoder(p) {
       ];
     }
   } else if (!working) {
-    need = [
-      h("b", {}, "Pick a change to work on"),
-      h("p", {}, `${machineName(m)} has no change checked out. Start one, or pick one of yours.`),
-      h("button", { class: "new-change", onclick: openChangeForm }, "+ New change"),
-      mine.slice(0, 6).map((i) => h("button", { class: "switch coder-gate-change", onclick: () => workOn(p, i.id, working) }, i.title)),
-    ];
+    need = [h("b", {}, "Select a change"), h("p", {}, `${machineName(m)} has no change checked out. Select the one to work on in the list above, or create a new one there.`)];
   }
   el.gate.hidden = !need;
   el.body.hidden = Boolean(need);
   if (need) return fill(el.gate, h("div", { class: "coder-gate-box" }, coderIcon(), need));
 
-  el.preview.hidden = !coder.panes.preview;
-  el.chat.hidden = !coder.panes.chat;
-  el.body.dataset.panes = `${coder.panes.preview ? "p" : ""}${coder.panes.chat ? "c" : ""}`;
+  layoutCoder();
+  if (SOLO) {
+    document.title = `Claude · ${p.name}`;
+    return drawChat();
+  }
   startEditor();
   drawSide();
   drawTabs();
@@ -1252,5 +1409,7 @@ function renderCoder(p) {
 
 // What is typed is written before the page is left.
 window.addEventListener("beforeunload", () => {
+  // The windows of its parts go with the Coder.
+  for (const win of Object.values(coder.out)) if (win && !win.closed) win.close();
   for (const f of coder.files) if (f.dirty && f.model && !f.conflict) saveFile(f, true);
 });
