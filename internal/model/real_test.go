@@ -491,6 +491,20 @@ func TestBranchEnvironment(t *testing.T) {
 		t.Errorf("after the release: items %+v, production holds %q", v.Items, envOf(t, v, "production").Version)
 	}
 
+	// What went out is written down: the change, whose it is and who
+	// approved it. GitHub refusing wrote nothing down.
+	log, err := s.Releases("webshop", "production")
+	if err != nil || len(log) != 1 {
+		t.Fatalf("the release log: %+v, %v", log, err)
+	}
+	if r := log[0]; r.Title != "Wishlist" || r.By != "anna" || r.Commit != "c0ffee0700000000" || r.Ref != "c0ffee0" || r.Already || r.At.IsZero() ||
+		!slices.Equal(r.Approved, []Approved{{Name: "Go-live", By: "sara", Gate: "Before release to Production"}, {Name: "Approval", By: "jonas", Gate: "Before release to Production"}}) {
+		t.Errorf("the release: %+v", r)
+	}
+	if _, err := s.Releases("webshop", "nowhere"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the log of an environment that is not there: %v", err)
+	}
+
 	// Taking the environment out keeps what its gate asked for, in no gate.
 	if _, err := s.RemoveEnvironment("webshop", "local"); !errors.Is(err, ErrInvalid) {
 		t.Errorf("removing Local: err = %v", err)
@@ -526,6 +540,10 @@ func TestBranchAlreadyAhead(t *testing.T) {
 	}
 	if got := v.Items[0]; got.Gate != "" || len(forge.moved) != 1 || envOf(t, v, "production").Version != "0ld0ld0" {
 		t.Errorf("change = %+v, moved %v, production holds %q", got.Item, forge.moved, envOf(t, v, "production").Version)
+	}
+	// The log says it was let through, and that it was out already.
+	if log, _ := s.Releases("webshop", "production"); len(log) != 1 || !log[0].Already || log[0].Title != "Wishlist" {
+		t.Errorf("the release log: %+v", log)
 	}
 }
 

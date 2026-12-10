@@ -90,7 +90,7 @@ Sprintless is an early prototype. This is what works and what does not:
 | Works today | Not yet |
 | --- | --- |
 | The visual pipeline editor | AI reviews on GitHub |
-| Starting changes from GitHub issues | Preview environments |
+| Starting changes from GitHub issues | A database of its own for a preview |
 | The agent: project folders, branches, local checks, pushing, while `sprintless` is open, on Linux and macOS | Deploys to a server, versions and releases (drawn, not done) |
 | Draft and ready pull requests, merged when the gate is met | Events from GitHub (it asks every 20 seconds) |
 | The terminal UI | Setting the GitHub App up from the website |
@@ -104,7 +104,11 @@ Sprintless is an early prototype. This is what works and what does not:
 | Secrets per environment in a vault on the server, encrypted, with the project's creator deciding who may see and change them; written to `.env` on developers' machines for local development, and copied to GitHub's environment secrets when asked | Secrets pushed to Netlify and other hosts |
 | The AI review "Check changes against requirements": Claude holds a change's diff up against the issues it covers, on the Sprintless server | |
 | Sprintless Coder: a code editor in the project, on your dev environment and the change you work on, with a live preview and Claude | Terminals and debugging in the Coder |
-| Development environments on the Sprintless server, a container per developer | Limits on how many environments a server keeps |
+| Development environments on the Sprintless server, a container per developer | Limits on how many development environments a server keeps |
+| Previews: a change that is submitted runs on the Sprintless server, in a container of its own, for whoever approves it. It follows the change's commits, sleeps when nobody looks and is removed at the merge | Previews of what `make package` builds; a preview runs `make up` |
+| A release log per environment: what went out when, whose it was and who approved it | |
+| A release to a site on Netlify is followed until Netlify says it is out | Knowing when other hosts have put a release out |
+| Submitting a change commits what is not committed yet on the machine it is on, and submits when the tests have passed on it | |
 
 The plan is in [docs/feature-list.html](docs/feature-list.html).
 
@@ -387,9 +391,43 @@ tools the same way, for the tests that are run there; what takes root, such
 as `make` or the libraries a browser needs, is installed by whoever runs
 the server, and the log says what is missing.
 
-What the main branch holds can be sent through the pipeline again without a
-change, with **Release main** on the merge: for an environment that was
-added since, or to release once more. It stops at the gates on the way.
+### Previews
+
+A change that is submitted, as a draft or ready, is shown running on the
+Sprintless server until it is merged: wherever its approval is asked for,
+**See it running** opens it. The server needs Docker for it, and the same
+domain local servers are shown under (see Sprintless Coder below).
+
+Each change gets a container of its own, made from the image development
+environments are made from. The `sprintless` tool in it fetches the
+change's branch, runs `make setup` and `make up` from zero, and passes on
+what is asked to the website on `PORT`. So what is shown is the website as
+it runs while it is developed, not what `make package` builds.
+
+- A new commit on the change starts its preview again on that commit.
+- The secrets of the environment **Pull request preview** are its `.env`.
+- The previews of a project share a volume, so the tools and packages one
+  installed are there for the next.
+- A preview nobody has opened for three hours is put to sleep, and woken by
+  the next who opens it. Four run at a time; the ones looked at longest ago
+  sleep. `SPRINTLESS_PREVIEW_IDLE` (such as `1h`) and
+  `SPRINTLESS_PREVIEW_MAX` change that, and `SPRINTLESS_PREVIEW_MEMORY` and
+  `SPRINTLESS_PREVIEW_CPUS` say what one may use, as Docker writes them.
+- Whoever has a preview's address sees it, signed in or not. The address
+  cannot be guessed; pass it on as you would a link to a draft.
+
+### Releases
+
+Every environment a change is released to has a **Release log**: what went
+out when, whose change it was, who approved it at which gate, and which
+other merged changes went out with it. When a later change takes an earlier
+one along, the earlier one is in the log as having been out already when it
+is let through itself.
+
+While a release to a site on Netlify is on its way, the environment says
+so, with what Netlify is doing, and then that it is out or why it failed;
+the page tells you when it happens. For an environment that something else
+deploys from a branch, Sprintless only knows that the branch was moved.
 
 ## Working on Sprintless
 

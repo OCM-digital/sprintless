@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/OCM-digital/sprintless/internal/agent"
@@ -69,6 +70,12 @@ On the server:
                                           Without it they are shown under the domain of SPRINTLESS_URL;
                                           SPRINTLESS_DEV_MEMORY and SPRINTLESS_DEV_CPUS, what a development
                                           environment on the server may use, as Docker writes them (4g, 2)
+                                        For the previews, a change that is submitted shown running on the
+                                        server to whoever approves it, which need Docker and the same domain:
+                                          SPRINTLESS_PREVIEW_MAX, how many run at a time (4), and
+                                          SPRINTLESS_PREVIEW_IDLE, how long one runs with nobody looking (3h);
+                                          the rest sleep until someone opens them. SPRINTLESS_PREVIEW_MEMORY
+                                          and SPRINTLESS_PREVIEW_CPUS, what one may use, as Docker writes them
 
 To develop Sprintless itself, "make up" runs the server on a Gitea in a container in place of GitHub.
 
@@ -108,6 +115,20 @@ func main() {
 		fmt.Println("✓ The project works from zero")
 	case "git-credential":
 		err = runGitCredential(os.Args[2:])
+	case "preview":
+		// What the Sprintless server runs in the container of a preview:
+		// the code is fetched by one, the website run by the other.
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		if len(os.Args) > 2 && os.Args[2] == "fetch" {
+			err = agent.PreviewFetch(os.Stdout)
+		} else {
+			err = agent.PreviewServe(ctx, os.Stdout)
+		}
+		stop()
+		if err != nil {
+			fmt.Fprintln(os.Stdout, err)
+			os.Exit(1)
+		}
 	case "server":
 		runServer(os.Args[2:])
 	case "help", "-h", "--help":
@@ -145,6 +166,9 @@ func runServer(args []string) {
 	var login *server.Login
 	var backups *backup.Keeper
 	var opts server.Options
+	// The changes that are shown running on this server, when its projects
+	// are real ones.
+	var previews *devbox.Previews
 	// Where things that belong to this run of the server are kept: beside
 	// the data, or for made-up projects where the server is started.
 	beside := "sprintless-demo"
@@ -198,6 +222,12 @@ func runServer(args []string) {
 		store.Git = os.Getenv("SPRINTLESS_GIT")
 		beside = strings.TrimSuffix(*data, ".json")
 		opts.GitCredential = gh.GitCredential
+		previews = &devbox.Previews{
+			Wanted: store.Previews, Head: gh.BranchHead, Remote: gh.GitRemote, Secrets: store.PreviewSecrets, Log: log.Printf,
+			Memory: os.Getenv("SPRINTLESS_PREVIEW_MEMORY"), CPUs: os.Getenv("SPRINTLESS_PREVIEW_CPUS"),
+		}
+		previews.Idle, _ = time.ParseDuration(os.Getenv("SPRINTLESS_PREVIEW_IDLE"))
+		previews.Max, _ = strconv.Atoi(os.Getenv("SPRINTLESS_PREVIEW_MAX"))
 		// The secrets of environments are kept in a vault beside the state.
 		// Its key is kept apart: in SPRINTLESS_VAULT_KEY, or else in a file
 		// of its own that is made the first time.
@@ -287,6 +317,13 @@ func runServer(args []string) {
 				}
 			}
 		}()
+		// A release that is on its way out is followed until the host says
+		// it is out, or that it failed.
+		go func() {
+			for range time.Tick(5 * time.Second) {
+				store.CheckDeploys()
+			}
+		}()
 		// The AI reviews the server carries out itself, for changes that wait for one.
 		reviewer := &review.Reviewer{Store: store, Source: gh, Log: log.Printf}
 		go reviewer.Run(context.Background(), 30*time.Second)
@@ -341,10 +378,19 @@ func runServer(args []string) {
 		Image: os.Getenv("SPRINTLESS_DEV_IMAGE"), Network: os.Getenv("SPRINTLESS_DEV_NETWORK"), Git: os.Getenv("SPRINTLESS_DEV_GIT"),
 		Memory: os.Getenv("SPRINTLESS_DEV_MEMORY"), CPUs: os.Getenv("SPRINTLESS_DEV_CPUS"),
 	}
+	// A change that is submitted is shown running in a container of its own,
+	// to whoever is to look at it before it is merged.
+	if previews != nil {
+		previews.Boxes = opts.Boxes
+		opts.Previews = previews
+	}
 	handler := server.NewWith(store, login, backups, opts)
 	if err := serveSocket(opts.Boxes.RunDir, handler); err != nil {
 		log.Printf("Development environments on this server cannot reach it: %v", err)
 		opts.Boxes.RunDir = ""
+	}
+	if previews != nil {
+		go previews.Run(context.Background(), 30*time.Second)
 	}
 	log.Printf("Sprintless is running on http://%s", *addr)
 	log.Fatal(http.ListenAndServe(*addr, handler))

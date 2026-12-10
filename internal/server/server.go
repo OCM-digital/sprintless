@@ -767,6 +767,16 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 		w.Header().Set("Cache-Control", "no-store")
 		w.Write([]byte(model.EnvFile(values)))
 	})
+	// What has gone out to an environment: which changes, when, whose they
+	// are and who let them through. The latest first.
+	mux.HandleFunc("GET /api/projects/{project}/environments/{environment}/releases", func(w http.ResponseWriter, r *http.Request) {
+		releases, err := store.Releases(r.PathValue("project"), r.PathValue("environment"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, releases)
+	})
 	// Who may see and change the secrets of an environment.
 	mux.HandleFunc("PUT /api/projects/{project}/environments/{environment}/secret-access", func(w http.ResponseWriter, r *http.Request) {
 		var body model.SecretAccess

@@ -265,6 +265,7 @@ func (s *Store) RemoveEnvironment(projectID, envID string) (ProjectView, error) 
 	}
 	p.Steps = slices.Delete(slices.Clone(p.Steps), at-2, at+1)
 	s.forgetSecrets(p, envID)
+	p.Releases = slices.DeleteFunc(p.Releases, func(r Release) bool { return r.Environment == envID })
 	// What waited at the gate waits at the one that came after, or is through.
 	after := ""
 	for _, st := range p.Steps[at-2:] {

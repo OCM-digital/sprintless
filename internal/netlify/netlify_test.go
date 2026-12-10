@@ -68,6 +68,12 @@ func fake(t *testing.T) (*Client, *[]string, *string) {
 			w.WriteHeader(http.StatusCreated)
 		case "GET /seen/.sprintless/subsites":
 			w.Write([]byte(`{"sprintless":"subsites","version":1}`))
+		case "GET /api/sites/sub/deploys":
+			json.NewEncoder(w).Encode([]any{
+				map[string]any{"id": "d2", "state": "building", "commit_ref": "bbb", "admin_url": "https://app.netlify.example/sites/sub"},
+				map[string]any{"id": "d1", "state": "error", "commit_ref": "aaa", "error_message": "Build script returned non-zero exit code: 2"},
+				map[string]any{"id": "d0", "state": "ready", "commit_ref": nil},
+			})
 		case "GET /seen/about":
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -175,5 +181,19 @@ func TestStandaloneEdgeFunction(t *testing.T) {
 		if in, err := fs.ReadFile(tmpl.Files(), EdgeFunctionPath); err != nil || string(in) != alone {
 			t.Errorf("the template %s has another edge function than the one Sprintless adds: %v", tmpl.Name, err)
 		}
+	}
+}
+
+// Netlify is asked how far it has got with the deploy of a commit.
+func TestDeploy(t *testing.T) {
+	c, _, _ := fake(t)
+	if d, err := c.Deploy("good", "sub", "bbb"); err != nil || !d.Found || d.State != "building" || d.URL != "https://app.netlify.example/sites/sub/deploys/d2" {
+		t.Errorf("one being built: %+v, %v", d, err)
+	}
+	if d, err := c.Deploy("good", "sub", "aaa"); err != nil || d.State != "error" || !strings.Contains(d.Problem, "exit code") {
+		t.Errorf("one that failed: %+v, %v", d, err)
+	}
+	if d, err := c.Deploy("good", "sub", "ccc"); err != nil || d.Found {
+		t.Errorf("one Netlify has not heard of: %+v, %v", d, err)
 	}
 }

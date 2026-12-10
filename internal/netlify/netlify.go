@@ -143,6 +143,32 @@ func (c *Client) call(token, method, path string, in, out any) error {
 	return json.Unmarshal(data, out)
 }
 
+// Deploy returns what Netlify says about its deploy of a commit to a site:
+// the latest one of that commit, among the site's latest deploys.
+func (c *Client) Deploy(token, siteID, commit string) (model.HostDeploy, error) {
+	var deploys []struct {
+		State     string `json:"state"`
+		CommitRef string `json:"commit_ref"`
+		Problem   string `json:"error_message"`
+		AdminURL  string `json:"admin_url"`
+		ID        string `json:"id"`
+	}
+	if err := c.call(token, "GET", "/sites/"+url.PathEscape(siteID)+"/deploys?per_page=40", nil, &deploys); err != nil {
+		return model.HostDeploy{}, err
+	}
+	for _, d := range deploys {
+		if d.CommitRef == "" || d.CommitRef != commit {
+			continue
+		}
+		out := model.HostDeploy{Found: true, State: d.State, Problem: d.Problem}
+		if d.AdminURL != "" && d.ID != "" {
+			out.URL = strings.TrimRight(d.AdminURL, "/") + "/deploys/" + d.ID
+		}
+		return out, nil
+	}
+	return model.HostDeploy{}, nil
+}
+
 // site is a site the way Netlify tells it.
 type site struct {
 	ID          string `json:"id"`

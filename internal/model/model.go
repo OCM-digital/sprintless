@@ -120,7 +120,9 @@ type Step struct {
 	// Environments: what one that is a site of its own on Netlify remembers.
 	Site   *HostedSite `json:"site,omitempty"`
 	Builds bool        `json:"builds,omitempty"` // actions: makes a build and gives it the next version
-	Merges bool        `json:"merges,omitempty"` // actions: merges the pull request on GitHub
+	// Environments: how the latest release to it is going.
+	Deploy *Deploy `json:"deploy,omitempty"`
+	Merges bool    `json:"merges,omitempty"` // actions: merges the pull request on GitHub
 }
 
 // Runner is a place that does work: it runs tests and carries out actions.
@@ -213,9 +215,12 @@ type Check struct {
 	Status        string `json:"status"`
 	Summary       string `json:"summary,omitempty"`
 	Log           string `json:"log,omitempty"`
-	// Approvals: who gives it, a role or a person.
+	// The commit it ran on, as whoever ran it tells.
+	Commit string `json:"commit,omitempty"`
+	// Approvals: who gives it, a role or a person, and who gave it.
 	Role string `json:"role,omitempty"`
 	User string `json:"user,omitempty"`
+	By   string `json:"by,omitempty"`
 	// Approvals: the tests and reviews of the gate have not all passed yet,
 	// so it cannot be given. A person approves what has passed everything else.
 	Later bool `json:"later,omitempty"`
@@ -303,6 +308,9 @@ type Project struct {
 	// The latest runs of each test, oldest first.
 	Runs    []Run
 	NextRun int
+	// What has gone out to each environment, oldest first.
+	Releases    []Release `json:",omitempty"`
+	NextRelease int       `json:",omitempty"`
 
 	forge Forge // GitHub, when the project is a real repository
 	// The branches made here in a made-up project, which has no repository.
@@ -445,10 +453,11 @@ func Evaluate(p *Project, it Item) ItemView {
 		}
 		c := Check{
 			RequirementID: r.ID, Kind: r.Kind, Name: r.Name, RunsOn: r.RunsOn,
-			Status: res.Status, Summary: res.Summary, Log: log, Catalog: r.Catalog,
+			Status: res.Status, Summary: res.Summary, Log: log, Catalog: r.Catalog, Commit: res.Commit,
 		}
 		if r.Kind == KindApproval {
 			c.Role, c.User = r.approver()
+			c.By = res.By
 			if res.Status != StatusPassed && !checked {
 				c.Later = true
 				c.Summary = "Given when the tests have passed"
@@ -666,11 +675,18 @@ func (p *Project) actFrom(it *Item, at int, held bool) error {
 			if err != nil {
 				return err
 			}
+			// Written down either way: the change is let through to the
+			// environment now, also where a later one took it there.
+			release := p.released(it, s.To, Evaluate(p, *it).Checks, !moved && !held)
 			// A branch that was further ahead already holds the change.
 			if moved || held {
 				for i := range p.Steps {
 					if p.Steps[i].Kind == StepEnvironment && p.Steps[i].ID == s.To {
 						p.Steps[i].Version = short(it.Commit)
+						// What hosts it starts on the commit when the branch moves.
+						if moved {
+							release.State = p.deploying(&p.Steps[i], it.Commit, release.ID)
+						}
 					}
 				}
 			}
@@ -760,6 +776,8 @@ func (p *Project) settle(it *Item, at int) {
 					p.Steps[i].Version = it.Ref
 				}
 			}
+			// The gates it was let through are on its journey by now.
+			p.released(it, s.To, nil, false)
 		}
 	}
 }

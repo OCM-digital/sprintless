@@ -30,6 +30,9 @@ type Hosting interface {
 	// built from a branch of a repository, with the address pointed at it.
 	// Asked again, it returns the site it made.
 	CreateSite(token string, domain HostDomain, name, address, repo, branch string) (HostSite, error)
+	// Deploy returns what the host says about its deploy of a commit to a
+	// site: whether there is one yet, and how far it has got.
+	Deploy(token, siteID, commit string) (HostDeploy, error)
 	// HostFile returns the file a site's repository needs for the site to
 	// host subsites, and where it goes in the repository.
 	HostFile() (path string, data []byte)

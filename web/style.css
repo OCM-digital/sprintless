@@ -537,8 +537,6 @@ code.catalog-command { font-family: var(--mono); }
 .run-trouble { margin: 0 0 14px; padding: 10px 12px; border-radius: 8px; background: var(--failed-bg); color: var(--ink); border: 1px solid color-mix(in srgb, var(--failed) 30%, transparent); font-weight: 500; line-height: 1.45; }
 .dev-server-err.static:hover { background: var(--failed-bg); color: var(--failed); }
 .err-icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
-.release-main { display: block; margin-top: 6px; padding: 2px 8px; font-size: 0.72rem; font-weight: 650; border-radius: 999px; border: 1px solid currentColor; background: transparent; color: inherit; opacity: 0.85; cursor: pointer; }
-.release-main:hover { opacity: 1; background: rgb(255 255 255 / 0.14); }
 .make-host { align-self: flex-start; margin: 4px 0; }
 .dev-env-links { display: flex; flex-wrap: wrap; gap: 2px 12px; min-width: 0; }
 .dev-env-hint { color: var(--muted); font-size: 0.8rem; font-style: italic; }
@@ -1247,3 +1245,28 @@ body.coder-solo .coder { border: 0; border-radius: 0; }
 .submit-queued button { font-size: 0.74rem; padding: 1px 8px; }
 .testing-note { color: var(--running); }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.5s; } }
+
+/* Where a change that is submitted can be seen running, before it is approved. */
+.preview-link { font-weight: 650; color: var(--ink); white-space: nowrap; }
+.preview-link .preview-note { font-weight: 400; color: var(--muted); }
+.preview-link.failed .preview-note { color: var(--failed); }
+.card-preview { margin-left: auto; font-size: 0.8rem; }
+.card-preview + .approve { margin-left: 0; }
+.my-task-preview { font-size: 0.9rem; flex: none; }
+
+/* The release log of an environment: what went out, when and by whom. */
+.env-buttons { display: flex; flex-wrap: wrap; gap: 4px; }
+.env-buttons:empty { display: none; }
+.release-row { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.release-row:last-child { border-bottom: 0; }
+.release-top { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+.release-top .run-when { margin-left: auto; }
+.release-row .run-facts { margin: 0; font-size: 0.84rem; }
+
+/* How the latest release to an environment is going. */
+.env-deploy { display: flex; align-items: center; gap: 5px; font-size: 0.78rem; font-weight: 600; overflow-wrap: anywhere; }
+.env-deploy.deploying { color: var(--running); }
+.env-deploy.done { color: var(--passed); }
+.env-deploy.failed { color: var(--failed); align-items: flex-start; }
+.env-deploy.sent { color: var(--muted); font-weight: 400; }
+.env-deploy-link { color: inherit; font-weight: 650; }

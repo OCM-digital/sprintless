@@ -16,6 +16,11 @@ type fakeHosting struct {
 	routes  map[string]map[string]string // per host site, what it was last told
 	refuse  error                        // what the token is met with
 	routing error                        // what handing paths over is met with
+	deploys map[string]HostDeploy        // per site and commit, what is said of the deploy
+}
+
+func (f *fakeHosting) Deploy(token, siteID, commit string) (HostDeploy, error) {
+	return f.deploys[siteID+" "+commit], nil
 }
 
 func (f *fakeHosting) Sites(token string) ([]HostSite, error) {

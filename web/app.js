@@ -407,12 +407,15 @@ function card(req, check, where = "gate") {
         req.kind === "approval" &&
           check.status === "waiting" &&
           !check.later &&
-          mayApprove(check) &&
-          h(
-            "button",
-            { class: "approve", onclick: () => change("POST", `/items/${state.itemId}/approvals`, { requirementId: req.id }) },
-            "Approve"
-          )
+          mayApprove(check) && [
+            // What is approved can be looked at first, where it runs.
+            shownItem() && previewLink(project(), shownItem(), "card-preview"),
+            h(
+              "button",
+              { class: "approve", onclick: () => change("POST", `/items/${state.itemId}/approvals`, { requirementId: req.id }) },
+              "Approve"
+            ),
+          ]
       )
     );
   }
@@ -466,6 +469,107 @@ function secretsButton(step) {
   );
 }
 
+// deployEl says how the latest release to an environment is going: on its
+// way, with what the host is doing, out, or failed.
+function deployEl(step) {
+  const d = step.deploy;
+  if (!d) return null;
+  const commit = d.commit.slice(0, 7);
+  const more = d.url && h("a", { class: "env-deploy-link", href: d.url, target: "_blank", rel: "noopener", title: "See the deploy on Netlify" }, "↗");
+  if (d.state === "deploying")
+    return h(
+      "span",
+      { class: "env-deploy deploying", role: "status", title: `The branch ${step.branch} was moved to ${commit} ${ago(d.since)}. Netlify builds it and puts it out.` },
+      spinner(),
+      `Releasing ${commit} · ${DEPLOY_DOING[d.doing] || d.doing || "waiting for Netlify"}`,
+      more
+    );
+  if (d.state === "failed") return h("span", { class: "env-deploy failed", title: d.problem }, `✗ ${commit} was not released: ${d.problem}`, more);
+  if (d.state === "done") return h("span", { class: "env-deploy done", title: `It was out ${new Date(d.done).toLocaleString()}` }, `✓ ${commit} is out · ${ago(d.done)}`, more);
+  return h(
+    "span",
+    { class: "env-deploy sent", title: `Sprintless moved the branch ${step.branch}. Whatever deploys from the branch takes it from there, and does not tell Sprintless when it is out.` },
+    `${commit} sent to the branch · ${ago(d.since)}`
+  );
+}
+// What Netlify calls the steps of a deploy, in plain words.
+const DEPLOY_DOING = { new: "Netlify has it", enqueued: "in line at Netlify", building: "Netlify is building it", uploading: "Netlify is uploading it", processing: "Netlify is putting it out", prepared: "Netlify is putting it out" };
+
+// toldDeploys says, once, when a release that was on its way is out or has
+// failed, so nobody has to watch for it.
+function toldDeploys(before, after) {
+  for (const p of after) {
+    const was = before.find((x) => x.id === p.id);
+    for (const step of p.steps) {
+      const old = was?.steps.find((s) => s.id === step.id)?.deploy;
+      const d = step.deploy;
+      if (!d || !old || old.state !== "deploying" || old.commit !== d.commit) continue;
+      if (d.state === "done") good(`${d.commit.slice(0, 7)} is out on ${step.name} in ${p.name}.`);
+      if (d.state === "failed") toast(`The release of ${d.commit.slice(0, 7)} to ${step.name} in ${p.name} failed: ${d.problem}`);
+    }
+  }
+}
+
+// releasesButton opens the release log of an environment that changes are
+// released to: what went out there, when, whose it was and who approved it.
+function releasesButton(step) {
+  if (step.id === "preview" || !project().steps.some((s) => s.kind === "action" && s.to === step.id)) return null;
+  return h("button", { class: "env-secrets", title: `What has gone out to ${step.name}, when and by whom`, onclick: () => openReleases(step) }, "Release log");
+}
+
+// openReleases shows what has gone out to an environment, the latest first.
+async function openReleases(step) {
+  const dialog = document.getElementById("dialog");
+  let releases;
+  try {
+    releases = await api("GET", `/api/projects/${state.projectId}/environments/${encodeURIComponent(step.id)}/releases`);
+  } catch (err) {
+    return toast(err.message);
+  }
+  const row = (r) =>
+    h(
+      "div",
+      { class: "release-row" },
+      h(
+        "div",
+        { class: "release-top" },
+        h("span", { class: "pick-name" }, r.title),
+        h("span", { class: "item-ref", title: r.commit ? `The commit ${r.commit}` : null }, r.ref),
+        r.already && h("span", { class: "pill waiting", title: "A change merged after it went out first, and took this one along. This is when it was let through itself." }, "Was out already"),
+        r.state === "deploying" && h("span", { class: "pill running turning" }, spinner(), "On its way"),
+        r.state === "failed" && h("span", { class: "pill failed", title: r.problem }, "Failed"),
+        h("span", { class: "run-when", title: ago(r.at) }, new Date(r.at).toLocaleString())
+      ),
+      h(
+        "dl",
+        { class: "run-facts" },
+        [
+          ["By", r.by],
+          ["Approved by", r.approved.map((a) => [a.by || "someone", `(${[a.name, a.gate && a.gate.toLowerCase()].filter(Boolean).join(", ")})`].join(" ")).join("; ")],
+          ["Covers", r.covers.join(", ")],
+          ["Out", r.state === "done" && r.out ? [new Date(r.out).toLocaleString(), r.url && [" · ", h("a", { href: r.url, target: "_blank", rel: "noopener" }, "the deploy on Netlify ↗")]] : null],
+          ["Failed", r.state === "failed" ? [r.problem, r.url && [" · ", h("a", { href: r.url, target: "_blank", rel: "noopener" }, "the deploy on Netlify ↗")]] : null],
+          ["Went out with it", r.with.map((w) => [w.title, w.ref, w.by && `by ${w.by}`].filter(Boolean).join(" · ")).join("; ")],
+        ]
+          .filter(([, value]) => value)
+          .map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)])
+      )
+    );
+  fill(
+    dialog,
+    h(
+      "div",
+      { class: "runs releases" },
+      h("h2", {}, `Release log of ${step.name}`, h("span", { class: "step" }, releases.length ? `${releases.length === 1 ? "1 release" : `${releases.length} releases`}` : null)),
+      releases.length
+        ? h("div", { class: "run-list" }, releases.map(row))
+        : h("p", { class: "form-note" }, `Nothing has gone out to ${step.name} since Sprintless began to write it down. The next change that is released here is the first in the log.`),
+      h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Close"))
+    )
+  );
+  if (!dialog.open) dialog.showModal();
+}
+
 // link makes an address something to click. One without a scheme is on the
 // web, unless it is this machine.
 const link = (url) => (url.includes("://") ? url : `${/^(localhost|127\.|\[::1\])/.test(url) ? "http" : "https"}://${url}`);
@@ -485,7 +589,8 @@ function environmentEl(step, column, drafts = []) {
     { class: `env${step.detail ? " many" : ""}${drafts.length ? " shows" : ""}`, style: at(column, ENV_ROW) },
     h("span", { class: "env-top" }, h("span", { class: "env-name" }, step.name), edit),
     step.detail && h("span", { class: "env-url" }, step.detail),
-    secretsButton(step),
+    h("span", { class: "env-buttons" }, secretsButton(step), releasesButton(step)),
+    deployEl(step),
     step.version && h("span", { class: "env-version", title: step.branch ? `The commit the branch ${step.branch} is at` : null }, step.version),
     !drafts.length &&
       (step.branch || step.url) &&
@@ -499,9 +604,10 @@ function environmentEl(step, column, drafts = []) {
         "div",
         { class: "env-draft" },
         itemEl(i),
-        step.url
-          ? h("a", { class: "env-link", href: link(step.url), target: "_blank", rel: "noopener", title: `Open the preview of ${i.title}` }, `${step.url} ↗`)
-          : h("span", { class: "env-url" }, "It has no address to open yet."),
+        previewLink(project(), i) ||
+          (step.url
+            ? h("a", { class: "env-link", href: link(step.url), target: "_blank", rel: "noopener", title: `Open the preview of ${i.title}` }, `${step.url} ↗`)
+            : h("span", { class: "env-url" }, state.shown?.problem || "It has no address to open yet.")),
         mayReady(i) && readyButton(i)
       )
     )
@@ -584,6 +690,40 @@ function openDevServerError(p, m, d) {
   // The end of the output is where the error is.
   const log = el.querySelector(".run-log");
   if (log) log.scrollTop = log.scrollHeight;
+}
+
+// previewOf is where a change that is submitted runs on the Sprintless
+// server, for whoever is to look at it before it is merged, and how it is
+// there. Nothing for a change that has no preview.
+const previewOf = (p, i) => state.shown?.previews?.[p.id]?.[i.id] ?? null;
+const PREVIEW_NOTE = {
+  starting: "starting",
+  asleep: "asleep, and wakes when you open it",
+  failed: "could not be started",
+};
+
+// shownItem is the change the pipeline is drawn for: the one picked.
+const shownItem = () => project()?.items.find((i) => i.id === state.itemId);
+
+// previewLink opens a change where it runs. It says so when the website is
+// not there yet; the page behind the link says more, and waits for it.
+function previewLink(p, i, cls = "env-link") {
+  const at = previewOf(p, i);
+  if (!at) return null;
+  const note = PREVIEW_NOTE[at.state];
+  return h(
+    "a",
+    {
+      class: `${cls} preview-link ${at.state}`,
+      href: at.url,
+      target: "_blank",
+      rel: "noopener",
+      title: [`“${i.title}” running on the Sprintless server`, at.commit && `on the commit ${at.commit.slice(0, 7)}`, at.problem || at.doing].filter(Boolean).join(" · "),
+      onclick: (e) => e.stopPropagation(),
+    },
+    "See it running ↗",
+    note && h("span", { class: "preview-note" }, ` · ${note}`)
+  );
 }
 
 // throughSprintless is the address a project's local server on a machine is
@@ -703,8 +843,11 @@ const stillTesting = (item) => ({
   failed: item.checks.filter((c) => c.status === "failed").map((c) => c.name),
 });
 
-function queueSubmit(item, draft) {
-  state.submits[submitKey(item.id)] = { draft };
+// With a commit, it waits for the tests of that commit: the one that was
+// made of what the developer had not committed. With pushed, it waits until
+// the branch on GitHub has what the machine has.
+function queueSubmit(item, draft, commit, pushed) {
+  state.submits[submitKey(item.id)] = { draft, commit, pushed };
   save("sprintless.submits", state.submits);
   render();
 }
@@ -722,7 +865,7 @@ async function submitQueued() {
   if (submitting) return;
   submitting = true;
   try {
-    for (const [key, { draft }] of Object.entries(state.submits)) {
+    for (const [key, { draft, commit, pushed }] of Object.entries(state.submits)) {
       const [projectId, id] = key.split("\n");
       const p = state.projects.find((x) => x.id === projectId);
       if (!p) continue; // not a project that is shown here now
@@ -739,12 +882,16 @@ async function submitQueued() {
         continue;
       }
       if (pending.length) continue;
+      // What was committed for it is yet to be pushed, or its tests have
+      // only passed on the commit before.
+      if ((commit || pushed) && item.unsynced) continue;
+      if (commit && item.checks.some((c) => c.kind === "suite" && c.commit !== commit)) continue;
       delete state.submits[key];
       save("sprintless.submits", state.submits);
       try {
         const updated = await api("POST", `/api/projects/${projectId}/items/${id}/pull-request`, { draft }, false);
         state.projects = state.projects.map((x) => (x.id === updated.id ? updated : x));
-        good(words(`The tests passed, and “${item.title}” is submitted.`));
+        good(words(commit ? `Your work is committed, the tests passed, and “${item.title}” is submitted.` : `The tests passed, and “${item.title}” is submitted.`));
       } catch (err) {
         toast(words(`“${item.title}” was not submitted: ${err.message}`));
       }
@@ -816,26 +963,7 @@ function actionEls(action, column, p) {
         },
         h("div", { class: "step-label" }, "Action"),
         h("span", { class: "action-name" }, action.name),
-        action.detail && h("span", { class: "action-detail" }, action.detail),
-        // What main holds can be sent on from here without a change: for an
-        // environment that was added since, or to release it once more.
-        action.merges &&
-          can.pipeline() &&
-          p.steps.slice(p.steps.indexOf(action) + 1).some((s) => s.kind === "environment") &&
-          h(
-            "button",
-            {
-              type: "button",
-              class: "release-main",
-              draggable: "false",
-              title: "Send what the main branch holds through the rest of the pipeline, without a change. It stops at the gates on the way.",
-              onclick: async (e) => {
-                e.stopPropagation();
-                await change("POST", `/release-main${state.me.login ? "" : `?person=${encodeURIComponent(state.user)}`}`);
-              },
-            },
-            "▶ Release main"
-          )
+        action.detail && h("span", { class: "action-detail" }, action.detail)
       );
 
   const cells = p.runners.map((runner, i) => {
@@ -1177,6 +1305,8 @@ function workingEl(working) {
               spinner(),
               h("span", {}, (() => {
                 const done = working.checks.filter((c) => c.status === "passed").length;
+                const q = queuedSubmit(working.id);
+                if ((q.commit || q.pushed) && working.unsynced) return words("Committing and pushing your work · it is submitted when the tests have passed on it");
                 return words(`Submits when the tests pass · ${done} of ${working.checks.length} passed`);
               })()),
               h("button", { type: "button", title: "Do not submit it after all", onclick: () => cancelSubmit(working.id) }, "Cancel")
@@ -2215,6 +2345,7 @@ function taskEl({ p, i, c }) {
         rest.length > 0 ? ` · Not met yet: ${rest.map((x) => x.name).join(", ")}` : i.draft ? " · A draft, so it waits until it is marked ready" : " · Everything else is met"
       )
     ),
+    previewLink(p, i, "my-task-preview"),
     approve
   );
 }
@@ -2383,6 +2514,8 @@ async function start() {
     if (state.me.login && !state.me.name) return showSignIn();
     let info;
     [state.projects, state.people, info] = await Promise.all([api("GET", "/api/projects"), api("GET", "/api/people"), api("GET", "/api/info")]);
+    // Where the changes that are submitted run. The page is there without it.
+    state.shown = await api("GET", "/api/previews", undefined, false).catch(() => ({}));
     // On a real GitHub organization nothing is made up.
     state.demo = info.demo;
     state.copiesSecrets = info.copiesSecrets;
@@ -4426,6 +4559,7 @@ async function openChange(id) {
       { class: "run-facts" },
       [
         ["Where it is", now],
+        ["Running at", previewLink(p, item, "fact-link")],
         ["What it does", item.about],
         ["Covers", item.features.map((f) => `${f.ref} ${f.title}`).join(", ")],
         ["By", item.owner],
@@ -4510,8 +4644,34 @@ function openPullRequestForm(item) {
       onsubmit: async (e) => {
         e.preventDefault();
         const draft = new FormData(el).get("draft") === "yes";
-        // With tests still running, it is submitted when they have passed.
         const now = project().items.find((i) => i.id === item.id) ?? item;
+        // What the machine has that GitHub does not goes along: what is
+        // not committed is committed, under the name of the change, and the
+        // sprintless tool there pushes it and runs the tests on it. It is
+        // submitted when they have passed.
+        if (now.unsynced) {
+          const on = Object.keys(project().checkouts).find((m) => project().checkouts[m] === item.id && myMachines().includes(m));
+          if (!on || !online(on)) {
+            error.textContent = words(`“${item.title}” has work that is not on GitHub yet: ${now.unsynced}. Open sprintless on ${on || "the machine it is on"}, and it can be committed and submitted from here.`);
+            error.hidden = false;
+            return;
+          }
+          let commit;
+          try {
+            commit = (await api("POST", `/api/projects/${state.projectId}/coder/${encodeURIComponent(on)}/commit`, { message: item.title })).commit;
+          } catch (err) {
+            // Everything is committed already, and only yet to be pushed.
+            if (!/nothing has changed/.test(err.message)) {
+              error.textContent = words(`What is not committed on ${on} could not be committed: ${err.message}`);
+              error.hidden = false;
+              return;
+            }
+          }
+          dialog.close();
+          state.itemId = item.id;
+          return queueSubmit(item, draft, commit, true);
+        }
+        // With tests still running, it is submitted when they have passed.
         if (stillTesting(now).pending.length && !stillTesting(now).failed.length) {
           dialog.close();
           state.itemId = item.id; // so the tests show how this change is doing
@@ -4534,7 +4694,8 @@ function openPullRequestForm(item) {
     choice("yes", "Draft", words("It stays in Sprintless: it gets a preview and is tested, and becomes a pull request on GitHub when you mark it ready.")),
     stillTesting(item).pending.length > 0 &&
       h("p", { class: "form-note testing-note" }, spinner(), words(` Still running: ${stillTesting(item).pending.join(", ")}. It is submitted as soon as they have passed, and not at all if one fails. Keep this page open.`)),
-    item.unsynced && h("p", { class: "form-note" }, words(`${machine()} is not clean: ${item.unsynced}. Only what is committed goes into the pull request.`)),
+    item.unsynced &&
+      h("p", { class: "form-note" }, words(`${Object.keys(project().checkouts).find((m) => project().checkouts[m] === item.id) || "The machine"} has work that is not on GitHub yet: ${item.unsynced}. It is committed as “${item.title}” and pushed, and the pull request is submitted when the tests have passed on it. Keep this page open.`)),
     error,
     h(
       "div",
@@ -4605,10 +4766,15 @@ setInterval(async () => {
   const busy = () => state.drag || document.hidden || document.getElementById("dialog").open;
   if (busy() || !state.me.name && state.me.login) return;
   try {
-    const [projects, people] = await Promise.all([api("GET", "/api/projects", undefined, false), api("GET", "/api/people", undefined, false)]);
+    const [projects, people, shown] = await Promise.all([
+      api("GET", "/api/projects", undefined, false),
+      api("GET", "/api/people", undefined, false),
+      api("GET", "/api/previews", undefined, false).catch(() => state.shown),
+    ]);
     if (busy()) return;
-    if (JSON.stringify([projects, people]) !== JSON.stringify([state.projects, state.people])) {
-      [state.projects, state.people] = [projects, people];
+    if (JSON.stringify([projects, people, shown]) !== JSON.stringify([state.projects, state.people, state.shown])) {
+      toldDeploys(state.projects, projects);
+      [state.projects, state.people, state.shown] = [projects, people, shown];
       render();
     }
     // What waited for its tests is submitted once they have passed.

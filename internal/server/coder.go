@@ -40,6 +40,9 @@ type Options struct {
 	// GitCredential returns what lets git in to one repository over HTTPS,
 	// for the tool in a development environment on the server.
 	GitCredential func(repo string) (username, password string, err error)
+	// Previews keeps a running copy of every change that is submitted, for
+	// whoever is to look at it before it is merged. Nil, there are none.
+	Previews *devbox.Previews
 }
 
 // online is a machine whose sprintless tool has a line open to the server.
@@ -59,6 +62,7 @@ type coderServer struct {
 	machines map[string]*online
 	chats    map[string]*coder.Chat
 	previews map[string][2]string // per name under the preview domain: the project and the machine
+	changes  map[string][2]string // per name under the preview domain: the project and the change shown there
 	secret   []byte               // what the names of previews are made with
 
 	docker struct {
@@ -69,7 +73,7 @@ type coderServer struct {
 }
 
 func newCoder(store *model.Store, login *Login, opts Options) *coderServer {
-	c := &coderServer{store: store, login: login, opts: opts, machines: map[string]*online{}, chats: map[string]*coder.Chat{}, previews: map[string][2]string{}}
+	c := &coderServer{store: store, login: login, opts: opts, machines: map[string]*online{}, chats: map[string]*coder.Chat{}, previews: map[string][2]string{}, changes: map[string][2]string{}}
 	if login != nil {
 		c.secret = login.Secret
 	} else {
@@ -144,6 +148,47 @@ func (c *coderServer) preview(name string) (project, machine string, ok bool) {
 		}
 	}
 	return "", "", false
+}
+
+// changeName is the name the preview of a change is shown under. Like the
+// name of a local server it cannot be guessed, and whoever has it can see
+// the change running.
+func (c *coderServer) changeName(project, item string) string {
+	mac := hmac.New(sha256.New, c.secret)
+	mac.Write([]byte("change\n" + project + "\n" + item))
+	return "c" + hex.EncodeToString(mac.Sum(nil))[:20]
+}
+
+// change finds the project and the change a name under the preview domain
+// stands for, when it is the name of a change's preview.
+func (c *coderServer) change(name string) (project, item string, ok bool) {
+	if c.opts.Previews == nil || !strings.HasPrefix(name, "c") {
+		return "", "", false
+	}
+	for _, w := range c.store.Previews() {
+		if c.changeName(w.Project, w.Item) == name {
+			c.mu.Lock()
+			c.changes[name] = [2]string{w.Project, w.Item}
+			c.mu.Unlock()
+			return w.Project, w.Item, true
+		}
+	}
+	// A change that is merged or taken back has no preview any more, but
+	// whoever still has its address is told so.
+	c.mu.Lock()
+	gone, was := c.changes[name]
+	c.mu.Unlock()
+	return gone[0], gone[1], was
+}
+
+// under returns the address a name under the preview domain is reached at,
+// on the port people reach the server on.
+func (c *coderServer) under(r *http.Request, name string) string {
+	host := name + "." + c.opts.PreviewDomain
+	if _, port, err := net.SplitHostPort(r.Host); err == nil {
+		host = net.JoinHostPort(host, port)
+	}
+	return scheme(r) + "://" + host + "/"
 }
 
 func scheme(r *http.Request) string {
@@ -534,12 +579,47 @@ func (c *coderServer) routes(mux *http.ServeMux, may func(http.ResponseWriter, *
 		c.mu.Lock()
 		c.previews[name] = [2]string{project, machine}
 		c.mu.Unlock()
-		host := name + "." + c.opts.PreviewDomain
-		// The same port people reach the server on.
-		if _, port, err := net.SplitHostPort(r.Host); err == nil {
-			host = net.JoinHostPort(host, port)
+		writeJSON(w, http.StatusOK, map[string]string{"url": c.under(r, name)})
+	})
+
+	// The previews of the changes that are submitted: where each can be
+	// seen running, and how it is. For the projects the asker has access to.
+	mux.HandleFunc("GET /api/previews", func(w http.ResponseWriter, r *http.Request) {
+		out := struct {
+			// Why no change is shown running on this server, when none can be.
+			Problem  string                    `json:"problem,omitempty"`
+			Previews map[string]map[string]any `json:"previews"`
+		}{Previews: map[string]map[string]any{}}
+		switch {
+		case c.opts.Previews == nil:
+			out.Problem = "This server has made-up projects, which have no code to run."
+		case c.opts.PreviewDomain == "":
+			out.Problem = "This server has no domain to show changes under. Whoever runs it sets SPRINTLESS_URL to the address people reach it at."
+		case !c.hasDocker():
+			out.Problem = "This Sprintless server has no Docker to run changes in."
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"url": scheme(r) + "://" + host + "/"})
+		if out.Problem != "" {
+			writeJSON(w, http.StatusOK, out)
+			return
+		}
+		mine := map[string]bool{}
+		for _, p := range c.store.Projects() {
+			mine[p.ID] = user(r) == "" || slices.Contains(p.Members, user(r))
+		}
+		for _, want := range c.store.Previews() {
+			if !mine[want.Project] {
+				continue
+			}
+			status := c.opts.Previews.Status(want.Project, want.Item)
+			if out.Previews[want.Project] == nil {
+				out.Previews[want.Project] = map[string]any{}
+			}
+			out.Previews[want.Project][want.Item] = struct {
+				devbox.PreviewStatus
+				URL string `json:"url"`
+			}{status, c.under(r, c.changeName(want.Project, want.Item))}
+		}
+		writeJSON(w, http.StatusOK, out)
 	})
 
 	// The development environment the server keeps for a developer: how it
@@ -638,7 +718,15 @@ func (c *coderServer) routes(mux *http.ServeMux, may func(http.ResponseWriter, *
 	// asked for, as Caddy can, asks here whether a name is one of ours.
 	mux.HandleFunc("GET /-/preview/known", func(w http.ResponseWriter, r *http.Request) {
 		name, ok := strings.CutSuffix(r.URL.Query().Get("domain"), "."+c.opts.PreviewDomain)
-		if _, _, known := c.preview(name); !ok || c.opts.PreviewDomain == "" || !known {
+		if !ok || c.opts.PreviewDomain == "" {
+			http.NotFound(w, r)
+			return
+		}
+		if _, _, known := c.change(name); known {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if _, _, known := c.preview(name); !known {
 			http.NotFound(w, r)
 			return
 		}
@@ -660,6 +748,10 @@ func (c *coderServer) previewed(next http.Handler) http.Handler {
 		name, under := strings.CutSuffix(strings.ToLower(host), "."+c.opts.PreviewDomain)
 		if !under || strings.Contains(name, ".") {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if project, item, ok := c.change(name); ok {
+			c.showChange(w, r, project, item)
 			return
 		}
 		project, machine, ok := c.preview(name)

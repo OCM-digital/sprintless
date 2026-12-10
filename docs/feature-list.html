@@ -131,6 +131,9 @@
     <li>AI reviews run on the Sprintless server or the developer's machine; approvals are given on GitHub or in Sprintless <span class="tag b">Build</span></li>
     <li>Prod can live on a different server from test and staging, including at a customer <span class="tag b">Build</span></li>
     <li>Overview of which version is in which environment <span class="tag b">Build</span></li>
+    <li>A release log per environment: every change that went out, when, whose it was, who approved it at which gate and what went out with it <span class="tag b">Build</span></li>
+    <li>A release is followed until it is out: the environment shows that it is on its way, what the host is doing, and when it is out or why it failed. First for sites on Netlify <span class="tag b">Build</span></li>
+    <li>Submitting a change commits what is not committed yet on the developer's machine, pushes it and submits when the tests have passed on that commit <span class="tag b">Build</span></li>
   </ul>
 </section>
 
@@ -239,7 +242,7 @@
     <li>Tasks across all projects in one overview <span class="tag b">Build</span></li>
     <li>Tasks are linked to pull requests and releases, so you can see how far a task has got <span class="tag b">Build</span></li>
     <li>The tasks themselves live in the system you choose; Sprintless never owns them <span class="tag r">Reuse: GitHub Issues, Linear</span></li>
-    <li>Preview environments: every open pull request gets its own temporary copy of the app with its own database, hosted on the Sprintless server with <code>make up</code> and removed at merge; the gate before merge tests against it <span class="tag b">Build</span></li>
+    <li>Preview environments: every change that is submitted, draft or ready, gets its own temporary copy of the app, hosted on the Sprintless server in a container with <code>make up</code>, following the change's commits and removed at merge. Whoever approves the change opens it from the approval. A preview nobody looks at sleeps and wakes when opened, and only so many run at a time. A database of its own, and tests of the gate run against the preview, come later <span class="tag b">Build</span></li>
     <li>Requirements view: epics with their features, read from GitHub issues and sub-issues, each feature showing where it is in the pipeline <span class="tag b">Build</span></li>
     <li>Anyone on a project can write a requirement there; it becomes an issue in the project's repository on GitHub, with assignees, labels, type and priority. Projects and milestones come later <span class="tag b">Build</span></li>
   </ul>
