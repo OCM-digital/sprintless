@@ -209,6 +209,12 @@ func runServer(args []string) {
 			log.Printf("The template that comes with Sprintless was not put in the organization: %v", err)
 		} else if made {
 			log.Printf("Put the template %s in the organization, which had none made for Sprintless", templates.Name)
+		} else if updated, err := gh.UpdateTemplate(templates.Name, templates.Files()); err != nil {
+			// A newer Sprintless carries a newer template. The projects
+			// started from it then offer to take what has changed.
+			log.Printf("The template %s was not brought up to date: %v", templates.Name, err)
+		} else if updated {
+			log.Printf("Brought the template %s up to what this Sprintless carries. Projects started from it can take the update", templates.Name)
 		}
 		// GitHub is asked now and then, not told to call back: that needs a
 		// GitHub App, which comes before this runs on a real organization.

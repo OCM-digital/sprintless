@@ -37,5 +37,6 @@ test-links:
 package:
 	$(NPM) run build
 	cp -r .next/static .next/standalone/.next/static
+	cp -r public .next/standalone/public
 	mkdir -p dist
 	tar -czf dist/website.tar.gz -C .next/standalone .

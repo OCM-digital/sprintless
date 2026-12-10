@@ -34,7 +34,9 @@ in Sprintless, not here.
 
 ## Where things are
 
-- `app/` holds the pages, and `app/api/` the backend routes.
+- `app/` holds the pages, and `app/api/` the backend routes. The front page
+  only says that the website is new: replace it with yours.
+- `public/` holds the pictures, served as they are.
 - `lib/` holds the logic, with its unit tests next to it.
 - `e2e/` holds the browser tests.
 - `crawl/` holds the test that follows every link on the website.

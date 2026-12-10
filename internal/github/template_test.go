@@ -1,7 +1,9 @@
 package github
 
 import (
+	"crypto/sha1"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -163,5 +165,96 @@ func TestStartTemplateWithoutTheRight(t *testing.T) {
 	c.API = forge.URL
 	if _, err := c.StartTemplate("start", "Start here", starter); err == nil || !strings.Contains(err.Error(), "Administration") {
 		t.Errorf("err = %v, want one that names the permission", err)
+	}
+}
+
+// A newer Sprintless carries a newer template: what differs is committed to
+// the template that came with it, on its main branch, unless somebody else
+// has committed there since.
+func TestUpdateTemplate(t *testing.T) {
+	blob := func(data string) string {
+		sum := sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(data), data)))
+		return hex.EncodeToString(sum[:])
+	}
+	// The repository has the Makefile as it is carried, an older page, and a
+	// page that is carried no more.
+	has := fmt.Sprintf(`{"tree": [
+		{"path": "Makefile", "mode": "100644", "type": "blob", "sha": %q},
+		{"path": "app/page.tsx", "mode": "100644", "type": "blob", "sha": "old"},
+		{"path": "app/about/page.tsx", "mode": "100644", "type": "blob", "sha": "gone"}]}`, blob("setup:\n\ttrue\n"))
+	message := "Start from the template that comes with Sprintless"
+	var asked []string
+	var tree []map[string]any
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /orgs/acme/members", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `[]`) })
+	mux.HandleFunc("GET /orgs/acme/repos", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[{"name": "start", "full_name": "acme/start", "is_template": true, "topics": ["sprintless-template"]}]`)
+	})
+	mux.HandleFunc("GET /repos/acme/start/commits/{ref}", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"sha": "c1", "commit": {"message": %q, "tree": {"sha": "t1"}}}`, message)
+	})
+	mux.HandleFunc("GET /repos/acme/start/git/trees/t1", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, has) })
+	mux.HandleFunc("POST /repos/acme/start/git/blobs", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"sha": "b1"}`) })
+	mux.HandleFunc("POST /repos/acme/start/git/trees", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Tree []map[string]any `json:"tree"`
+			Base string           `json:"base_tree"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		tree = body.Tree
+		asked = append(asked, fmt.Sprintf("tree of %d files on %q", len(body.Tree), body.Base))
+		fmt.Fprint(w, `{"sha": "t2"}`)
+	})
+	mux.HandleFunc("POST /repos/acme/start/git/commits", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Message string   `json:"message"`
+			Parents []string `json:"parents"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		asked = append(asked, fmt.Sprintf("commit %q on %v", body.Message, body.Parents))
+		fmt.Fprint(w, `{"sha": "c2"}`)
+	})
+	mux.HandleFunc("PATCH /repos/acme/start/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		asked = append(asked, fmt.Sprintf("main is %v, forced=%v", body["sha"], body["force"] == true))
+	})
+	forge := httptest.NewServer(mux)
+	defer forge.Close()
+	c := New("acme", "token")
+	c.API = forge.URL
+
+	updated, err := c.UpdateTemplate("start", starter)
+	if err != nil || !updated {
+		t.Fatalf("updated = %v, %v; want the template brought up to date", updated, err)
+	}
+	want := []string{`tree of 3 files on "t1"`, `commit "Update to the template that comes with Sprintless" on [c1]`, "main is c2, forced=false"}
+	if !slices.Equal(asked, want) {
+		t.Errorf("GitHub was asked\n  %q\nwant\n  %q", asked, want)
+	}
+	got := map[string]string{}
+	for _, e := range tree {
+		got[e["path"].(string)] = fmt.Sprint(e["content"], e["sha"])
+	}
+	// The page is written, the picture added and the old page taken away; the Makefile is as it was.
+	if len(got) != 3 || !strings.HasPrefix(got["app/page.tsx"], "export") || got["public/logo.png"] != "<nil>b1" || got["app/about/page.tsx"] != "<nil> <nil>" {
+		t.Errorf("the commit holds %v", got)
+	}
+
+	// Somebody in the organization has committed to it: it is theirs now.
+	message, asked = "Our own front page", nil
+	if updated, err := c.UpdateTemplate("start", starter); updated || err != ErrTemplateChanged || len(asked) != 0 {
+		t.Errorf("with the organization's own commit: updated = %v, %v, asked %q; want it left alone", updated, err, asked)
+	}
+
+	// A template that already holds what is carried is left as it is.
+	message = "Update to the template that comes with Sprintless"
+	has = fmt.Sprintf(`{"tree": [
+		{"path": "Makefile", "mode": "100644", "type": "blob", "sha": %q},
+		{"path": "app/page.tsx", "mode": "100644", "type": "blob", "sha": %q},
+		{"path": "public/logo.png", "mode": "100644", "type": "blob", "sha": %q}]}`,
+		blob("setup:\n\ttrue\n"), blob("export default function Page() {}\n"), blob(string([]byte{0x89, 'P', 'N', 'G', 0xff, 0x00})))
+	if updated, err := c.UpdateTemplate("start", starter); updated || err != nil || len(asked) != 0 {
+		t.Errorf("with nothing to bring: updated = %v, %v, asked %q", updated, err, asked)
 	}
 }

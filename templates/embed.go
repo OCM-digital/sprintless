@@ -13,7 +13,7 @@ import (
 // the template is added here too; the test says when one is forgotten.
 //
 //go:embed nextjs/.github nextjs/.gitignore nextjs/AGENTS.md nextjs/CLAUDE.md nextjs/Makefile nextjs/README.md
-//go:embed nextjs/app nextjs/crawl nextjs/e2e nextjs/lib nextjs/netlify
+//go:embed nextjs/app nextjs/crawl nextjs/e2e nextjs/lib nextjs/netlify nextjs/public
 //go:embed nextjs/mise.toml nextjs/next.config.ts nextjs/package-lock.json nextjs/package.json
 //go:embed nextjs/playwright.config.ts nextjs/tsconfig.json
 var files embed.FS

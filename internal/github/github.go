@@ -5,8 +5,11 @@ package github
 
 import (
 	"bytes"
+	"crypto/sha1"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -682,6 +685,13 @@ func (c *Client) Blob(name, sha string) ([]byte, error) {
 // CommitBranch makes a branch in a repository from a commit on its main
 // branch, with one commit on it that makes the changes.
 func (c *Client) CommitBranch(name, branch, from, message string, changes []model.FileChange) error {
+	return c.commitOn(name, branch, from, message, changes)
+}
+
+// commitOn makes one commit of the changes on top of from: on a new branch
+// when one is named, and otherwise on the repository's main branch, which
+// from must be the head of.
+func (c *Client) commitOn(name, branch, from, message string, changes []model.FileChange) error {
 	base := "/repos/" + c.Org + "/" + url.PathEscape(name)
 	if c.Gitea {
 		files := []map[string]string{}
@@ -697,7 +707,11 @@ func (c *Client) CommitBranch(name, branch, from, message string, changes []mode
 			}
 			files = append(files, f)
 		}
-		return c.call("POST", base+"/contents", map[string]any{"branch": c.branch(name), "new_branch": branch, "message": message, "files": files}, nil)
+		body := map[string]any{"branch": c.branch(name), "message": message, "files": files}
+		if branch != "" {
+			body["new_branch"] = branch
+		}
+		return c.call("POST", base+"/contents", body, nil)
 	}
 	_, tree, err := c.commit(name, from)
 	if err != nil {
@@ -731,7 +745,101 @@ func (c *Client) CommitBranch(name, branch, from, message string, changes []mode
 	if err := c.call("POST", base+"/git/commits", map[string]any{"message": message, "tree": made.SHA, "parents": []string{from}}, &commit); err != nil {
 		return err
 	}
+	if branch == "" {
+		// Not forced: a main branch that has moved on in the meantime is left as it is.
+		return c.call("PATCH", base+"/git/refs/heads/"+url.PathEscape(c.branch(name)), map[string]any{"sha": commit.SHA}, nil)
+	}
 	return c.call("POST", base+"/git/refs", map[string]string{"ref": "refs/heads/" + branch, "sha": commit.SHA}, nil)
+}
+
+// What Sprintless writes on the commits it makes in the template that comes
+// with it. UpdateTemplate knows its own commits by them.
+const (
+	templateStarted = "Start from the template that comes with Sprintless"
+	templateUpdated = "Update to the template that comes with Sprintless"
+)
+
+// ErrTemplateChanged means the organization has changed the template that
+// came with Sprintless, so it is theirs to look after from then on.
+var ErrTemplateChanged = errors.New("the organization has changed the template itself, so it is left as it is")
+
+// UpdateTemplate brings the template that came with Sprintless up to what
+// this Sprintless carries, as one commit on its main branch, and reports
+// whether there was something to bring. Projects started from the template
+// then show that it has been updated. Only a template that nobody else has
+// committed to is touched: the last commit must be one Sprintless made.
+func (c *Client) UpdateTemplate(name string, files fs.FS) (bool, error) {
+	_, repos, err := c.List()
+	if err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(repos, func(r model.Repository) bool { return r.Name == name && r.Template && r.Sprintless }) {
+		return false, nil
+	}
+	head, err := c.Head(name)
+	if err != nil {
+		return false, err
+	}
+	has, err := c.Tree(name, head)
+	if err != nil {
+		return false, err
+	}
+	var changes []model.FileChange
+	carried := map[string]bool{}
+	err = fs.WalkDir(files, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(files, path)
+		if err != nil {
+			return err
+		}
+		carried[path] = true
+		// What git calls the file: the SHA-1 of its size and what it holds.
+		sum := sha1.Sum(append(fmt.Appendf(nil, "blob %d\x00", len(data)), data...))
+		if has[path].SHA != hex.EncodeToString(sum[:]) {
+			changes = append(changes, model.FileChange{Path: path, Mode: "100644", Data: data, Had: has[path].SHA})
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	for path, f := range has {
+		if !carried[path] {
+			changes = append(changes, model.FileChange{Path: path, Remove: true, Had: f.SHA})
+		}
+	}
+	if len(changes) == 0 {
+		return false, nil
+	}
+	var last struct {
+		Commit struct {
+			Message string `json:"message"`
+		} `json:"commit"`
+	}
+	at := "/commits/"
+	if c.Gitea {
+		at = "/git/commits/"
+	}
+	if err := c.call("GET", "/repos/"+c.Org+"/"+url.PathEscape(name)+at+head, nil, &last); err != nil {
+		return false, err
+	}
+	if m := last.Commit.Message; !strings.HasPrefix(m, templateStarted) && !strings.HasPrefix(m, templateUpdated) {
+		return false, ErrTemplateChanged
+	}
+	slices.SortFunc(changes, func(a, b model.FileChange) int { return strings.Compare(a.Path, b.Path) })
+	err = c.commitOn(name, "", head, templateUpdated, changes)
+	// Without the permission Workflows the template has no workflow, and
+	// goes on without it.
+	if e, ok := err.(*Error); ok && strings.Contains(strings.ToLower(e.Message), "workflow") {
+		changes = slices.DeleteFunc(changes, func(ch model.FileChange) bool { return strings.HasPrefix(ch.Path, ".github/workflows/") })
+		if len(changes) == 0 {
+			return false, nil
+		}
+		err = c.commitOn(name, "", head, templateUpdated, changes)
+	}
+	return err == nil, err
 }
 
 // StartTemplate puts a template in an organization that has none made for
@@ -771,7 +879,7 @@ func (c *Client) CreateTemplate(name, about string, files fs.FS) error {
 	if err != nil {
 		return err
 	}
-	const message = "Start from the template that comes with Sprintless"
+	const message = templateStarted
 	base := "/repos/" + c.Org + "/" + name
 
 	if c.Gitea {

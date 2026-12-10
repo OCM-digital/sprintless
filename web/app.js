@@ -858,7 +858,26 @@ function openPickChange(p, changes, working) {
       ),
       search,
       list,
-      h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"))
+      h(
+        "div",
+        { class: "form-buttons" },
+        h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"),
+        // None of them is the one: start a new change from here.
+        h(
+          "button",
+          {
+            type: "button",
+            class: "primary",
+            disabled: !machine(),
+            title: machine() ? `Start a change on ${machineName(machine())}` : "Choose the machine you are at under Dev environment first",
+            onclick: () => {
+              dialog.close();
+              openChangeForm();
+            },
+          },
+          "+ New change"
+        )
+      )
     )
   );
   dialog.showModal();
