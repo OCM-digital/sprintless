@@ -255,6 +255,15 @@ func TestAddProject(t *testing.T) {
 	if err != nil || len(v.Missing) != 4 {
 		t.Fatalf("add intranet: %v, missing %v", err, v.Missing)
 	}
+	// The front page gets what a project says about itself, also asked for once.
+	for range 2 {
+		if got := s.Readmes([]string{"intranet"}); got["intranet"] != "# Start here\n" {
+			t.Fatalf("readmes = %v", got)
+		}
+	}
+	if !slices.Equal(forge.read, []string{"starter", "intranet"}) {
+		t.Fatalf("asked for %v; want each README read once", forge.read)
+	}
 	s.AddMachine("anna", "laptop")
 	if _, err := s.Start("intranet", Change{Name: "First", Owner: "anna", Machine: "laptop"}); !errors.Is(err, ErrInvalid) {
 		t.Errorf("a change in a project that is not ready: %v", err)

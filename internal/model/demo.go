@@ -11,6 +11,58 @@ const (
 	RunnerDeveloper  = "developer"
 )
 
+// demoReadmes is what the made-up projects say about themselves.
+var demoReadmes = map[string]string{
+	"webshop": `# Webshop
+
+The shop at acme.example: catalogue, basket, checkout and the wishlist.
+
+## Getting started
+
+    make setup
+    make up
+
+The shop then answers on http://localhost:3000 with a seeded catalogue.
+
+## What is where
+
+| Folder | Holds |
+| --- | --- |
+| app/ | The pages and the API routes |
+| lib/ | Prices, stock and the basket |
+| e2e/ | The journeys a customer takes |
+
+## Tests
+
+- **unit** for prices, discounts and stock
+- **integration** against a real database
+- **e2e** for checkout, from basket to receipt
+`,
+	"invoices": `# Invoice tool
+
+Turns the hours in the time sheet into invoices, and sends them on the first
+of the month.
+
+## Getting started
+
+1. Run make setup
+2. Copy the keys for the bank from the test environment
+3. Run make up and open http://localhost:8080
+
+## How an invoice is made
+
+Hours are summed per customer and priced from the agreement in force on the
+day they were worked. A draft is made first; nothing is sent until someone in
+finance has approved the run.
+
+## Commands
+
+    make test-unit
+    make test-integration
+    make package
+`,
+}
+
 func NewDemoStore() *Store {
 	suite := func(id, runsOn, duration string) Requirement {
 		return Requirement{ID: id, Kind: KindSuite, Name: id, RunsOn: runsOn, Duration: duration}

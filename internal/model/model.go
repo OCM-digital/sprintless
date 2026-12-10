@@ -809,8 +809,8 @@ type Store struct {
 	Hosting Hosting
 	// The accounts on Netlify an administrator has added, with their tokens.
 	netlify []Netlify
-	// What the templates say about themselves, kept for a while so GitHub is
-	// not asked every time someone is about to pick one.
+	// What the repositories say about themselves, kept for a while so GitHub
+	// is not asked every time someone opens the front page or picks a template.
 	readmes map[string]readme
 }
 

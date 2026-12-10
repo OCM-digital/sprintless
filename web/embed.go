@@ -12,7 +12,7 @@ import (
 
 // Files is the website: plain HTML, CSS and JavaScript with no build step, and the logo.
 //
-//go:embed index.html style.css app.js coder.js mark.png wordmark.png favicon.png intro.jpg track.webp
+//go:embed index.html style.css app.js coder.js mark.png wordmark.png favicon.png intro.jpg track.webp slogan.webp
 var Files embed.FS
 
 var unpack = sync.OnceValues(func() (fs.FS, string) {

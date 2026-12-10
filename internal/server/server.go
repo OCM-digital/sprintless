@@ -410,6 +410,19 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 		writeJSON(w, http.StatusOK, projects)
 	})
 
+	// The start of each project's README, for the front page. Like the
+	// projects themselves, only for people with access to the repository.
+	mux.HandleFunc("GET /api/readmes", func(w http.ResponseWriter, r *http.Request) {
+		ids := []string{}
+		name := user(r)
+		for _, p := range store.Projects() {
+			if name == "" || slices.Contains(p.Members, name) {
+				ids = append(ids, p.ID)
+			}
+		}
+		writeJSON(w, http.StatusOK, store.Readmes(ids))
+	})
+
 	// Move a requirement to a gate, or out of the pipeline with an empty
 	// gateId. In a gate it also needs the runner it is met on.
 	mux.HandleFunc("POST /api/projects/{project}/move", func(w http.ResponseWriter, r *http.Request) {

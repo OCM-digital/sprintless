@@ -38,6 +38,12 @@ func TestAPI(t *testing.T) {
 		t.Fatalf("unexpected demo data: %d projects", len(projects))
 	}
 
+	rec = do(t, h, "GET", "/api/readmes", "")
+	var readmes map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &readmes); err != nil || rec.Code != 200 || !strings.HasPrefix(readmes["webshop"], "# Webshop") {
+		t.Fatalf("GET readmes: %d %v %v", rec.Code, err, readmes)
+	}
+
 	rec = do(t, h, "POST", "/api/projects/webshop/move", `{"requirementId":"visual","gateId":"merge","runsOn":"github"}`)
 	var p model.ProjectView
 	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil || rec.Code != 200 {

@@ -85,17 +85,18 @@ type Repository struct {
 	Readme string `json:"readme,omitempty"`
 }
 
-// readme is a template's README and when GitHub was asked for it.
+// readme is a repository's README and when GitHub was asked for it.
 type readme struct {
 	text string
 	read time.Time
 }
 
-// How long a template's README is taken to still say the same, and how much
-// of a long one is passed on.
+// How long a README is taken to still say the same, how much of a long one
+// is passed on, and how much of it the front page gets to show its start.
 const (
 	readmeHolds = 5 * time.Minute
 	readmeMost  = 60_000
+	readmeShown = 4_000
 )
 
 // TemplateTopic is the topic a template repository carries on GitHub to say
@@ -159,34 +160,67 @@ func (s *Store) Repositories() (available, templates []Repository) {
 	// GitHub is asked without the lock held, for all of them at once.
 	var wait sync.WaitGroup
 	for i := range templates {
-		t := &templates[i]
-		s.mu.Lock()
-		known, ok := s.readmes[t.Name]
-		s.mu.Unlock()
-		if ok && time.Since(known.read) < readmeHolds {
-			t.Readme = known.text
-			continue
-		}
-		wait.Go(func() {
-			text, err := s.Forge.Readme(t.Name)
-			if err != nil {
-				// A template can be picked without its README.
-				return
-			}
-			if len(text) > readmeMost {
-				text = strings.ToValidUTF8(text[:readmeMost], "")
-			}
-			t.Readme = text
-			s.mu.Lock()
-			if s.readmes == nil {
-				s.readmes = map[string]readme{}
-			}
-			s.readmes[t.Name] = readme{text, time.Now()}
-			s.mu.Unlock()
-		})
+		wait.Go(func() { templates[i].Readme = s.readme(templates[i].Name) })
 	}
 	wait.Wait()
 	return available, templates
+}
+
+// readme returns what a repository says about itself, from GitHub when it
+// was not asked just now. A repository without a README, or one GitHub will
+// not hand over, says nothing.
+func (s *Store) readme(name string) string {
+	s.mu.Lock()
+	known, ok := s.readmes[name]
+	s.mu.Unlock()
+	if ok && time.Since(known.read) < readmeHolds {
+		return known.text
+	}
+	text, err := s.Forge.Readme(name)
+	if err != nil {
+		// What was read earlier is better than nothing.
+		return known.text
+	}
+	if len(text) > readmeMost {
+		text = strings.ToValidUTF8(text[:readmeMost], "")
+	}
+	s.mu.Lock()
+	if s.readmes == nil {
+		s.readmes = map[string]readme{}
+	}
+	s.readmes[name] = readme{text, time.Now()}
+	s.mu.Unlock()
+	return text
+}
+
+// Readmes returns the start of what each of the projects says about itself
+// in its README, for the front page to show. A project without one is left out.
+func (s *Store) Readmes(projectIDs []string) map[string]string {
+	out := map[string]string{}
+	if s.Forge == nil {
+		for _, id := range projectIDs {
+			if text := demoReadmes[id]; text != "" {
+				out[id] = text
+			}
+		}
+		return out
+	}
+	texts := make([]string, len(projectIDs))
+	var wait sync.WaitGroup
+	for i, id := range projectIDs {
+		wait.Go(func() { texts[i] = s.readme(id) })
+	}
+	wait.Wait()
+	for i, id := range projectIDs {
+		text := texts[i]
+		if len(text) > readmeShown {
+			text = strings.ToValidUTF8(text[:readmeShown], "")
+		}
+		if strings.TrimSpace(text) != "" {
+			out[id] = text
+		}
+	}
+	return out
 }
 
 func (s *Store) repositories() (available, templates []Repository) {

@@ -19,6 +19,8 @@ function save(key, value) {
 
 const state = {
   projects: [],
+  readmes: null, // per project: the start of its README, once it is read
+  readmesOf: "", // the projects the READMEs were asked for
   projectId: null, // from the address: /webshop
   tab: "pipeline", // which view is open, from the address: /webshop/requirements
   page: null, // a page that belongs to no project, from the address: /-/administration
@@ -1982,13 +1984,52 @@ function taskEl({ p, i, c }) {
   );
 }
 
+// readReadmes asks for the start of each project's README, once for the
+// projects there are, and draws the front page again when they are here.
+async function readReadmes(projects) {
+  const key = projects.map((p) => p.id).join("\n");
+  if (!key || key === state.readmesOf) return;
+  state.readmesOf = key;
+  try {
+    state.readmes = await api("GET", "/api/readmes", undefined, false);
+  } catch {
+    // The projects can be opened without their pictures.
+    return;
+  }
+  if (!state.page && !state.projectId) renderFront();
+}
+
+// shotEl is the picture on a project's card: the start of its README, drawn
+// small like a page seen from a distance. A project without one gets its
+// first letter. It is only to look at, so nothing in it can be reached.
+function shotEl(p) {
+  const text = (state.readmes?.[p.id] ?? "")
+    // A line that is only HTML, as badges and centred logos are, draws as noise.
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/^[ \t]*(?:<[^>\n]+>[ \t]*)+$/gm, "");
+  return h(
+    "span",
+    { class: "project-shot", "aria-hidden": "true", inert: true },
+    text.trim()
+      ? h("div", { class: "readme project-shot-page" }, markdown(text))
+      : h("span", { class: "project-shot-none" }, state.readmes ? p.name.trim().slice(0, 1).toUpperCase() : "")
+  );
+}
+
 // The front page: what waits for you, then the projects you can open and
 // the way to add one.
 function renderFront() {
   const projects = visible();
+  readReadmes(projects);
   const tasks = myTasks();
   const add = can.add() && h("button", { class: "primary", onclick: openAddProject }, "Add a project");
   document.getElementById("front").replaceChildren(
+    h(
+      "div",
+      { class: "hero" },
+      h("img", { class: "hero-slogan", src: "/slogan.webp", width: 684, height: 444, alt: "Gates over sprints. Human judgment where it matters, over rituals on a calendar." }),
+      h("img", { class: "hero-track", src: "/track.webp", width: 1500, height: 681, alt: "" })
+    ),
     h("div", { class: "section-head" }, h("h1", {}, "Your tasks"), tasks.length > 0 && h("span", { class: "task-count" }, String(tasks.length))),
     tasks.length
       ? h("div", { class: "my-tasks" }, tasks.map(taskEl))
@@ -2002,9 +2043,14 @@ function renderFront() {
             h(
               "button",
               { class: "project-card", onclick: () => go(p.id) },
-              h("span", { class: "project-card-name" }, p.name),
-              h("span", { class: "muted" }, p.repo),
-              p.missing.length > 0 && h("span", { class: "not-ready-mark" }, "Not ready for Sprintless yet")
+              shotEl(p),
+              h(
+                "span",
+                { class: "project-card-text" },
+                h("span", { class: "project-card-name" }, p.name),
+                h("span", { class: "muted" }, p.repo),
+                p.missing.length > 0 && h("span", { class: "not-ready-mark" }, "Not ready for Sprintless yet")
+              )
             )
           )
         )
