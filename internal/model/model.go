@@ -847,6 +847,7 @@ type Store struct {
 	// sets it, and it is never shown again.
 	anthropicKey string
 	backupDays   int // how many days backups of the repositories are kept; 0 is not set
+	previewMax   int // how many changes are shown running at a time; 0 is not set
 	// What a request for change is called everywhere people see one; empty
 	// is DefaultChangeTerm.
 	changeTerm string
@@ -1000,6 +1001,26 @@ func (s *Store) SetSprintlessTemplatesOnly(only bool) {
 	defer s.mu.Unlock()
 	s.sprintlessOnly = only
 	s.save()
+}
+
+// PreviewMax returns how many changes an administrator has said are shown
+// running at a time, or 0 when nobody has said.
+func (s *Store) PreviewMax() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.previewMax
+}
+
+// SetPreviewMax says how many changes are shown running at a time.
+func (s *Store) SetPreviewMax(n int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n < 1 || n > 100 {
+		return fmt.Errorf("Between 1 and 100 changes are shown running at a time: %w", ErrInvalid)
+	}
+	s.previewMax = n
+	s.save()
+	return nil
 }
 
 // BackupDays returns how many days the backups of the repositories are kept,

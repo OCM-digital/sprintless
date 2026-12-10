@@ -72,7 +72,7 @@ On the server:
                                           environment on the server may use, as Docker writes them (4g, 2)
                                         For the previews, a change that is submitted shown running on the
                                         server to whoever approves it, which need Docker and the same domain:
-                                          SPRINTLESS_PREVIEW_MAX, how many run at a time (4), and
+                                          SPRINTLESS_PREVIEW_MAX, how many run at a time (4) until an administrator says, and
                                           SPRINTLESS_PREVIEW_IDLE, how long one runs with nobody looking (3h);
                                           the rest sleep until someone opens them. SPRINTLESS_PREVIEW_MEMORY
                                           and SPRINTLESS_PREVIEW_CPUS, what one may use, as Docker writes them
@@ -228,6 +228,7 @@ func runServer(args []string) {
 		}
 		previews.Idle, _ = time.ParseDuration(os.Getenv("SPRINTLESS_PREVIEW_IDLE"))
 		previews.Max, _ = strconv.Atoi(os.Getenv("SPRINTLESS_PREVIEW_MAX"))
+		previews.MaxSet = store.PreviewMax
 		// The secrets of environments are kept in a vault beside the state.
 		// Its key is kept apart: in SPRINTLESS_VAULT_KEY, or else in a file
 		// of its own that is made the first time.

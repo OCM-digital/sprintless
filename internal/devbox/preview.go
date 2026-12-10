@@ -50,6 +50,9 @@ type Previews struct {
 	// how many run at a time.
 	Idle time.Duration
 	Max  int
+	// MaxSet returns how many an administrator has said run at a time, or 0
+	// when nobody has said and Max holds. Nil, Max holds.
+	MaxSet func() int
 	// What a preview may use of the host, as Docker writes it. Empty is no limit.
 	Memory, CPUs string
 	Log          func(format string, args ...any)
@@ -73,6 +76,20 @@ const (
 	PreviewFailed   = "failed" // it could not be started, or make up stopped by itself
 	PreviewAsleep   = "asleep" // stopped until someone asks for it
 )
+
+// Limit returns how many previews run at a time: what an administrator has
+// said, or else what the server was started with, or else four.
+func (p *Previews) Limit() int {
+	if p.MaxSet != nil {
+		if n := p.MaxSet(); n > 0 {
+			return n
+		}
+	}
+	if p.Max > 0 {
+		return p.Max
+	}
+	return 4
+}
 
 // PreviewStatus is how the preview of a change is.
 type PreviewStatus struct {
@@ -359,8 +376,8 @@ func (p *Previews) reconcile(ctx context.Context) {
 		case asleep:
 		case time.Since(last) > p.Idle:
 			why = fmt.Sprintf("nobody has looked at it for %s", p.Idle)
-		case running >= p.Max:
-			why = fmt.Sprintf("%d others were looked at later, and no more run at a time", p.Max)
+		case running >= p.Limit():
+			why = fmt.Sprintf("%d others were looked at later, and no more run at a time", p.Limit())
 		}
 		if asleep || why != "" {
 			if exists {

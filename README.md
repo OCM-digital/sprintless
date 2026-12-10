@@ -410,8 +410,10 @@ it runs while it is developed, not what `make package` builds.
   installed are there for the next.
 - A preview nobody has opened for three hours is put to sleep, and woken by
   the next who opens it. Four run at a time; the ones looked at longest ago
-  sleep. `SPRINTLESS_PREVIEW_IDLE` (such as `1h`) and
-  `SPRINTLESS_PREVIEW_MAX` change that, and `SPRINTLESS_PREVIEW_MEMORY` and
+  sleep. An administrator says how many run at a time on the
+  administration page, under **Previews**; `SPRINTLESS_PREVIEW_MAX` is what
+  holds until then. `SPRINTLESS_PREVIEW_IDLE` (such as `1h`) says how long
+  one runs with nobody looking, and `SPRINTLESS_PREVIEW_MEMORY` and
   `SPRINTLESS_PREVIEW_CPUS` say what one may use, as Docker writes them.
 - Whoever has a preview's address sees it, signed in or not. The address
   cannot be guessed; pass it on as you would a link to a draft.

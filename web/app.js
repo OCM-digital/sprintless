@@ -3084,6 +3084,17 @@ async function renderAdministration() {
     }
     render();
   };
+  // How many changes are shown running on the server at a time.
+  const maxInput = h("input", { type: "number", name: "max", min: 1, max: 100, value: settings.previews.max, required: true });
+  const saveMax = async () => {
+    try {
+      settings = await api("PUT", "/api/settings/preview-max", { max: Number(maxInput.value) });
+      good(`Up to ${settings.previews.max} changes are shown running at a time.`);
+    } catch (err) {
+      toast(err.message);
+    }
+    render();
+  };
   // Whether a new project can only be started from a template made for Sprintless.
   const onlyBox = h("input", {
     type: "checkbox",
@@ -3177,6 +3188,23 @@ async function renderAdministration() {
     h("h2", {}, "Templates"),
     h("p", { class: "hint" }, `A new project can be started from any template repository in ${state.me.org || "the organization"}. One made for Sprintless carries the topic ${TEMPLATE_TOPIC} on GitHub, and its projects can be worked on right away.`),
     h("label", { class: "setting-check", for: "sprintless-templates-only" }, onlyBox, "Only let new projects be started from templates made for Sprintless"),
+    h("h2", {}, "Previews"),
+    h("p", { class: "hint" }, words("A change that is submitted runs on this server, in a container of its own, for whoever is to approve it. When more are open than run at a time, the ones looked at longest ago sleep, and wake when someone opens them.")),
+    !settings.previews.can && h("p", { class: "hint" }, "This server cannot show changes running yet: it has no Docker to run them in."),
+    h(
+      "form",
+      {
+        class: "key-form",
+        onsubmit: (e) => {
+          e.preventDefault();
+          saveMax();
+        },
+      },
+      h("label", { for: "preview-max" }, "How many changes run at a time?"),
+      Object.assign(maxInput, { id: "preview-max" }),
+      h("button", { type: "submit", class: "primary" }, "Save")
+    ),
+    h("p", { class: "hint" }, "Each takes memory while it runs, so the number depends on the server and on what the projects are."),
     h("h2", {}, "Semantics"),
     h("p", { class: "hint" }, "The words Sprintless uses, on these pages and in the sprintless tool in the terminal."),
     h(

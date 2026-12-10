@@ -151,6 +151,16 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 		writeJSON(w, http.StatusOK, people)
 	})
 
+	// How many changes are shown running at a time.
+	previewMax := func() int {
+		if opts.Previews != nil {
+			return opts.Previews.Limit()
+		}
+		if n := store.PreviewMax(); n > 0 {
+			return n
+		}
+		return 4
+	}
 	// What an administrator sets for the whole server. The key itself is
 	// never sent back, only whether there is one and how it ends.
 	settings := func(w http.ResponseWriter) {
@@ -164,6 +174,7 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 			"netlify":                 store.NetlifyAccounts(),
 			"changeTerm":              store.ChangeTerm(),
 			"sprintlessTemplatesOnly": store.SprintlessTemplatesOnly(),
+			"previews":                map[string]any{"max": previewMax(), "can": opts.Previews != nil && opts.Previews.Boxes.Available()},
 		})
 	}
 	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) {
@@ -191,6 +202,21 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 			return
 		}
 		if err := store.SetChangeTerm(body.Term); err != nil {
+			writeError(w, err)
+			return
+		}
+		settings(w)
+	})
+
+	// An administrator says how many changes are shown running at a time.
+	mux.HandleFunc("PUT /api/settings/preview-max", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Max int `json:"max"`
+		}
+		if !may(w, r) || !readJSON(w, r, &body) {
+			return
+		}
+		if err := store.SetPreviewMax(body.Max); err != nil {
 			writeError(w, err)
 			return
 		}
