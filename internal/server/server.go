@@ -963,7 +963,19 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 			model.Result{Status: body.Status, Summary: body.Summary, Log: body.Log, Commit: body.Commit, Machine: body.Machine, By: user(r)}))
 	})
 
-	// Run a test of local development again for a change.
+	// Send what the main branch holds through the pipeline again, without a change.
+	mux.HandleFunc("POST /api/projects/{project}/release-main", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r, model.RoleDevOps) {
+			return
+		}
+		by := user(r)
+		if by == "" {
+			by = r.URL.Query().Get("person")
+		}
+		reply(w)(store.ReleaseMain(r.PathValue("project"), by))
+	})
+
+	// Run a test again for a change.
 	mux.HandleFunc("POST /api/projects/{project}/items/{item}/rerun", func(w http.ResponseWriter, r *http.Request) {
 		if !may(w, r, model.RoleDeveloper) {
 			return

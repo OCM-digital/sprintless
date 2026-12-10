@@ -97,6 +97,15 @@ func main() {
 		}
 	case "update":
 		err = runUpdate()
+	case "from-zero":
+		// The check that a project works where it has never been: run in
+		// the project's folder, by Sprintless or by hand.
+		dir, _ := os.Getwd()
+		if err := agent.FromZero(context.Background(), dir, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "✗ "+err.Error())
+			os.Exit(1)
+		}
+		fmt.Println("✓ The project works from zero")
 	case "git-credential":
 		err = runGitCredential(os.Args[2:])
 	case "server":

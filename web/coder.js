@@ -650,7 +650,7 @@ function drawSide() {
             try {
               await api("POST", coderAt("/commit"), { message: message.value.trim() }, "Committing…");
               coder.message = "";
-              toast("Committed. The sprintless tool pushes it and runs the checks.");
+              good("Committed. The sprintless tool pushes it and runs the checks.");
             } catch (err) {
               toast(err.message);
             }
@@ -871,7 +871,7 @@ function drawPreview(navigate) {
           title: "Copy the address, to open it on a phone or pass it to someone",
           onclick: async () => {
             await navigator.clipboard.writeText(at).catch(() => {});
-            toast("Copied. Anyone with the address sees your local server while it runs.");
+            good("Copied. Anyone with the address sees your local server while it runs.");
           },
         },
         "Copy link"

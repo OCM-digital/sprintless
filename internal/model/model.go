@@ -294,6 +294,9 @@ type Project struct {
 	// The template the project was started from, when Sprintless started it,
 	// and the commit of the template it has everything from. TemplateHead is
 	// the template's latest commit, as GitHub last said.
+	// It has been given the check that it works from zero. Taken out of
+	// the gate afterwards, the check is not put back.
+	FromZero       bool   `json:",omitempty"`
 	Template       string `json:",omitempty"`
 	TemplateCommit string `json:",omitempty"`
 	TemplateHead   string `json:",omitempty"`
@@ -629,10 +632,17 @@ func (p *Project) advance() {
 // act asks GitHub to do what happens behind the gate an item is at: merge its
 // pull request, and move the branch an environment is deployed from.
 func (p *Project) act(it *Item) error {
+	at := slices.IndexFunc(p.Steps, func(s Step) bool { return s.Kind == StepGate && s.ID == it.Gate })
+	return p.actFrom(it, at, false)
+}
+
+// actFrom asks GitHub to do what happens behind a step, up to the next
+// gate. With held, an environment whose branch holds the commit already
+// says so too: it is where the commit is released, moved or not.
+func (p *Project) actFrom(it *Item, at int, held bool) error {
 	if p.forge == nil {
 		return nil
 	}
-	at := slices.IndexFunc(p.Steps, func(s Step) bool { return s.Kind == StepGate && s.ID == it.Gate })
 	for _, s := range p.Steps[at+1:] {
 		switch {
 		case s.Kind == StepGate:
@@ -657,7 +667,7 @@ func (p *Project) act(it *Item) error {
 				return err
 			}
 			// A branch that was further ahead already holds the change.
-			if moved {
+			if moved || held {
 				for i := range p.Steps {
 					if p.Steps[i].Kind == StepEnvironment && p.Steps[i].ID == s.To {
 						p.Steps[i].Version = short(it.Commit)
@@ -717,9 +727,15 @@ func (p *Project) pass(it *Item) {
 	if len(it.Journey) > journeyKept {
 		it.Journey = it.Journey[len(it.Journey)-journeyKept:]
 	}
-	it.Gate, it.Results = "", map[string]Result{}
 	// It has left the developer's machine.
 	maps.DeleteFunc(p.Checkouts, func(_, id string) bool { return id == it.ID })
+	p.settle(it, at)
+}
+
+// settle puts an item where it comes to rest behind a step: at the next
+// gate, or done if there is none, in the shape the actions on the way give it.
+func (p *Project) settle(it *Item, at int) {
+	it.Gate, it.Results = "", map[string]Result{}
 	for _, s := range p.Steps[at+1:] {
 		switch {
 		case s.Kind == StepGate:
@@ -1656,11 +1672,17 @@ func (s *Store) Rerun(projectID, itemID, reqID, by string) (ProjectView, error) 
 		return ProjectView{}, err
 	}
 	g := p.gate(it.Gate)
-	if g == nil || !g.Local {
-		return ProjectView{}, fmt.Errorf("%q is not in local development, where a test can be run again: %w", it.Title, ErrInvalid)
+	if g == nil {
+		return ProjectView{}, fmt.Errorf("%q waits at no gate, so there is no test to run again: %w", it.Title, ErrInvalid)
 	}
-	if !slices.ContainsFunc(g.Requirements, func(r Requirement) bool { return r.ID == reqID && r.Kind == KindSuite }) {
+	at := slices.IndexFunc(g.Requirements, func(r Requirement) bool { return r.ID == reqID && r.Kind == KindSuite })
+	if at < 0 {
 		return ProjectView{}, fmt.Errorf("%q is not a test %q waits for: %w", reqID, it.Title, ErrInvalid)
+	}
+	// On a developer's machine and on the Sprintless server a test is run
+	// again when its result is let go. A run on GitHub is GitHub's to rerun.
+	if !g.Local && g.Requirements[at].RunsOn != RunnerSprintless {
+		return ProjectView{}, fmt.Errorf("%s runs on GitHub for %q. Run it again there: %w", g.Requirements[at].Name, it.Title, ErrInvalid)
 	}
 	if it.Results[reqID].Status == StatusRunning {
 		return ProjectView{}, fmt.Errorf("the test is running already: %w", ErrInvalid)
@@ -1669,6 +1691,45 @@ func (s *Store) Rerun(projectID, itemID, reqID, by string) (ProjectView, error) 
 		it.Results = map[string]Result{}
 	}
 	it.Results[reqID] = Result{Status: StatusWaiting, Summary: "Asked to run again", By: by}
+	return p.view(), nil
+}
+
+// ReleaseMain sends what the main branch holds through the pipeline again,
+// from behind the merge, without a change: for an environment that was
+// added since, or one that is to get the latest once more. It stops at the
+// gates on the way like anything else that was merged.
+func (s *Store) ReleaseMain(projectID, by string) (ProjectView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.save()
+	p, err := s.project(projectID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	merge := slices.IndexFunc(p.Steps, func(st Step) bool { return st.Kind == StepAction && st.Merges })
+	if merge < 0 || !slices.ContainsFunc(p.Steps[merge+1:], func(st Step) bool { return st.Kind == StepEnvironment }) {
+		return ProjectView{}, fmt.Errorf("%s has no environment behind the merge to release to. Add one first: %w", p.Name, ErrInvalid)
+	}
+	s.nextID++
+	head := fmt.Sprintf("%07x", 0xa11ce00+s.nextID)
+	if p.forge != nil {
+		if head, err = p.forge.Head(p.ID); err != nil {
+			return ProjectView{}, err
+		}
+	}
+	if slices.ContainsFunc(p.Items, func(it Item) bool { return it.Branch == "" && it.Commit == head && it.Gate != "" }) {
+		return ProjectView{}, fmt.Errorf("%s of the main branch is on its way through the pipeline already: %w", short(head), ErrInvalid)
+	}
+	it := Item{
+		ID: fmt.Sprintf("change-%d", s.nextID), Kind: "release", Title: "Release of main", Ref: short(head), Commit: head, Owner: by,
+		About: "What the main branch holds, released as it is, without a change.", Results: map[string]Result{},
+	}
+	if err := p.actFrom(&it, merge, true); err != nil {
+		return ProjectView{}, err
+	}
+	p.settle(&it, merge)
+	p.Items = append(p.Items, it)
+	p.advance()
 	return p.view(), nil
 }
 

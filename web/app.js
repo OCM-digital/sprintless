@@ -184,13 +184,19 @@ async function api(method, path, body, wait = method === "GET" ? "Fetching…" :
 }
 
 let toastTimer;
-function toast(message) {
+// toast shows a line at the bottom of the screen for a few seconds. It is
+// red, for something that went wrong, unless kind says otherwise: "good" is
+// green, for something that went the way it was meant to, and "note" is
+// neutral, for something that is only worth knowing.
+function toast(message, kind = "bad") {
   const el = document.getElementById("toast");
+  el.className = `toast ${kind}`;
   el.textContent = message;
   el.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (el.hidden = true), 4000);
 }
+const good = (message) => toast(message, "good");
 
 // change sends one edit to the server and redraws with the project it returns.
 async function change(method, path, body) {
@@ -320,7 +326,7 @@ function runAgainButton(req) {
         // The change is shown, so how the run goes can be followed on the test.
         state.itemId = working.id;
         await change("POST", `/items/${working.id}/rerun`, { requirementId: req.id });
-        if (!online(machine())) toast(`${req.name} runs for “${working.title}” when the sprintless tool on ${on} is started.`);
+        if (!online(machine())) toast(`${req.name} runs for “${working.title}” when the sprintless tool on ${on} is started.`, "note");
       },
     },
     svg
@@ -387,7 +393,13 @@ function card(req, check, where = "gate") {
       h(
         "div",
         { class: "card-status" },
-        check.later ? pill("waiting", "After the tests") : pill(check.status, STATUS_LABEL[check.status]),
+        check.later
+          ? pill("waiting", "After the tests")
+          : check.status === "running"
+            ? h("span", { class: "pill running turning" }, spinner(), "Running")
+            : check.status === "waiting" && req.kind !== "approval"
+              ? h("span", { class: "pill waiting queued", title: "It runs when what is in front of it is done" }, "Next in line")
+              : pill(check.status, STATUS_LABEL[check.status]),
         // What an AI review found, in the line it gives.
         req.kind === "review" && check.summary && h("span", { class: "card-summary", title: check.summary }, check.summary),
         // A test the dev environment could not run says what it is missing.
@@ -675,6 +687,77 @@ function workingChange(p) {
   return { working, missing: working ? working.checks.filter((c) => c.status !== "passed").map((c) => c.name) : [] };
 }
 
+// ---- Submitting when the tests have passed ----
+//
+// A change can be submitted while its tests of local development still run:
+// it is remembered here, in this browser, and submitted as soon as they have
+// all passed. A test that fails takes it off again.
+state.submits = load("sprintless.submits", {});
+const submitKey = (id, projectId = state.projectId) => `${projectId}\n${id}`;
+const queuedSubmit = (id) => state.submits[submitKey(id)];
+
+// stillTesting says which of a change's checks are yet to pass and which have
+// failed.
+const stillTesting = (item) => ({
+  pending: item.checks.filter((c) => c.status === "running" || c.status === "waiting").map((c) => c.name),
+  failed: item.checks.filter((c) => c.status === "failed").map((c) => c.name),
+});
+
+function queueSubmit(item, draft) {
+  state.submits[submitKey(item.id)] = { draft };
+  save("sprintless.submits", state.submits);
+  render();
+}
+
+function cancelSubmit(id, projectId = state.projectId) {
+  delete state.submits[submitKey(id, projectId)];
+  save("sprintless.submits", state.submits);
+  render();
+}
+
+// submitQueued submits what was waiting for its tests, now that they are
+// done. It is called whenever the server has told something new.
+let submitting = false;
+async function submitQueued() {
+  if (submitting) return;
+  submitting = true;
+  try {
+    for (const [key, { draft }] of Object.entries(state.submits)) {
+      const [projectId, id] = key.split("\n");
+      const p = state.projects.find((x) => x.id === projectId);
+      if (!p) continue; // not a project that is shown here now
+      const item = p.items.find((i) => i.id === id);
+      // Deleted, or submitted from somewhere else.
+      if (!item || item.kind !== "branch") {
+        cancelSubmit(id, projectId);
+        continue;
+      }
+      const { pending, failed } = stillTesting(item);
+      if (failed.length) {
+        cancelSubmit(id, projectId);
+        toast(words(`“${item.title}” was not submitted: ${failed.join(", ")} failed.`));
+        continue;
+      }
+      if (pending.length) continue;
+      delete state.submits[key];
+      save("sprintless.submits", state.submits);
+      try {
+        const updated = await api("POST", `/api/projects/${projectId}/items/${id}/pull-request`, { draft }, false);
+        state.projects = state.projects.map((x) => (x.id === updated.id ? updated : x));
+        good(words(`The tests passed, and “${item.title}” is submitted.`));
+      } catch (err) {
+        toast(words(`“${item.title}” was not submitted: ${err.message}`));
+      }
+      render();
+    }
+  } finally {
+    submitting = false;
+  }
+}
+
+// spinner turns while something runs.
+const spinner = () => h("span", { class: "spinner", "aria-hidden": "true" });
+
 // envAfter is the environment a change is put in right behind a gate, before
 // the next one.
 function envAfter(p, gate) {
@@ -715,11 +798,11 @@ function actionEls(action, column, p) {
         {
           class: `action press${blocked ? " blocked" : ""}`,
           style: at(column, row),
-          title: !machine() ? "Choose the machine you are at under Dev environment first" : !working ? `No change is checked out on ${machine()}` : missing.length ? `Not passed yet: ${missing.join(", ")}` : words(`Drag ${working.title} here to submit it as a pull request`),
+          title: !machine() ? "Choose the machine you are at under Dev environment first" : !working ? `No change is checked out on ${machine()}` : queuedSubmit(working.id) ? words(`${working.title} is submitted when these have passed: ${missing.join(", ")}`) : missing.length ? (stillTesting(working).failed.length ? `Failed: ${stillTesting(working).failed.join(", ")}` : words(`Still running: ${missing.join(", ")}. Drag ${working.title} here and it is submitted when they have passed`)) : words(`Drag ${working.title} here to submit it as a pull request`),
         },
         h("span", { class: "step-label" }, "Action"),
         h("span", { class: "action-name" }, action.name),
-        h("span", { class: "action-detail" }, !machine() ? "Choose your machine" : !working ? "Nothing checked out" : missing.length ? "Checks not passed" : "Drag your change here")
+        h("span", { class: "action-detail" }, !machine() ? "Choose your machine" : !working ? "Nothing checked out" : queuedSubmit(working.id) ? "Submits when the tests pass" : !missing.length ? "Drag your change here" : stillTesting(working).failed.length ? "Checks not passed" : "Tests running: drag your change here")
       )
     : h(
         "div",
@@ -733,7 +816,26 @@ function actionEls(action, column, p) {
         },
         h("div", { class: "step-label" }, "Action"),
         h("span", { class: "action-name" }, action.name),
-        action.detail && h("span", { class: "action-detail" }, action.detail)
+        action.detail && h("span", { class: "action-detail" }, action.detail),
+        // What main holds can be sent on from here without a change: for an
+        // environment that was added since, or to release it once more.
+        action.merges &&
+          can.pipeline() &&
+          p.steps.slice(p.steps.indexOf(action) + 1).some((s) => s.kind === "environment") &&
+          h(
+            "button",
+            {
+              type: "button",
+              class: "release-main",
+              draggable: "false",
+              title: "Send what the main branch holds through the rest of the pipeline, without a change. It stops at the gates on the way.",
+              onclick: async (e) => {
+                e.stopPropagation();
+                await change("POST", `/release-main${state.me.login ? "" : `?person=${encodeURIComponent(state.user)}`}`);
+              },
+            },
+            "▶ Release main"
+          )
       );
 
   const cells = p.runners.map((runner, i) => {
@@ -759,7 +861,12 @@ function actionEls(action, column, p) {
     makeDropTarget(
       box,
       (drag) => drag.kind === "change" && drag.id === working?.id,
-      () => (missing.length ? toast(`Not passed yet: ${missing.join(", ")}`) : openPullRequestForm(working))
+      () => {
+        // What failed has to be put right first. What still runs is waited for.
+        const { failed } = stillTesting(working);
+        if (failed.length) return toast(`Failed: ${failed.join(", ")}`);
+        openPullRequestForm(working);
+      }
     );
   }
   const parts = [box, ...cells];
@@ -999,7 +1106,7 @@ function openDeleteChange(item) {
           state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
           dialog.close();
           render();
-          toast(`${item.title} is deleted.`);
+          good(`${item.title} is deleted.`);
         } catch (err) {
           error.textContent = err.message;
           error.hidden = false;
@@ -1061,7 +1168,20 @@ function workingEl(working) {
     { class: `working-on${working ? "" : " idle"}`, title: machine() ? `What ${machine()} has checked out` : null },
     h("span", { class: "step-label" }, "Working on"),
     working
-      ? localChange(working)
+      ? [
+          localChange(working),
+          queuedSubmit(working.id) &&
+            h(
+              "div",
+              { class: "submit-queued", role: "status" },
+              spinner(),
+              h("span", {}, (() => {
+                const done = working.checks.filter((c) => c.status === "passed").length;
+                return words(`Submits when the tests pass · ${done} of ${working.checks.length} passed`);
+              })()),
+              h("button", { type: "button", title: "Do not submit it after all", onclick: () => cancelSubmit(working.id) }, "Cancel")
+            ),
+        ]
       : h("div", { class: "local-empty" }, machine() ? "Drag a change here to start working on it" : "Choose the machine you are at under Dev environment first")
   );
   makeDropTarget(
@@ -1503,7 +1623,7 @@ async function addFromCatalog(test) {
   try {
     const updated = await api("POST", `/api/projects/${state.projectId}/catalog`, { id: test.id });
     state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
-    toast(`“${test.name}” is under “Tests not in pipeline” on the pipeline page.`);
+    good(`“${test.name}” is under “Tests not in pipeline” on the pipeline page.`);
   } catch (err) {
     toast(err.message);
   }
@@ -2070,7 +2190,7 @@ function taskEl({ p, i, c }) {
         try {
           const updated = await api("POST", `/api/projects/${p.id}/items/${i.id}/approvals`, { requirementId: c.requirementId });
           state.projects = state.projects.map((x) => (x.id === updated.id ? updated : x));
-          toast(`You approved “${i.title}”.`);
+          good(`You approved “${i.title}”.`);
         } catch (err) {
           toast(err.message);
         }
@@ -3097,7 +3217,7 @@ async function openTemplateUpdate(p) {
           state.projects = state.projects.map((x) => (x.id === updated.id ? updated : x));
           dialog.close();
           render();
-          toast(count("take") ? "The change “Update from the template” is started. It goes through the pipeline like any other." : "The project counts as up to date with its template.");
+          good(count("take") ? "The change “Update from the template” is started. It goes through the pipeline like any other." : "The project counts as up to date with its template.");
         } catch (err) {
           error.textContent = err.message;
           error.hidden = false;
@@ -3493,7 +3613,7 @@ async function openEnvironmentForm(step) {
       Object.assign(host, now);
       drawHosts(host.id);
       checkHost();
-      toast(`${host.name} is ready for subsites`);
+      good(`${host.name} is ready for subsites`);
     } catch (err) {
       error.textContent = err.message;
       error.hidden = false;
@@ -3673,7 +3793,7 @@ async function openEnvironmentForm(step) {
           if (editing) return;
           // It lands at the far end of the pipeline, so go there.
           document.querySelector(".new-env")?.scrollIntoView({ behavior: "smooth", inline: "end", block: "nearest" });
-          toast(
+          good(
             kind === "netlify-subsite"
               ? `${body.name} is in the pipeline. Its site is being built on Netlify, and ${body.path} is handed over within a minute.`
               : kind === "netlify-site"
@@ -4231,6 +4351,29 @@ async function openChange(id) {
     if (live && c.status === "failed") open();
     return [
       row,
+      // A test that failed on a developer's machine or on the Sprintless
+      // server can be run again as it is, without a new commit.
+      live &&
+        c.kind === "suite" &&
+        c.status === "failed" &&
+        can.start() &&
+        (item.kind === "branch" || c.runsOn === "sprintless") &&
+        h(
+          "div",
+          { class: "journey-act" },
+          h(
+            "button",
+            {
+              type: "button",
+              class: "approve",
+              onclick: async () => {
+                await change("POST", `/items/${id}/rerun`, { requirementId: c.requirementId });
+                openChange(id);
+              },
+            },
+            "▶ Run again"
+          )
+        ),
       live &&
         c.kind === "approval" &&
         c.status === "waiting" &&
@@ -4330,8 +4473,8 @@ async function openChange(id) {
           {
             type: "button",
             class: "primary",
-            disabled: unpassed.length > 0,
-            title: unpassed.length ? `Not passed yet: ${unpassed.join(", ")}` : words("Submit it as a pull request"),
+            disabled: stillTesting(item).failed.length > 0,
+            title: stillTesting(item).failed.length ? `Failed: ${stillTesting(item).failed.join(", ")}` : unpassed.length ? words(`Still running: ${unpassed.join(", ")}. It is submitted when they have passed`) : words("Submit it as a pull request"),
             onclick: () => (dialog.classList.remove("wide"), openPullRequestForm(item)),
           },
           words("Submit pull request")
@@ -4366,8 +4509,16 @@ function openPullRequestForm(item) {
     {
       onsubmit: async (e) => {
         e.preventDefault();
+        const draft = new FormData(el).get("draft") === "yes";
+        // With tests still running, it is submitted when they have passed.
+        const now = project().items.find((i) => i.id === item.id) ?? item;
+        if (stillTesting(now).pending.length && !stillTesting(now).failed.length) {
+          dialog.close();
+          state.itemId = item.id; // so the tests show how this change is doing
+          return queueSubmit(item, draft);
+        }
         try {
-          const updated = await api("POST", `/api/projects/${state.projectId}/items/${item.id}/pull-request`, { draft: new FormData(el).get("draft") === "yes" });
+          const updated = await api("POST", `/api/projects/${state.projectId}/items/${item.id}/pull-request`, { draft });
           state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
           dialog.close();
           render();
@@ -4381,13 +4532,15 @@ function openPullRequestForm(item) {
     h("p", { class: "form-note" }, h("b", {}, item.title), ` · ${item.ref}`, item.features.length > 0 && ` · closes ${item.features.map((f) => f.ref).join(" ")}`),
     choice("no", "Ready to merge", "It is merged by itself as soon as everything in the next gate is met.", true),
     choice("yes", "Draft", words("It stays in Sprintless: it gets a preview and is tested, and becomes a pull request on GitHub when you mark it ready.")),
+    stillTesting(item).pending.length > 0 &&
+      h("p", { class: "form-note testing-note" }, spinner(), words(` Still running: ${stillTesting(item).pending.join(", ")}. It is submitted as soon as they have passed, and not at all if one fails. Keep this page open.`)),
     item.unsynced && h("p", { class: "form-note" }, words(`${machine()} is not clean: ${item.unsynced}. Only what is committed goes into the pull request.`)),
     error,
     h(
       "div",
       { class: "form-buttons" },
       h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"),
-      h("button", { type: "submit", class: "primary" }, words("Submit pull request"))
+      h("button", { type: "submit", class: "primary" }, stillTesting(item).pending.length ? "Submit when the tests pass" : words("Submit pull request"))
     )
   );
   dialog.classList.remove("wide");
@@ -4453,9 +4606,13 @@ setInterval(async () => {
   if (busy() || !state.me.name && state.me.login) return;
   try {
     const [projects, people] = await Promise.all([api("GET", "/api/projects", undefined, false), api("GET", "/api/people", undefined, false)]);
-    if (busy() || JSON.stringify([projects, people]) === JSON.stringify([state.projects, state.people])) return;
-    [state.projects, state.people] = [projects, people];
-    render();
+    if (busy()) return;
+    if (JSON.stringify([projects, people]) !== JSON.stringify([state.projects, state.people])) {
+      [state.projects, state.people] = [projects, people];
+      render();
+    }
+    // What waited for its tests is submitted once they have passed.
+    submitQueued();
   } catch {
     // The next round will tell.
   }

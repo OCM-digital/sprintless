@@ -377,6 +377,20 @@ for other tools or packages than the folder has, which it tells by the
 Makefile, `mise.toml` and the lock files of the usual package managers. So
 `make setup` is where a project installs everything it needs.
 
+That this holds is checked. Every project has the test **from-zero** among
+its checks while developing: what is committed is put in an empty folder,
+set up with `make setup`, packaged with `make package` and started with
+`make up`, which has to answer on `PORT`. A change that only works on the
+machine it was written on does not leave it. Run it by hand in a project's
+folder with `sprintless from-zero`. The Sprintless server installs its own
+tools the same way, for the tests that are run there; what takes root, such
+as `make` or the libraries a browser needs, is installed by whoever runs
+the server, and the log says what is missing.
+
+What the main branch holds can be sent through the pipeline again without a
+change, with **Release main** on the merge: for an environment that was
+added since, or to release once more. It stops at the gates on the way.
+
 ## Working on Sprintless
 
 Sprintless follows its own contract:

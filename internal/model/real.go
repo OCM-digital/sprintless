@@ -47,6 +47,7 @@ func OpenStore(path string, forge Forge) (*Store, error) {
 	s.sprintlessOnly = v.SprintlessTemplatesOnly
 	for _, p := range s.projects {
 		p.withPreview()
+		p.withFromZero()
 		// The action that takes a change off the developer's machine was
 		// called Open pull request before it was Submit pull request.
 		for i := range p.Steps {
@@ -641,9 +642,41 @@ func (p *Project) withPreview() {
 	p.Steps = slices.Insert(p.Steps, at+1, previewAction, previewEnvironment)
 }
 
+// FromZeroForAll says whether every project is given the check that it
+// works from zero. It is only switched off where pipelines are tested bare.
+var FromZeroForAll = true
+
+// withFromZero gives a project, once, the check that it works from a fresh
+// copy, among the checks while developing: what does not start from zero
+// does not leave the developer's machine.
+func (p *Project) withFromZero() {
+	if p.FromZero || !FromZeroForAll {
+		return
+	}
+	p.FromZero = true
+	c, _ := CatalogEntry(CatalogFromZero)
+	r := c.requirement()
+	if _, has := p.kind(r.ID); has {
+		return
+	}
+	r.RunsOn = RunnerDeveloper
+	for i := range p.Steps {
+		if p.Steps[i].Kind == StepGate && p.Steps[i].Local {
+			p.Steps[i].Requirements = append(p.Steps[i].Requirements, r)
+			return
+		}
+	}
+}
+
 // newProject is the pipeline a repository starts with: local development,
 // a pull request and the merge. Where the software goes after that comes later.
 func newProject(id string) *Project {
+	p := newPipeline(id)
+	p.withFromZero()
+	return p
+}
+
+func newPipeline(id string) *Project {
 	return &Project{
 		ID: id,
 		Runners: []Runner{

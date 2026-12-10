@@ -537,6 +537,8 @@ code.catalog-command { font-family: var(--mono); }
 .run-trouble { margin: 0 0 14px; padding: 10px 12px; border-radius: 8px; background: var(--failed-bg); color: var(--ink); border: 1px solid color-mix(in srgb, var(--failed) 30%, transparent); font-weight: 500; line-height: 1.45; }
 .dev-server-err.static:hover { background: var(--failed-bg); color: var(--failed); }
 .err-icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.release-main { display: block; margin-top: 6px; padding: 2px 8px; font-size: 0.72rem; font-weight: 650; border-radius: 999px; border: 1px solid currentColor; background: transparent; color: inherit; opacity: 0.85; cursor: pointer; }
+.release-main:hover { opacity: 1; background: rgb(255 255 255 / 0.14); }
 .make-host { align-self: flex-start; margin: 4px 0; }
 .dev-env-links { display: flex; flex-wrap: wrap; gap: 2px 12px; min-width: 0; }
 .dev-env-hint { color: var(--muted); font-size: 0.8rem; font-style: italic; }
@@ -768,6 +770,9 @@ code.catalog-command { font-family: var(--mono); }
   padding: 8px 16px; border-radius: 8px; font-size: 0.9rem;
   max-width: calc(100vw - 32px);
 }
+/* Red says something went wrong; what went well is green, and a note is neutral */
+.toast.good { background: var(--passed); }
+.toast.note { background: var(--ink); }
 
 @media (max-width: 700px) {
   .top { grid-template-columns: 1fr; }
@@ -1227,3 +1232,18 @@ body.coder-solo .coder { border: 0; border-radius: 0; }
 @media (prefers-reduced-motion: reduce) {
   .lap-runner { animation: lamp-pulse 1s ease-in-out infinite alternate; offset-distance: 12%; }
 }
+
+/* Something that runs right now: a ring that turns */
+@keyframes turn { to { transform: rotate(360deg); } }
+.spinner { display: inline-block; flex: none; width: 11px; height: 11px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: turn 0.7s linear infinite; vertical-align: -1px; }
+.pill.turning::before { content: none; }
+/* A test that waits for its turn: its dot breathes */
+.pill.queued::before { animation: lamp-pulse 0.8s ease-in-out infinite alternate; }
+/* The test that runs is the one to look at */
+.card.st-running { border-color: var(--running); box-shadow: 0 0 0 2px var(--running-bg); }
+/* A change that is submitted when its tests have passed */
+.submit-queued { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 6px 8px; border-radius: 8px; background: var(--running-bg); color: var(--running); font-size: 0.78rem; font-weight: 650; }
+.submit-queued span:not(.spinner) { flex: 1; }
+.submit-queued button { font-size: 0.74rem; padding: 1px 8px; }
+.testing-note { color: var(--running); }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.5s; } }

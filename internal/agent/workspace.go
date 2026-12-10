@@ -268,6 +268,11 @@ func (w Workspace) RunSuite(ctx context.Context, name, command string) (passed b
 		}
 		run = exec.CommandContext(ctx, "sh", "-c", command)
 		run.Dir = w.Dir
+		// A test Sprintless comes with may be run by sprintless itself,
+		// which is then found wherever this one is.
+		if self, err := os.Executable(); err == nil {
+			run.Env = append(os.Environ(), "PATH="+filepath.Dir(self)+string(os.PathListSeparator)+os.Getenv("PATH"))
+		}
 	}
 	began := time.Now()
 	out, err := run.CombinedOutput()

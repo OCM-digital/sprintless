@@ -41,6 +41,11 @@ var Techs = []Tech{
 // requirements it covers. The Sprintless server carries it out.
 const CatalogRequirements = "any/requirements"
 
+// CatalogFromZero is the test that a project works from a fresh copy. Every
+// project has it while developing, so nothing leaves a developer's machine
+// that only works there.
+const CatalogFromZero = "any/from-zero"
+
 // Catalog is the tests Sprintless comes with: some for a technology, some
 // for any project.
 var Catalog = []CatalogTest{
@@ -72,6 +77,8 @@ var Catalog = []CatalogTest{
 
 	{ID: CatalogRequirements, Kind: KindReview, Name: "Check changes against requirements", RunsOn: RunnerSprintless,
 		About: "Claude reads what the change does and holds it up against the requirements it covers. It fails when something asked for is missing."},
+	{ID: CatalogFromZero, Kind: KindSuite, Name: "from-zero", Command: "sprintless from-zero", Duration: "3 min",
+		About: "What is committed is put in an empty folder, set up with make setup, packaged and started, and has to answer: the project works on a machine that has never seen it."},
 	{ID: "any/conflict-markers", Kind: KindSuite, Name: "conflict-markers", Command: `! git grep -nE '^(<<<<<<<|>>>>>>>)( |$)'`, Duration: "1 s",
 		About: "No file still carries the markers of a merge that was not finished."},
 }
