@@ -92,10 +92,13 @@ h2 { font-size: 1rem; }
 }
 .project-tab {
   display: flex; align-items: center; flex: 0 1 auto; min-width: 9ch; height: 36px;
-  border: 1px solid transparent; border-bottom: 0; border-radius: 10px 10px 0 0; color: var(--muted);
+  border: 1px solid var(--line); border-bottom: 0; border-radius: 10px 10px 0 0; color: var(--muted);
+  /* One that is not open looks like the one that is, only darker, and
+     keeps the bar's bottom line under it. */
+  background: color-mix(in srgb, var(--bg) 88%, black); box-shadow: inset 0 -1px 0 var(--line);
 }
-.project-tab:hover { background: var(--sunken); color: var(--ink); }
-.project-tab[aria-current="true"] { background: var(--bg); border-color: var(--line); color: var(--ink); font-weight: 600; }
+.project-tab:hover { background: color-mix(in srgb, var(--bg) 94%, black); color: var(--ink); }
+.project-tab[aria-current="true"] { background: var(--bg); box-shadow: none; color: var(--ink); font-weight: 600; }
 .project-tab button { border: 0; background: none; }
 .project-tab-name {
   min-width: 0; max-width: 24ch; height: 100%; padding: 0 6px 0 14px;
@@ -622,13 +625,12 @@ code.catalog-command { font-family: var(--mono); }
 
 /* The front page, the administration page and a project that is not ready */
 .page, .not-ready { width: 100%; max-width: 900px; margin: 0 auto; }
-/* The front page has the running track behind it: big, faint, in the upper
-   left corner and partly outside it. */
+/* The front page has the running track behind it: faint, whole, centred
+   under the top bar with some air to it and to the sides. */
 main:has(> #front:not([hidden])) { position: relative; }
 main:has(> #front:not([hidden]))::before {
-  /* It fills the page and is cut off at its edges, so it never adds a scrollbar. */
-  content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none; opacity: 0.1;
-  background: url(/track.webp) -18vw -6vw / max(124vw, 1240px) auto no-repeat;
+  content: ""; position: absolute; inset: 40px 48px; z-index: 0; pointer-events: none; opacity: 0.1;
+  background: url(/track.webp) center top / contain no-repeat;
 }
 #front { position: relative; z-index: 1; }
 .page .section-head { justify-content: space-between; margin-bottom: 16px; }
