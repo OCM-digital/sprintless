@@ -326,6 +326,19 @@ func TestReportAndSync(t *testing.T) {
 	if runs, _ := s.Runs("webshop", "unit"); len(runs) != RunsKept {
 		t.Fatalf("%d runs kept, want %d", len(runs), RunsKept)
 	}
+	// A test of local development can be asked for again: it waits once more.
+	if v, err = s.Rerun("webshop", "suggestions", "unit", "anna"); err != nil {
+		t.Fatal(err)
+	}
+	if c := item(t, v, "suggestions").Checks[0]; c.RequirementID != "unit" || c.Status != StatusWaiting {
+		t.Errorf("unit after it was asked for again = %+v, want it waiting", c)
+	}
+	if _, err := s.Rerun("webshop", "suggestions", "file-review", "anna"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("running a review again: err = %v, want ErrInvalid", err)
+	}
+	if _, err := s.Rerun("webshop", "v2.7.3", "unit", "anna"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("running a test again for a change that has left local development: err = %v, want ErrInvalid", err)
+	}
 	if _, err := s.Report("webshop", "suggestions", "e2e-full", Result{Status: StatusPassed}); !errors.Is(err, ErrInvalid) {
 		t.Errorf("a check its gate does not ask for: err = %v, want ErrInvalid", err)
 	}

@@ -1608,6 +1608,38 @@ func (s *Store) Report(projectID, itemID, reqID string, res Result) (ProjectView
 	return p.view(), nil
 }
 
+// Rerun asks for a test of local development to be run again for a change.
+// What is known of how it went is let go, so the sprintless tool on the
+// machine the change is checked out on runs it the next time it looks.
+func (s *Store) Rerun(projectID, itemID, reqID, by string) (ProjectView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.save()
+	p, err := s.project(projectID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	it, err := p.item(itemID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	g := p.gate(it.Gate)
+	if g == nil || !g.Local {
+		return ProjectView{}, fmt.Errorf("%q is not in local development, where a test can be run again: %w", it.Title, ErrInvalid)
+	}
+	if !slices.ContainsFunc(g.Requirements, func(r Requirement) bool { return r.ID == reqID && r.Kind == KindSuite }) {
+		return ProjectView{}, fmt.Errorf("%q is not a test %q waits for: %w", reqID, it.Title, ErrInvalid)
+	}
+	if it.Results[reqID].Status == StatusRunning {
+		return ProjectView{}, fmt.Errorf("the test is running already: %w", ErrInvalid)
+	}
+	if it.Results == nil {
+		it.Results = map[string]Result{}
+	}
+	it.Results[reqID] = Result{Status: StatusWaiting, Summary: "Asked to run again", By: by}
+	return p.view(), nil
+}
+
 // record keeps a finished run of a test, and lets go of the oldest when
 // there are more of that test than are kept.
 func (p *Project) record(it Item, r Requirement, res Result) {

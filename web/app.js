@@ -275,6 +275,46 @@ function makeDropTarget(zone, accepts, drop) {
 
 // ---- Requirement cards ----
 
+// runAgainButton is the play button on a test of local development: it runs
+// the test again for the change the developer has checked out on the machine
+// they are at. There is none without such a change.
+function runAgainButton(req) {
+  const p = project();
+  const gate = p.steps.find((s) => s.kind === "gate" && s.local);
+  if (req.kind !== "suite" || !gate?.requirements?.some((r) => r.id === req.id)) return null;
+  const { working } = workingChange(p);
+  if (!working) return null;
+  const status = working.checks.find((c) => c.requirementId === req.id)?.status;
+  const busy = status === "running" || status === "waiting";
+  const on = machineName(machine());
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const shape = document.createElementNS(svg.namespaceURI, "path");
+  shape.setAttribute("d", "M8 5.5v13l11-6.5z");
+  svg.append(shape);
+  return h(
+    "button",
+    {
+      class: "card-run",
+      disabled: busy,
+      title: busy
+        ? status === "running"
+          ? `Running for “${working.title}” on ${on}`
+          : `Waiting for the sprintless tool on ${on} to run it for “${working.title}”`
+        : `Run again for “${working.title}” on ${on}`,
+      "aria-label": `Run ${req.name} again for ${working.title}`,
+      onclick: async () => {
+        // The change is shown, so how the run goes can be followed on the test.
+        state.itemId = working.id;
+        await change("POST", `/items/${working.id}/rerun`, { requirementId: req.id });
+        if (!online(machine())) toast(`${req.name} runs for “${working.title}” when the sprintless tool on ${on} is started.`);
+      },
+    },
+    svg
+  );
+}
+
 // card draws one requirement. where says what it is in: a "gate", the
 // "local" checks or the "tray" of what is not in the pipeline. Developers
 // may move things between the last two; gates are for those who own the pipeline.
@@ -306,6 +346,7 @@ function card(req, check, where = "gate") {
       h("span", { class: "card-kind", title: KIND_TITLE[req.kind] }, kindIcon(req.kind)),
       h("span", { class: "card-name" }, req.name),
       addedBy && h("span", { class: "new-mark", title: `Added by the change “${addedBy.title}”, and in no gate yet` }, "New"),
+      runAgainButton(req),
       removable &&
         h(
         "button",

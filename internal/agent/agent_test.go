@@ -79,6 +79,27 @@ func TestAgentFollowsTheServer(t *testing.T) {
 		t.Errorf("unsynced = %q, want a clean folder", got.Unsynced)
 	}
 
+	// A test asked for again on the website is run again, and only that one.
+	ran := func(name string) int {
+		n := 0
+		for _, line := range said {
+			if strings.Contains(line, "test-"+name+" on") {
+				n++
+			}
+		}
+		return n
+	}
+	if _, err := c.change("webshop", "/items/suggestions/rerun", map[string]string{"requirementId": "unit"}); err != nil {
+		t.Fatalf("asking for unit again: %v", err)
+	}
+	tick()
+	if ran("unit") != 2 || ran("lint") != 1 {
+		t.Errorf("unit ran %d times and lint %d, want 2 and 1", ran("unit"), ran("lint"))
+	}
+	if c := item(t, c, "webshop", "suggestions").Checks[0]; c.Status != model.StatusPassed {
+		t.Errorf("unit after it ran again: %s, want it passed", c.Status)
+	}
+
 	// A file that is not committed makes the folder not clean, and keeps it
 	// from being moved to another change.
 	if err := os.WriteFile(filepath.Join(ws.Dir, "notes.txt"), []byte("hello\n"), 0o644); err != nil {

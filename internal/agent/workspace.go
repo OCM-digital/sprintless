@@ -62,6 +62,9 @@ func (w Workspace) Setup(ctx context.Context) error {
 		return nil // no setup target, so nothing to set up
 	}
 	if out, err := exec.CommandContext(ctx, "make", "-C", w.Dir, "setup").CombinedOutput(); err != nil {
+		if missing := missingTool(string(out)); missing != "" {
+			return fmt.Errorf("make setup could not run: %s", missing)
+		}
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 		return fmt.Errorf("make setup failed: %s", strings.Join(lines[max(0, len(lines)-5):], " / "))
 	}
@@ -223,6 +226,10 @@ func (w Workspace) RunSuite(ctx context.Context, name, command string) (passed b
 	}
 	if err == nil {
 		return true, fmt.Sprintf("Passed in %s", took), log
+	}
+	// Not a test that failed: a program the test needs is not on this machine.
+	if missing := missingTool(log); missing != "" {
+		return false, missing, log
 	}
 	return false, fmt.Sprintf("Failed after %s", took), log
 }

@@ -326,7 +326,12 @@ func (a *Agent) check(ctx context.Context, p model.ProjectView, ws Workspace, it
 	if !untested && (!tested || last == head) {
 		return nil
 	}
+	// With nothing new committed, only what was asked for again is run.
+	again := tested && last == head
 	for _, c := range suites {
+		if again && c.Status != model.StatusWaiting {
+			continue
+		}
 		if _, err := a.Client.Report(p.ID, it.ID, c.RequirementID, model.StatusRunning, "Running on "+a.Config.Machine, ""); err != nil {
 			return err
 		}

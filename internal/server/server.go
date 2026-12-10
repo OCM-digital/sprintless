@@ -924,6 +924,20 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 			model.Result{Status: body.Status, Summary: body.Summary, Log: body.Log, Commit: body.Commit, Machine: body.Machine, By: user(r)}))
 	})
 
+	// Run a test of local development again for a change.
+	mux.HandleFunc("POST /api/projects/{project}/items/{item}/rerun", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r, model.RoleDeveloper) {
+			return
+		}
+		var body struct {
+			RequirementID string `json:"requirementId"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+		reply(w)(store.Rerun(r.PathValue("project"), r.PathValue("item"), body.RequirementID, user(r)))
+	})
+
 	// How a test went the latest times it ran, for anyone who can see the
 	// project, and one of those runs with what it printed.
 	mux.HandleFunc("GET /api/projects/{project}/requirements/{requirement}/runs", func(w http.ResponseWriter, r *http.Request) {

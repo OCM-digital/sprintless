@@ -630,6 +630,11 @@ code.catalog-command { font-family: var(--mono); }
   padding: 0 4px; border-radius: 4px; line-height: 1.2; font-size: 1rem;
 }
 .card-remove:hover { color: var(--failed); background: var(--failed-bg); }
+/* Run a test of local development again for the change being worked on */
+.card-run { border: 0; background: none; color: var(--suite); padding: 2px; border-radius: 4px; display: grid; place-items: center; }
+.card-run svg { width: 15px; height: 15px; fill: currentColor; }
+.card-run:hover:not(:disabled) { background: var(--suite-bg); }
+.card-run:disabled { color: var(--line); cursor: default; }
 .card-detail { color: var(--muted); font-size: 0.8rem; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card-status { margin-top: 7px; font-size: 0.8rem; display: flex; align-items: center; gap: 8px; }
 .approve {

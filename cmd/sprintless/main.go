@@ -75,6 +75,8 @@ To develop Sprintless itself, "make up" runs the server on a Gitea in a containe
 `
 
 func main() {
+	// Projects run their tools through mise, wherever it is installed.
+	agent.FindTools()
 	command := ""
 	if len(os.Args) > 1 {
 		command = os.Args[1]
