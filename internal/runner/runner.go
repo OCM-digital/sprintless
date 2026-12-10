@@ -170,7 +170,7 @@ func (r *Runner) test(ctx context.Context, j model.Job, head string) model.Resul
 	}
 	ctx, cancel := context.WithTimeout(ctx, testTakes)
 	defer cancel()
-	ws := agent.Workspace{Dir: dir}
+	ws := agent.Workspace{Dir: dir, Machine: "Sprintless server"}
 	if err := ws.Setup(ctx); err != nil {
 		return fail("Could not be set up", err)
 	}

@@ -203,6 +203,15 @@ func (t Trouble) Text(environment string) string {
 	return where + " is missing " + t.Lacks + ". " + t.Fix
 }
 
+// noMake is what keeps anything from running on a machine without make.
+var noMake = Trouble{Lacks: "make, which every project is run with", Fix: "Start sprintless again on that machine and it installs it, or says how. On the Sprintless server, whoever runs it installs make there."}
+
+// hasMake reports whether make is on the machine.
+func hasMake() bool {
+	_, err := exec.LookPath("make")
+	return err == nil
+}
+
 const setupFix = "Sprintless runs make setup there when it starts; to do it now, run make setup in the project's folder on that machine and try again."
 
 // diagnose reads what a command printed and says, when it shows that the

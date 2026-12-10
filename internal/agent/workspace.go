@@ -58,6 +58,10 @@ func (w Workspace) Clone(from, repo string) error {
 // Setup gets a freshly fetched project ready to run: its pinned tools are
 // allowed, and `make setup` installs them and the dependencies.
 func (w Workspace) Setup(ctx context.Context) error {
+	// Without make nothing can be asked of the Makefile at all.
+	if !hasMake() {
+		return errors.New(noMake.Text(w.Machine))
+	}
 	if _, err := exec.LookPath("mise"); err == nil {
 		trust := exec.CommandContext(ctx, "mise", "trust", "--quiet")
 		trust.Dir = w.Dir
@@ -253,6 +257,10 @@ func (w Workspace) Push(branch string) error {
 // such target: a project that writes one has the say over how it is tested.
 func (w Workspace) RunSuite(ctx context.Context, name, command string) (passed bool, summary, log string) {
 	target := "test-" + name
+	// A Makefile that cannot be asked is not one that lacks the target.
+	if !hasMake() {
+		return false, noMake.Text(w.Machine), ""
+	}
 	run := exec.CommandContext(ctx, "make", "-C", w.Dir, "--no-print-directory", target)
 	if err := exec.CommandContext(ctx, "make", "-C", w.Dir, "--dry-run", target).Run(); err != nil {
 		if command == "" {

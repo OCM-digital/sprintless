@@ -284,7 +284,12 @@ func runServer(args []string) {
 		// The tests changes wait for on this server, and on GitHub as GitHub Actions.
 		tests := &runner.Runner{Store: store, Source: gh, Actions: gh, Dir: strings.TrimSuffix(*data, ".json") + "-runs", Log: log.Printf}
 		log.Printf("Tests on the Sprintless server run in %s", tests.Dir)
-		go tests.Run(context.Background(), 15*time.Second)
+		go func() {
+			// The server is a machine that runs projects too: what it lacks
+			// for that is installed, or said in the log.
+			agent.EnsureTools(context.Background(), log.Printf)
+			tests.Run(context.Background(), 15*time.Second)
+		}()
 		// Every repository of the organization is backed up once a day.
 		if *backupDir == "" {
 			*backupDir = strings.TrimSuffix(*data, ".json") + "-backups"

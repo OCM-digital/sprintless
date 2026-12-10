@@ -107,7 +107,7 @@ func (a *Agent) devServer(p model.ProjectView, ws Workspace) {
 		if err := srv.cmd.Start(); err != nil {
 			problem := "make up could not be started: " + err.Error()
 			if errors.Is(err, exec.ErrNotFound) {
-				problem = Trouble{Lacks: "make, which every project is run with", Fix: "Start sprintless again on that machine and it installs it, or says how."}.Text(a.Config.Machine)
+				problem = noMake.Text(a.Config.Machine)
 			}
 			a.reportDevServer(p, false, problem, "")
 			return
