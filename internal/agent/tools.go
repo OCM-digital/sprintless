@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -185,6 +186,8 @@ type Trouble struct {
 	Fix string
 	// Mise is true when it is mise itself that is missing.
 	Mise bool
+	// Port is the port another program is on, when that is the trouble.
+	Port int
 	// about is how the sentence about the environment goes on, when it is
 	// not that something is missing.
 	about string
@@ -253,11 +256,12 @@ func diagnose(printed string) (Trouble, bool) {
 		return Trouble{Lacks: "the project's packages", Fix: setupFix}, true
 	}
 	if m := portTaken.FindStringSubmatch(printed); m != nil {
-		port := "the port the website wants"
+		port, number := "the port the website wants", 0
 		if which := first(m); which != "" {
 			port = "port " + which
+			number, _ = strconv.Atoi(which)
 		}
-		return Trouble{about: "has another program on " + port, Fix: "Stop that program, or the local server that is still running there, and try again."}, true
+		return Trouble{Port: number, about: "has another program on " + port, Fix: "Stop that program, or the local server that is still running there, and try again."}, true
 	}
 	if m := deniedToRun.FindStringSubmatch(printed); m != nil {
 		return Trouble{about: "may not run " + m[1], Fix: "Make it a program that can be run, with chmod +x, and try again."}, true

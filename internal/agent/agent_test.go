@@ -1,12 +1,19 @@
 package agent
 
 import (
+	"bufio"
 	"context"
+	"fmt"
+	"io"
+	"net"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OCM-digital/sprintless/internal/model"
 	"github.com/OCM-digital/sprintless/internal/server"
@@ -276,5 +283,121 @@ func TestEnvIsWrittenAgainWhenDeleted(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(said, "\n"), "wrote .env again") {
 		t.Errorf("it did not say it wrote .env again:\n%s", strings.Join(said, "\n"))
+	}
+}
+
+// TestListens is not a test: it is the other program in TestStopOtherProgram,
+// which listens on a port until it is stopped.
+func TestListens(t *testing.T) {
+	if os.Getenv("SPRINTLESS_TEST_LISTENS") == "" {
+		t.Skip("run by TestStopOtherProgram")
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println(l.Addr().(*net.TCPAddr).Port)
+	time.Sleep(time.Minute)
+}
+
+// When another program is on the port, the tool says which, and stops it
+// when the developer asks for that.
+func TestStopOtherProgram(t *testing.T) {
+	other := exec.Command(os.Args[0], "-test.run=^TestListens$", "-test.v")
+	other.Env = append(os.Environ(), "SPRINTLESS_TEST_LISTENS=1")
+	out, err := other.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	gone := make(chan struct{})
+	defer func() {
+		other.Process.Kill()
+		<-gone
+	}()
+	port := 0
+	lines := bufio.NewScanner(out)
+	for lines.Scan() {
+		if port, _ = strconv.Atoi(strings.TrimSpace(lines.Text())); port != 0 {
+			break
+		}
+	}
+	go func() {
+		io.Copy(io.Discard, out)
+		other.Wait()
+		close(gone)
+	}()
+	if port == 0 {
+		t.Fatal("the other program did not say which port it is on")
+	}
+	if len(holders(port)) == 0 {
+		t.Skip("neither lsof nor ss tells which program is on a port here")
+	}
+
+	srv := httptest.NewServer(server.New(model.NewDemoStore(), nil, nil))
+	defer srv.Close()
+	c := NewClient(srv.URL, "")
+	cfg := Config{Server: srv.URL, User: "Anna", Machine: "test-machine", Root: t.TempDir()}
+	if err := c.AddMachine(cfg.User, cfg.Machine); err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{Config: cfg, Client: c}
+	defer a.stopDevServers()
+	ws := a.Workspace("webshop")
+	if err := ws.InitDemo("Webshop", nil); err != nil {
+		t.Fatal(err)
+	}
+	// It is run on the port the project's local environment has.
+	makefile := fmt.Sprintf("up:\n\t@echo asked for port $$PORT\n\t@echo port %d is in use\n\t@exit 1\n", port)
+	if err := os.WriteFile(filepath.Join(ws.Dir, "Makefile"), []byte(makefile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state := func() model.DevServer {
+		t.Helper()
+		projects, err := c.Projects()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range projects {
+			if p.ID == "webshop" {
+				return p.DevServers[cfg.Machine]
+			}
+		}
+		return model.DevServer{}
+	}
+	run := func() {
+		t.Helper()
+		a.Tick(context.Background())
+		<-a.servers["webshop"].done
+		a.Tick(context.Background())
+	}
+	if err := c.do("PUT", "/api/projects/webshop/dev-servers/test-machine", map[string]any{"run": true, "person": "Anna"}, &model.ProjectView{}); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	s := state()
+	if s.Port != port || s.Holder == "" || !strings.Contains(s.Log, "asked for port 4780") {
+		t.Fatalf("the program in the way was not told of: %+v", s)
+	}
+	if err := c.do("POST", "/api/projects/webshop/dev-servers/test-machine/free", map[string]any{"person": "Anna"}, &model.ProjectView{}); err != nil {
+		t.Fatal(err)
+	}
+	if s := state(); !s.Wanted || s.Free != port || s.Problem != "" {
+		t.Fatalf("stopping it was not asked for: %+v", s)
+	}
+	run()
+	select {
+	case <-gone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the other program was not stopped")
+	}
+	if s := state(); s.Free != 0 || len(holders(port)) != 0 {
+		t.Errorf("after it was stopped: %+v", s)
+	}
+	// With nothing in the way there is nothing to stop.
+	if err := c.do("POST", "/api/projects/webshop/dev-servers/test-machine/free", map[string]any{"person": "Anna"}, &model.ProjectView{}); err == nil && state().Port == 0 {
+		t.Error("stopping was taken with nothing in the way")
 	}
 }

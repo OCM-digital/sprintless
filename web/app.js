@@ -526,6 +526,13 @@ async function openReleases(step) {
   } catch (err) {
     return toast(err.message);
   }
+  const deploy = (r) => r.url && [" · ", h("a", { href: r.url, target: "_blank", rel: "noopener" }, "the deploy on Netlify ↗")];
+  // A requirement is an issue on GitHub, and leads there.
+  const requirement = (text) => {
+    const number = /^#(\d+) /.exec(text);
+    return h("li", {}, number && !state.demo ? [h("a", { href: `https://github.com/${project().repo}/issues/${number[1]}`, target: "_blank", rel: "noopener" }, `#${number[1]}`), text.slice(number[1].length + 2)] : text);
+  };
+  const list = (lines) => (lines.length ? h("ul", { class: "release-list" }, lines) : null);
   const row = (r) =>
     h(
       "div",
@@ -533,23 +540,24 @@ async function openReleases(step) {
       h(
         "div",
         { class: "release-top" },
-        h("span", { class: "pick-name" }, r.title),
-        h("span", { class: "item-ref", title: r.commit ? `The commit ${r.commit}` : null }, r.ref),
+        h("span", { class: "release-title" }, r.title),
         r.already && h("span", { class: "pill waiting", title: "A change merged after it went out first, and took this one along. This is when it was let through itself." }, "Was out already"),
         r.state === "deploying" && h("span", { class: "pill running turning" }, spinner(), "On its way"),
         r.state === "failed" && h("span", { class: "pill failed", title: r.problem }, "Failed"),
         h("span", { class: "run-when", title: ago(r.at) }, new Date(r.at).toLocaleString())
       ),
+      r.about && h("p", { class: "release-about" }, r.about),
       h(
         "dl",
         { class: "run-facts" },
         [
+          [r.commit ? "Commit" : "Branch", h("span", { class: "release-ref", title: r.commit ? `The commit ${r.commit}` : null }, r.ref)],
           ["By", r.by],
-          ["Approved by", r.approved.map((a) => [a.by || "someone", `(${[a.name, a.gate && a.gate.toLowerCase()].filter(Boolean).join(", ")})`].join(" ")).join("; ")],
-          ["Covers", r.covers.join(", ")],
-          ["Out", r.state === "done" && r.out ? [new Date(r.out).toLocaleString(), r.url && [" · ", h("a", { href: r.url, target: "_blank", rel: "noopener" }, "the deploy on Netlify ↗")]] : null],
-          ["Failed", r.state === "failed" ? [r.problem, r.url && [" · ", h("a", { href: r.url, target: "_blank", rel: "noopener" }, "the deploy on Netlify ↗")]] : null],
-          ["Went out with it", r.with.map((w) => [w.title, w.ref, w.by && `by ${w.by}`].filter(Boolean).join(" · ")).join("; ")],
+          ["Requirements", list(r.covers.map(requirement))],
+          ["Approved by", list(r.approved.map((a) => h("li", {}, a.by || "someone", h("span", { class: "muted" }, ` · ${[a.name, a.gate && a.gate.toLowerCase()].filter(Boolean).join(", ")}`))))],
+          ["Out", r.state === "done" && r.out ? [new Date(r.out).toLocaleString(), deploy(r)] : null],
+          ["Failed", r.state === "failed" ? [r.problem, deploy(r)] : null],
+          ["Went out with it", list(r.with.map((w) => h("li", {}, w.title, h("span", { class: "muted" }, [w.ref, w.by && `by ${w.by}`].filter(Boolean).map((part) => ` · ${part}`).join("")))))],
         ]
           .filter(([, value]) => value)
           .map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)])
@@ -681,7 +689,22 @@ function openDevServerError(p, m, d) {
         },
         "Try again"
       ),
-      h("button", { type: "button", class: "primary", onclick: () => dialog.close() }, "Close")
+      // The tool on the machine found the program that is in the way, and can stop it.
+      d.port &&
+        h(
+          "button",
+          {
+            type: "button",
+            class: "primary",
+            title: `The sprintless tool on ${machineName(m)} stops ${d.holder || "the program"} that is on port ${d.port}, and runs make up again`,
+            onclick: async () => {
+              dialog.close();
+              await change("POST", `/dev-servers/${encodeURIComponent(m)}/free`, { person: state.user });
+            },
+          },
+          `Stop ${d.holder || "the other program"} on port ${d.port} and try again`
+        ),
+      h("button", { type: "button", class: d.port ? null : "primary", onclick: () => dialog.close() }, "Close")
     )
   );
   dialog.classList.add("wide");

@@ -730,7 +730,7 @@ func (a *Agent) local(project string) (string, error) {
 	defer a.link.mu.Unlock()
 	address := a.link.ports[project]
 	if address == "" {
-		return "", fmt.Errorf("%s has no local environment with an address and a port, such as localhost:3000", project)
+		return "", fmt.Errorf("%s has no local environment with an address and a port, such as localhost:4780", project)
 	}
 	return address, nil
 }

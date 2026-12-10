@@ -1901,6 +1901,13 @@ type DevServer struct {
 	Running bool   `json:"running"`
 	Problem string `json:"problem,omitempty"` // why it stopped, when it stopped by itself
 	Log     string `json:"log,omitempty"`     // the end of what make up printed
+	// The problem is that another program is on the port the website wants,
+	// and the tool can stop it: the port, and what the program is called.
+	Port   int    `json:"port,omitempty"`
+	Holder string `json:"holder,omitempty"`
+	// The developer asked for what is on this port to be stopped before the
+	// local server is started.
+	Free int `json:"free,omitempty"`
 }
 
 // SetDevServer asks for a project's local server on a machine to be started
@@ -1922,9 +1929,9 @@ func (s *Store) SetDevServer(projectID, machine, person string, run bool) (Proje
 	d := p.DevServers[machine]
 	if run && !d.Wanted {
 		d.Turn++
-		d.Problem = ""
+		d.Problem, d.Port, d.Holder = "", 0, ""
 	}
-	d.Wanted = run
+	d.Wanted, d.Free = run, 0
 	// Made-up machines have no tool, so it is as asked right away.
 	if s.Demo {
 		d.Running = run
@@ -1933,9 +1940,36 @@ func (s *Store) SetDevServer(projectID, machine, person string, run bool) (Proje
 	return p.view(), nil
 }
 
+// FreeDevServerPort asks for the program that is in the way of a project's
+// local server on a machine to be stopped, and the local server to be
+// started again. Only the machine's owner can, and only when the tool there
+// has said that it can stop the program.
+func (s *Store) FreeDevServerPort(projectID, machine, person string) (ProjectView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.project(projectID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	if !s.owns(person, machine) {
+		return ProjectView{}, fmt.Errorf("%q is not one of %s's machines: %w", machine, person, ErrInvalid)
+	}
+	d := p.DevServers[machine]
+	if d.Port == 0 || d.Wanted || d.Running {
+		return ProjectView{}, fmt.Errorf("There is no program in the way of the local server on %s that Sprintless can stop: %w", machine, ErrInvalid)
+	}
+	defer s.save()
+	d.Turn++
+	d.Wanted, d.Free = true, d.Port
+	d.Problem, d.Port, d.Holder = "", 0, ""
+	p.DevServers[machine] = d
+	return p.view(), nil
+}
+
 // ReportDevServer records what the tool on a machine says about the
-// project's local server there.
-func (s *Store) ReportDevServer(projectID, machine, person string, running bool, problem, log string) (ProjectView, error) {
+// project's local server there. port and holder are for when another
+// program is on the port and the tool can stop it.
+func (s *Store) ReportDevServer(projectID, machine, person string, running bool, problem, log string, port int, holder string) (ProjectView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, err := s.project(projectID)
@@ -1951,6 +1985,10 @@ func (s *Store) ReportDevServer(projectID, machine, person string, running bool,
 	}
 	d := p.DevServers[machine]
 	d.Running, d.Problem = running, problem
+	d.Port, d.Holder, d.Free = 0, "", 0
+	if !running && problem != "" {
+		d.Port, d.Holder = port, holder
+	}
 	if len(log) > 8000 {
 		log = "…" + strings.ToValidUTF8(log[len(log)-8000:], "")
 	}

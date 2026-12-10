@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
 
 const root = resolve("site");
-const port = Number(process.env.PORT ?? 3000);
+const port = Number(process.env.PORT ?? 4780);
 
 const TYPES = {
   ".html": "text/html; charset=utf-8",

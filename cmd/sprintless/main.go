@@ -575,11 +575,25 @@ func runAgent() error {
 		return err
 	}
 	log.Printf("The agent keeps the projects of %s on %s in step with %s", cfg.User, cfg.Machine, cfg.Server)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// Asked to end, it stops the local servers it started before it goes.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	say := func(line string) { log.Print(line) }
-	go keepUpdated(cfg, say)
+	done := make(chan struct{})
+	updating := make(chan struct{})
+	go keepUpdated(cfg, say, func() {
+		close(updating)
+		stop()
+		<-done
+	})
 	newAgent(cfg, say).Run(ctx)
+	close(done)
+	select {
+	case <-updating:
+		// The new sprintless takes this one's place in a moment.
+		select {}
+	default:
+	}
 	return nil
 }
 
@@ -594,19 +608,33 @@ func runTUI() error {
 	where := "another sprintless, which does the work while it is open"
 	// The first sprintless open on the machine does the work, for as long as it is open.
 	update := &tui.Update{Stop: func() {}}
+	halt := func() {}
 	if ok, _ := agent.Lock(false); ok {
 		where = "this window, for as long as it is open"
 		ctx, stop := context.WithCancel(context.Background())
-		defer stop()
+		done := make(chan struct{})
+		// Closed or replaced by a newer one, it first stops the local servers
+		// it started. Left running, they would hold on to their ports.
+		halt = func() {
+			stop()
+			<-done
+		}
+		defer halt()
 		update.Stop = stop
-		go newAgent(cfg, func(string) {}).Run(ctx)
+		go func() {
+			newAgent(cfg, func(string) {}).Run(ctx)
+			close(done)
+		}()
 	}
 	if self, err := agent.Installed(); err == nil {
 		client := agent.NewClient(cfg.Server, cfg.Token)
 		update.Every = updateEvery
 		update.Newer = func() (bool, error) { return client.Newer(self) }
 		update.Install = func() error { return client.Update(self) }
-		update.Restart = func() { restart(self) }
+		update.Restart = func() {
+			halt()
+			restart(self)
+		}
 	}
 	return tui.Run(cfg, agent.OpenActivity(), where, update)
 }

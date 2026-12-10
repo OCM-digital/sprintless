@@ -5,6 +5,12 @@
 
 NPM := mise exec -- npm
 
+# The port the website is on while it is developed and tested. Sprintless
+# sets it to the one the project has there; this is the one it has by hand.
+# Not 3000, where another program nearly always is already.
+PORT ?= 4780
+export PORT
+
 .PHONY: setup up test-unit test-types test-e2e test-links package
 
 # Install the tools and packages the project needs.
@@ -13,7 +19,8 @@ setup:
 	$(NPM) ci
 	$(NPM) exec -- playwright install chromium
 
-# Run the website with its backend. PORT picks the port; 3000 if not set.
+# Run the website with its backend. It is on PORT and no other port: when another
+# program is on it, this stops and says so.
 up:
 	$(NPM) run dev
 

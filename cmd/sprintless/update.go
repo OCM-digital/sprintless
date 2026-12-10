@@ -79,7 +79,11 @@ func restart(self agent.Self) {
 // sprintless, and when it has, puts it in place and starts it in place of
 // this one. It is for `sprintless agent`, which shows nothing; the window
 // does the same and shows it.
-func keepUpdated(cfg agent.Config, say func(string)) {
+//
+// stop ends the agent's work first and waits until it has: the local servers
+// it started are stopped with it. Left running, they would hold on to their
+// ports, and the new sprintless could not start them again.
+func keepUpdated(cfg agent.Config, say func(string), stop func()) {
 	self, err := agent.Installed()
 	if err != nil {
 		return
@@ -94,6 +98,7 @@ func keepUpdated(cfg agent.Config, say func(string)) {
 			say("Could not update sprintless: " + err.Error())
 			continue
 		}
+		stop()
 		restart(self)
 	}
 }

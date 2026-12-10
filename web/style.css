@@ -1259,11 +1259,19 @@ body.coder-solo .coder { border: 0; border-radius: 0; }
 /* The release log of an environment: what went out, when and by whom. */
 .env-buttons { display: flex; flex-wrap: wrap; gap: 4px; }
 .env-buttons:empty { display: none; }
-.release-row { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.dialog:has(.releases) { width: min(960px, calc(100vw - 32px)); }
+.releases .run-list { max-height: min(720px, 72vh); }
+.release-row { padding: 16px 18px; border-bottom: 1px solid var(--line); }
 .release-row:last-child { border-bottom: 0; }
-.release-top { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+.release-top { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+.release-top .pill { flex: none; }
 .release-top .run-when { margin-left: auto; }
-.release-row .run-facts { margin: 0; font-size: 0.84rem; }
+.release-title { font-weight: 650; font-size: 1rem; overflow-wrap: anywhere; }
+.release-about { margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.release-row .run-facts { margin: 0; gap: 6px 20px; font-size: 0.88rem; }
+.release-ref { font-family: var(--mono); font-size: 0.82rem; }
+.release-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; }
+.release-list a { margin-right: 6px; }
 
 /* How the latest release to an environment is going. */
 .env-deploy { display: flex; align-items: center; gap: 5px; font-size: 0.78rem; font-weight: 600; overflow-wrap: anywhere; }

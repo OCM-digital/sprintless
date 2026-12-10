@@ -13,7 +13,8 @@ type Release struct {
 	ID          int    `json:"id"`
 	Environment string `json:"environment"`
 	ItemID      string `json:"itemId"`
-	Title       string `json:"title"` // what the change was called
+	Title       string `json:"title"`           // what the change was called
+	About       string `json:"about,omitempty"` // the developer's description of it
 	Ref         string `json:"ref"`
 	Commit      string `json:"commit,omitempty"`
 	// Whose change it is, or who sent the main branch out.
@@ -74,7 +75,7 @@ func (it *Item) mergedAt() time.Time {
 func (p *Project) released(it *Item, envID string, checks []Check, already bool) *Release {
 	p.NextRelease++
 	r := Release{
-		ID: p.NextRelease, Environment: envID, ItemID: it.ID, Title: it.Title, Ref: it.Ref, Commit: it.Commit, By: it.Owner,
+		ID: p.NextRelease, Environment: envID, ItemID: it.ID, Title: it.Title, About: it.About, Ref: it.Ref, Commit: it.Commit, By: it.Owner,
 		Approved: []Approved{}, Covers: []string{}, With: []Along{}, Already: already, At: time.Now().UTC(),
 	}
 	if r.Commit != "" && it.Kind != "release" {

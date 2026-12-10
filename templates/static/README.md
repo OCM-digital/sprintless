@@ -12,7 +12,8 @@ You need [mise](https://mise.jdx.dev) and `make`.
     make setup
     make up
 
-The website is then on http://localhost:3000. Set `PORT` to use another port.
+The website is then on http://localhost:4780. Set `PORT` to use another port; Sprintless sets it
+to the port the project has there.
 Save a file and reload the page to see the change.
 
 ## The commands

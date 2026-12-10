@@ -1,7 +1,7 @@
 import { defineConfig } from "@playwright/test";
 
 // Each run can have its own port, so several runs fit on one machine.
-const port = process.env.PORT ?? "3000";
+const port = process.env.PORT ?? "4780";
 
 export default defineConfig({
   // e2e/ holds the browser tests and crawl/ the one that follows every link.

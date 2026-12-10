@@ -8,7 +8,7 @@ Use the Makefile, not the tools behind it. A developer's machine, the
 Sprintless server and GitHub all run the same targets.
 
 - `make setup` installs the pinned tools and the packages.
-- `make up` serves the website on http://localhost:3000.
+- `make up` serves the website on http://localhost:4780.
 - `make test-html`, `make test-e2e` and `make test-links` run the tests.
 - `make package` builds what gets deployed.
 
@@ -64,7 +64,9 @@ Whatever else changes, make sure these still hold when you are done:
   passes or fails by itself, with no server started by hand, no login and no
   file that is not in the repository. A test that needs the website starts
   it itself.
-- **`make up` listens on `PORT`**, and on 3000 when it is not set. Sprintless
+- **`make up` listens on `PORT`, and on no other port.** It is 4780 when it
+  is not set, never 3000, and when the port is taken `make up` stops instead
+  of moving to another one. Sprintless
   shows the running website to the developer through that port.
 - **`make package` leaves `dist/website.tar.gz`**, which is what gets deployed.
 - **The website works under a path.** `BASE_PATH` is set where the website is

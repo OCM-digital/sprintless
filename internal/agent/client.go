@@ -246,9 +246,9 @@ func (c *Client) ReportRun(project, item, requirement string, res model.Result) 
 
 // DevServer tells whether a project's local server runs on the machine, and
 // why it stopped when it stopped by itself.
-func (c *Client) DevServer(project, machine, person string, running bool, problem, log string) (model.ProjectView, error) {
+func (c *Client) DevServer(project, machine, person string, running bool, problem, log string, port int, holder string) (model.ProjectView, error) {
 	return c.change(project, "/dev-servers/"+url.PathEscape(machine)+"/state", map[string]any{
-		"person": person, "running": running, "problem": problem, "log": log,
+		"person": person, "running": running, "problem": problem, "log": log, "port": port, "holder": holder,
 	})
 }
 

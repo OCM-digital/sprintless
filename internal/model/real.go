@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -57,6 +59,9 @@ func OpenStore(path string, forge Forge) (*Store, error) {
 				p.Steps[i].Name = "Submit pull request"
 			}
 		}
+		// Every project started on port 3000, where they were in each
+		// other's way. Each has a port of its own now.
+		s.ownLocalPort(p, false)
 	}
 	return s, nil
 }
@@ -303,6 +308,7 @@ func (s *Store) AddProject(name, template string) (ProjectView, error) {
 	}
 	p := newProject(name)
 	p.forge = s.Forge
+	s.ownLocalPort(p, true)
 	if template != "" {
 		// Remembered, so the project can be told when the template moves on.
 		// Not knowing only means it is never told.
@@ -565,6 +571,7 @@ func (s *Store) Apply(people []string, all []Repository, repos []Snapshot) {
 		if err != nil {
 			p = newProject(r.ID)
 			p.forge = s.Forge
+			s.ownLocalPort(p, true)
 			s.projects = append(s.projects, p)
 		}
 		p.apply(r)
@@ -672,6 +679,55 @@ func (p *Project) withFromZero() {
 	}
 }
 
+// The ports a project's local server is given: a range few other programs
+// are on, without the ones that some are.
+const (
+	localPortFirst = 4100
+	localPorts     = 800
+)
+
+var localPortsOthersUse = []int{4200, 4321, 4443, 4444}
+
+func localAddress(port int) string { return "localhost:" + strconv.Itoa(port) }
+
+// localPort is the port a project's local server is given on a developer's
+// machine: always the same for the project, and one that taken does not
+// report as another project's. Port 3000, which everything starts on, always
+// had something on it already, and two projects could not run side by side.
+func localPort(id string, taken func(int) bool) int {
+	h := fnv.New32a()
+	h.Write([]byte(id))
+	start := int(h.Sum32() % localPorts)
+	for i := range localPorts {
+		port := localPortFirst + (start+i)%localPorts
+		if slices.Contains(localPortsOthersUse, port) || (taken != nil && taken(port)) {
+			continue
+		}
+		return port
+	}
+	return localPortFirst + start
+}
+
+// ownLocalPort gives a project's local environment a port no other project
+// here has, when it has the one every project used to start with or one
+// that another project was given too.
+func (s *Store) ownLocalPort(p *Project, always bool) {
+	at := slices.IndexFunc(p.Steps, func(st Step) bool { return st.Kind == StepEnvironment && st.ID == "local" })
+	if at < 0 {
+		return
+	}
+	taken := func(port int) bool {
+		return slices.ContainsFunc(s.projects, func(other *Project) bool {
+			return other != p && slices.ContainsFunc(other.Steps, func(st Step) bool {
+				return st.Kind == StepEnvironment && st.ID == "local" && st.URL == localAddress(port)
+			})
+		})
+	}
+	if always || p.Steps[at].URL == "localhost:3000" {
+		p.Steps[at].URL = localAddress(localPort(p.ID, taken))
+	}
+}
+
 // newProject is the pipeline a repository starts with: local development,
 // a pull request and the merge. Where the software goes after that comes later.
 func newProject(id string) *Project {
@@ -689,7 +745,7 @@ func newPipeline(id string) *Project {
 			{ID: RunnerDeveloper, Name: "Developer's machine", Detail: "The sprintless CLI", Developer: true, Reviews: true},
 		},
 		Steps: []Step{
-			{ID: "local", Kind: StepEnvironment, Name: "Local", URL: "localhost:3000"},
+			{ID: "local", Kind: StepEnvironment, Name: "Local", URL: localAddress(localPort(id, nil))},
 			{ID: "open-pr", Kind: StepGate, Name: "While developing", Local: true},
 			{ID: "do-open-pr", Kind: StepAction, Name: "Submit pull request", RunsOn: RunnerGitHub, Fixed: true, From: "local", Developer: true},
 			{ID: "merge", Kind: StepGate, Name: "Before merge"},

@@ -22,7 +22,7 @@ The shop at acme.example: catalogue, basket, checkout and the wishlist.
     make setup
     make up
 
-The shop then answers on http://localhost:3000 with a seeded catalogue.
+The shop then answers on http://localhost:4780 with a seeded catalogue.
 
 ## What is where
 
@@ -101,7 +101,7 @@ func NewDemoStore() *Store {
 		Members: []string{"Anna", "Jonas", "Mikkel"},
 		Runners: runners,
 		Steps: []Step{
-			env("local", "Local", "", "localhost:3000"),
+			env("local", "Local", "", "localhost:4780"),
 			local(gate("open-pr", "While developing",
 				suite("unit", RunnerDeveloper, "40 s"),
 				suite("lint", RunnerDeveloper, "8 s"),

@@ -2,7 +2,10 @@ package agent
 
 import (
 	"errors"
+	"net"
+	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -96,11 +99,29 @@ func (a *Agent) devServer(p model.ProjectView, ws Workspace) {
 	switch {
 	case want.Wanted && !running && (srv == nil || srv.turn != want.Turn):
 		if !ws.Exists() {
-			a.reportDevServer(p, false, "There is no folder for "+p.Name+" on "+a.Config.Machine+" yet. Start a change in it first.", "")
+			a.reportDevServer(p, false, "There is no folder for "+p.Name+" on "+a.Config.Machine+" yet. Start a change in it first.", "", 0, "")
 			return
+		}
+		if want.Free != 0 {
+			// The developer asked for whatever is on the port to be stopped first.
+			stopped, err := freePort(want.Free)
+			if err != nil {
+				a.say("%s: %v", p.Name, err)
+				port, holder := stoppable(want.Free)
+				a.reportDevServer(p, false, "The dev environment "+a.Config.Machine+" still has another program on port "+strconv.Itoa(want.Free)+": "+err.Error(), "", port, holder)
+				return
+			}
+			if stopped != "" {
+				a.say("%s: stopped %s, which was on port %d", p.Name, stopped, want.Free)
+			}
 		}
 		srv = &devServer{turn: want.Turn, done: make(chan struct{}), out: &tail{}}
 		srv.cmd = exec.Command("make", "-C", ws.Dir, "--no-print-directory", "up")
+		// On the port the project's local environment has, and no other:
+		// that is the address everything else here takes it to be at.
+		if _, port, err := net.SplitHostPort(localAddress(p)); err == nil {
+			srv.cmd.Env = append(os.Environ(), "PORT="+port)
+		}
 		srv.cmd.Stdout, srv.cmd.Stderr = srv.out, srv.out
 		// Its own process group, so stopping it stops what it started too.
 		srv.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -109,7 +130,7 @@ func (a *Agent) devServer(p model.ProjectView, ws Workspace) {
 			if errors.Is(err, exec.ErrNotFound) {
 				problem = noMake.Text(a.Config.Machine)
 			}
-			a.reportDevServer(p, false, problem, "")
+			a.reportDevServer(p, false, problem, "", 0, "")
 			return
 		}
 		go func() {
@@ -125,6 +146,7 @@ func (a *Agent) devServer(p model.ProjectView, ws Workspace) {
 
 	// What it is now, said again whenever the server has it otherwise.
 	now, problem, log := false, "", ""
+	port, holder := 0, ""
 	if srv != nil {
 		now, log = !srv.exited(), srv.out.String()
 		if !now && !srv.stopped {
@@ -132,18 +154,27 @@ func (a *Agent) devServer(p model.ProjectView, ws Workspace) {
 			if trouble, ok := diagnose(log); ok {
 				// Not the website that failed: the machine is what kept it from running.
 				problem = trouble.Text(a.Config.Machine)
+				// Asked only when it is new, not every time the server is looked at.
+				if trouble.Port != 0 && problem != want.Problem {
+					port, holder = stoppable(trouble.Port)
+				} else if trouble.Port != 0 {
+					port, holder = want.Port, want.Holder
+				}
 			} else if last := srv.out.lastLine(); last != "" {
 				problem += ": " + last
 			}
 		}
 	}
 	if now != want.Running || problem != want.Problem {
-		a.reportDevServer(p, now, problem, log)
+		a.reportDevServer(p, now, problem, log, port, holder)
 	}
 }
 
-func (a *Agent) reportDevServer(p model.ProjectView, running bool, problem, log string) {
-	if _, err := a.Client.DevServer(p.ID, a.Config.Machine, a.Config.User, running, problem, log); err != nil {
+// reportDevServer tells the server how the local server is. port is the port
+// another program is on, when that is the problem and this tool can stop the
+// program; holder is what the program is called.
+func (a *Agent) reportDevServer(p model.ProjectView, running bool, problem, log string, port int, holder string) {
+	if _, err := a.Client.DevServer(p.ID, a.Config.Machine, a.Config.User, running, problem, log, port, holder); err != nil {
 		a.say("%s: could not tell the server about the local server: %v", p.Name, err)
 	}
 }

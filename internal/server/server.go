@@ -639,6 +639,8 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 			Running bool   `json:"running"`
 			Problem string `json:"problem"`
 			Log     string `json:"log"`
+			Port    int    `json:"port"`
+			Holder  string `json:"holder"`
 		}
 		if !readJSON(w, r, &body) {
 			return
@@ -646,7 +648,20 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 		if name := user(r); name != "" {
 			body.Person = name
 		}
-		reply(w)(store.ReportDevServer(r.PathValue("project"), r.PathValue("machine"), body.Person, body.Running, body.Problem, body.Log))
+		reply(w)(store.ReportDevServer(r.PathValue("project"), r.PathValue("machine"), body.Person, body.Running, body.Problem, body.Log, body.Port, body.Holder))
+	})
+	// Stop the program that is in the way of the local server, and start it again.
+	mux.HandleFunc("POST /api/projects/{project}/dev-servers/{machine}/free", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Person string `json:"person"`
+		}
+		if !may(w, r, model.RoleDeveloper) || !readJSON(w, r, &body) {
+			return
+		}
+		if name := user(r); name != "" {
+			body.Person = name
+		}
+		reply(w)(store.FreeDevServerPort(r.PathValue("project"), r.PathValue("machine"), body.Person))
 	})
 
 	// A person approves an item at the gate it is waiting at.
