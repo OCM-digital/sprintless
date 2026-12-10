@@ -526,7 +526,7 @@ func (c *coderServer) routes(mux *http.ServeMux, may func(http.ResponseWriter, *
 			return
 		}
 		if c.opts.PreviewDomain == "" {
-			writeJSON(w, http.StatusOK, map[string]string{"problem": "This server has no domain to show local servers under. Whoever runs it sets SPRINTLESS_PREVIEW_DOMAIN."})
+			writeJSON(w, http.StatusOK, map[string]string{"problem": "This server has no domain to show local servers under. Whoever runs it sets SPRINTLESS_URL to the address people reach it at."})
 			return
 		}
 		project := r.PathValue("project")

@@ -220,7 +220,7 @@ func TestDevServer(t *testing.T) {
 	tick()
 	<-a.servers["webshop"].done
 	tick()
-	if s := state(); s.Running || s.Wanted || !strings.Contains(s.Problem, "port 3000 is in use") {
+	if s := state(); s.Running || s.Wanted || !strings.Contains(s.Problem, "The dev environment test-machine has another program on port 3000") || !strings.Contains(s.Log, "port 3000 is in use") {
 		t.Errorf("after it stopped by itself: %+v", s)
 	}
 	// It is not started again until it is asked for again.

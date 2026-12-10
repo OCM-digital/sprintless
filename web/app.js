@@ -378,6 +378,8 @@ function card(req, check, where = "gate") {
         check.later ? pill("waiting", "After the tests") : pill(check.status, STATUS_LABEL[check.status]),
         // What an AI review found, in the line it gives.
         req.kind === "review" && check.summary && h("span", { class: "card-summary", title: check.summary }, check.summary),
+        // A test the dev environment could not run says what it is missing.
+        req.kind === "suite" && check.status === "failed" && /dev environment/.test(check.summary ?? "") && h("span", { class: "card-summary", title: check.summary }, check.summary),
         req.kind === "approval" &&
           check.status === "waiting" &&
           !check.later &&
@@ -522,13 +524,14 @@ function openDevServerError(p, m, d) {
   const el = h(
     "div",
     { class: "runs" },
-    h("h2", {}, h("span", { class: "dev-server-err static" }, errorIcon(), "ERR"), `The local server of ${p.name} stopped`),
+    h("h2", {}, h("span", { class: "dev-server-err static" }, errorIcon(), "ERR"), `The local server of ${p.name} did not start`),
+    // What is wrong and what to do about it comes first, in plain words.
+    h("p", { class: "run-trouble" }, d.problem),
     h(
       "dl",
       { class: "run-facts" },
       [
-        ["What happened", d.problem],
-        ["Machine", m],
+        ["Dev environment", machineName(m)],
         ["Command", "make up, in the project's folder"],
       ].map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)])
     ),
@@ -559,6 +562,25 @@ function openDevServerError(p, m, d) {
   if (log) log.scrollTop = log.scrollHeight;
 }
 
+// throughSprintless is the address a project's local server on a machine is
+// shown at through the Sprintless server, for any browser: the one the Coder
+// previews. It is asked for once, and the page is drawn again when it is
+// here. Nothing is returned while it is not known, or when the server has
+// no domain to show local servers under.
+function throughSprintless(p, m) {
+  const key = `${p.id}\n${m}`;
+  const known = (state.previews ??= {})[key];
+  if (known) return known.url;
+  state.previews[key] = {};
+  api("GET", `/api/projects/${encodeURIComponent(p.id)}/coder/${encodeURIComponent(m)}/preview`, undefined, false)
+    .then((got) => {
+      state.previews[key] = got;
+      if (got.url && state.projectId === p.id) render();
+    })
+    .catch(() => {});
+  return undefined;
+}
+
 // devServerEl shows whether the project's local server, make up, runs on
 // the machine the developer is at, with a button to start or stop it. Its
 // address is only shown while it runs.
@@ -581,6 +603,7 @@ function devServerEl(p, env) {
             : ["", "Not running"];
   // Starting it went wrong: a red ERR that opens what make up printed.
   const failed = m && !offline && !d.wanted && !d.running && d.problem;
+  const shared = m && d.running ? throughSprintless(p, m) : undefined;
   const toggle = h(
     "button",
     {
@@ -616,7 +639,17 @@ function devServerEl(p, env) {
       { class: "dev-env-prop" },
       h("span", { class: "dev-env-prop-name" }, "Address"),
       d.running && env.url
-        ? h("a", { class: "env-link", href: link(env.url), target: "_blank", rel: "noopener", title: `Open ${env.url} on this computer` }, `${env.url} ↗`)
+        ? h(
+            "span",
+            { class: "dev-env-links" },
+            h("a", { class: "env-link", href: link(env.url), target: "_blank", rel: "noopener", title: `Open ${env.url} on ${machineName(m)} itself` }, `${env.url} ↗`),
+            shared &&
+              h(
+                "a",
+                { class: "env-link", href: shared, target: "_blank", rel: "noopener", title: `${shared}\nThe same local server through Sprintless: it opens in any browser, on a phone or for a colleague, while the server runs` },
+                "Through Sprintless ↗"
+              )
+          )
         : h("span", { class: "dev-env-hint" }, env.url ? "Start the local server to see its address" : "The environment has no address")
     ),
   ];

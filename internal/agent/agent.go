@@ -50,7 +50,7 @@ func (a *Agent) say(format string, args ...any) {
 
 // Workspace returns the folder a project has on this machine.
 func (a *Agent) Workspace(projectID string) Workspace {
-	return Workspace{Dir: a.Config.Folder(projectID)}
+	return Workspace{Dir: a.Config.Folder(projectID), Machine: a.Config.Machine}
 }
 
 // Run looks at the server and the folders every other second until ctx ends.

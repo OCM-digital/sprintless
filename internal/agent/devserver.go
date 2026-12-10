@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"os/exec"
 	"strings"
 	"sync"
@@ -104,7 +105,11 @@ func (a *Agent) devServer(p model.ProjectView, ws Workspace) {
 		// Its own process group, so stopping it stops what it started too.
 		srv.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		if err := srv.cmd.Start(); err != nil {
-			a.reportDevServer(p, false, "make up could not be started: "+err.Error(), "")
+			problem := "make up could not be started: " + err.Error()
+			if errors.Is(err, exec.ErrNotFound) {
+				problem = Trouble{Lacks: "make, which every project is run with", Fix: "Start sprintless again on that machine and it installs it, or says how."}.Text(a.Config.Machine)
+			}
+			a.reportDevServer(p, false, problem, "")
 			return
 		}
 		go func() {
@@ -124,9 +129,9 @@ func (a *Agent) devServer(p model.ProjectView, ws Workspace) {
 		now, log = !srv.exited(), srv.out.String()
 		if !now && !srv.stopped {
 			problem = "make up stopped by itself"
-			if missing := missingTool(log); missing != "" {
-				// Not the website that failed: a program it is run with is not on this machine.
-				problem = "make up could not run: " + missing
+			if trouble, ok := diagnose(log); ok {
+				// Not the website that failed: the machine is what kept it from running.
+				problem = trouble.Text(a.Config.Machine)
 			} else if last := srv.out.lastLine(); last != "" {
 				problem += ": " + last
 			}

@@ -533,8 +533,11 @@ code.catalog-command { font-family: var(--mono); }
 }
 .dev-server-err:hover { background: var(--failed); color: var(--surface); }
 .dev-server-err.static { cursor: default; }
+/* What is wrong and what to do, before the facts and what was printed */
+.run-trouble { margin: 0 0 14px; padding: 10px 12px; border-radius: 8px; background: var(--failed-bg); color: var(--ink); border: 1px solid color-mix(in srgb, var(--failed) 30%, transparent); font-weight: 500; line-height: 1.45; }
 .dev-server-err.static:hover { background: var(--failed-bg); color: var(--failed); }
 .err-icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.dev-env-links { display: flex; flex-wrap: wrap; gap: 2px 12px; min-width: 0; }
 .dev-env-hint { color: var(--muted); font-size: 0.8rem; font-style: italic; }
 .lamp.busy { background: var(--waiting); box-shadow: 0 0 0 3px var(--waiting-bg); animation: lamp-pulse 1s ease-in-out infinite alternate; }
 .lamp.failed { background: var(--failed); box-shadow: 0 0 0 3px var(--failed-bg); }

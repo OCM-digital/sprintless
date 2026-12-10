@@ -278,15 +278,19 @@ the pipeline shows, and you choose it in either place.
   server asks with the Anthropic key from the administration page, reading
   and writing the files on your machine through the tool.
 
-The preview needs a domain of its own, with every name under it leading to
-the Sprintless server, because each local server is shown on its own name:
+Each local server is shown on a name of its own, so that a website under
+development is never on the same address as Sprintless, where it could act
+as whoever is signed in. The names are under the server's own address, as
+`SPRINTLESS_URL` gives it: with Sprintless on `sprintless.example.com`, a
+local server is on a name such as `p1f0c9a2e4b6d8a0c2e4.sprintless.example.com`.
+To have them under another domain, set it:
 
 ```bash
-SPRINTLESS_PREVIEW_DOMAIN=preview.sprintless.example.com
+SPRINTLESS_PREVIEW_DOMAIN=preview.example.com
 ```
 
-Point `*.preview.sprintless.example.com` at the server in DNS and have the
-proxy in front of it answer for those names with a wildcard certificate. A
+Point `*.sprintless.example.com` at the server in DNS and have the proxy in
+front of it answer for those names with a wildcard certificate. A
 proxy that makes certificates as names are asked for, as Caddy does with
 `on_demand_tls`, can ask `GET /-/preview/known?domain=<name>` whether a name
 is one of ours. On your own machine nothing needs setting: the names under

@@ -163,22 +163,98 @@ func installPrograms(ctx context.Context, programs []string, say func(format str
 	say("%s is installed", list)
 }
 
-var notFound = regexp.MustCompile(`(?m)^(?:make|sh|/bin/sh|bash|zsh)(?:\[\d+\])?: (?:line \d+: |\d+: )?([\w.+-]+): (?:No such file or directory|command not found|not found)`)
+// What a command prints when the machine it ran on, not the project's code,
+// is what kept it from running.
+var (
+	notFound    = regexp.MustCompile(`(?m)^(?:make|sh|/bin/sh|bash|zsh|env)(?:\[\d+\])?: (?:line \d+: |\d+: )?[‘'"]?([\w.+@/-]+?)[’'"]?: (?:No such file or directory|command not found|not found)`)
+	notPinned   = regexp.MustCompile(`(?m)^mise (?:ERROR|WARN)\s.*?(?:missing: (.+)$|(\S+) is not installed|not installed)`)
+	notTrusted  = regexp.MustCompile(`(?m)^mise (?:ERROR|WARN)\s.*not trusted`)
+	noPackage   = regexp.MustCompile(`Cannot find (?:module|package) '([^']+)'|ModuleNotFoundError: No module named '([^']+)'|cannot find package "([^"]+)"`)
+	noPackages  = regexp.MustCompile(`(?m)^npm (?:ERR!|error) (?:code )?(?:ENOENT|MODULE_NOT_FOUND)|node_modules.* (?:missing|does not exist)`)
+	portTaken   = regexp.MustCompile(`EADDRINUSE[^\n]*?:(\d+)|[Pp]ort (\d+) is (?:already )?in use|address already in use[^\n]*?:(\d+)|address already in use`)
+	noTarget    = regexp.MustCompile(`No rule to make target [‘'` + "`" + `]([\w.-]+)'`)
+	deniedToRun = regexp.MustCompile(`(?m)^(?:make|sh|/bin/sh|bash|zsh)(?:\[\d+\])?: (?:line \d+: |\d+: )?([\w./+-]+): Permission denied`)
+)
 
-// missingTool says, when what a command printed shows that it could not
-// start a program it needs, which program that was and how to get it.
-func missingTool(printed string) string {
-	m := notFound.FindStringSubmatch(printed)
-	if m == nil {
+// Trouble is why a command could not run on a machine, in words for whoever
+// started it: what the dev environment lacks and what makes it work.
+type Trouble struct {
+	// Lacks is what is missing or in the way, such as "mise".
+	Lacks string
+	// Fix is what to do about it.
+	Fix string
+	// Mise is true when it is mise itself that is missing.
+	Mise bool
+	// about is how the sentence about the environment goes on, when it is
+	// not that something is missing.
+	about string
+}
+
+// Text says it for a dev environment, which is called what the developer
+// called the machine.
+func (t Trouble) Text(environment string) string {
+	where := "This dev environment"
+	if environment != "" {
+		where = "The dev environment " + environment
+	}
+	if t.about != "" {
+		return where + " " + t.about + ". " + t.Fix
+	}
+	return where + " is missing " + t.Lacks + ". " + t.Fix
+}
+
+const setupFix = "Sprintless runs make setup there when it starts; to do it now, run make setup in the project's folder on that machine and try again."
+
+// diagnose reads what a command printed and says, when it shows that the
+// machine was what kept it from running, what is wrong and what to do. It
+// reports false for anything else, such as a test that simply failed.
+func diagnose(printed string) (Trouble, bool) {
+	first := func(m []string) string {
+		for _, s := range m[1:] {
+			if s != "" {
+				return strings.TrimSpace(s)
+			}
+		}
 		return ""
 	}
-	host, _ := os.Hostname()
-	on := ""
-	if host != "" {
-		on = " on " + host
+	if m := notFound.FindStringSubmatch(printed); m != nil {
+		if m[1] == "mise" {
+			return Trouble{Lacks: "mise, which every project runs its tools through", Mise: true,
+				Fix: "Start sprintless again on that machine and it installs it, or install it yourself with: curl https://mise.run | sh"}, true
+		}
+		return Trouble{Lacks: "the program " + m[1], Fix: "It comes with the project's tools and packages. " + setupFix}, true
 	}
-	if m[1] == "mise" {
-		return "mise is not installed" + on + ". Install it from https://mise.jdx.dev (curl https://mise.run | sh, or brew install mise), start sprintless again and try again"
+	if notTrusted.MatchString(printed) {
+		return Trouble{about: "has not been told that the project's mise.toml can be trusted", Fix: "Run mise trust in the project's folder on that machine and try again."}, true
 	}
-	return strings.TrimSpace(m[1] + " is not installed" + on + ". Run make setup in the project's folder, or install it")
+	if m := notPinned.FindStringSubmatch(printed); m != nil {
+		lacks := "the tools the project pins in mise.toml"
+		if which := first(m); which != "" {
+			lacks += " (" + which + ")"
+		}
+		return Trouble{Lacks: lacks, Fix: setupFix}, true
+	}
+	if m := noPackage.FindStringSubmatch(printed); m != nil {
+		// A file of the project's own that is not there is the code's to fix.
+		if which := first(m); !strings.HasPrefix(which, ".") && !strings.HasPrefix(which, "/") {
+			return Trouble{Lacks: "the package " + which, Fix: setupFix}, true
+		}
+	}
+	if noPackages.MatchString(printed) {
+		return Trouble{Lacks: "the project's packages", Fix: setupFix}, true
+	}
+	if m := portTaken.FindStringSubmatch(printed); m != nil {
+		port := "the port the website wants"
+		if which := first(m); which != "" {
+			port = "port " + which
+		}
+		return Trouble{about: "has another program on " + port, Fix: "Stop that program, or the local server that is still running there, and try again."}, true
+	}
+	if m := deniedToRun.FindStringSubmatch(printed); m != nil {
+		return Trouble{about: "may not run " + m[1], Fix: "Make it a program that can be run, with chmod +x, and try again."}, true
+	}
+	if m := noTarget.FindStringSubmatch(printed); m != nil {
+		return Trouble{about: "has a project whose Makefile has no " + m[1] + " target", Fix: "Add the target to the Makefile: every Sprintless project answers to setup, up, test-<name> and package."}, true
+	}
+	return Trouble{}, false
 }

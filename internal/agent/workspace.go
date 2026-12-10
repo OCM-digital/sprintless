@@ -19,6 +19,9 @@ import (
 // repository with a Makefile.
 type Workspace struct {
 	Dir string
+	// Machine is what the developer calls the machine the folder is on, for
+	// saying what it lacks when something cannot run there.
+	Machine string
 }
 
 func (w Workspace) git(args ...string) (string, error) {
@@ -66,11 +69,11 @@ func (w Workspace) Setup(ctx context.Context) error {
 		return nil
 	}
 	if out, err := exec.CommandContext(ctx, "make", "-C", w.Dir, "setup").CombinedOutput(); err != nil {
-		if missing := missingTool(string(out)); missing != "" {
-			if strings.HasPrefix(missing, "mise ") {
-				return fmt.Errorf("make setup could not run: %s: %w", missing, ErrNoMise)
+		if trouble, ok := diagnose(string(out)); ok {
+			if trouble.Mise {
+				return fmt.Errorf("make setup could not run. %s: %w", trouble.Text(w.Machine), ErrNoMise)
 			}
-			return fmt.Errorf("make setup could not run: %s", missing)
+			return fmt.Errorf("make setup could not run. %s", trouble.Text(w.Machine))
 		}
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 		return fmt.Errorf("make setup failed: %s", strings.Join(lines[max(0, len(lines)-5):], " / "))
@@ -271,9 +274,9 @@ func (w Workspace) RunSuite(ctx context.Context, name, command string) (passed b
 	if err == nil {
 		return true, fmt.Sprintf("Passed in %s", took), log
 	}
-	// Not a test that failed: a program the test needs is not on this machine.
-	if missing := missingTool(log); missing != "" {
-		return false, missing, log
+	// Not a test that failed: the machine is what kept it from running.
+	if trouble, ok := diagnose(log); ok {
+		return false, trouble.Text(w.Machine), log
 	}
 	return false, fmt.Sprintf("Failed after %s", took), log
 }

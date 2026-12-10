@@ -65,7 +65,8 @@ On the server:
                     [-env file]         Read the settings from another file than .env
                                         For Sprintless Coder, the editor on the website, also:
                                           SPRINTLESS_PREVIEW_DOMAIN, a domain whose every name leads to this
-                                          server, which the local servers of projects are shown under;
+                                          server, which the local servers of projects are shown under.
+                                          Without it they are shown under the domain of SPRINTLESS_URL;
                                           SPRINTLESS_DEV_MEMORY and SPRINTLESS_DEV_CPUS, what a development
                                           environment on the server may use, as Docker writes them (4g, 2)
 
@@ -292,8 +293,9 @@ func runServer(args []string) {
 		log.Printf("The repositories are backed up every day to %s", *backupDir)
 		go backups.Loop(context.Background(), 30*time.Minute)
 	}
-	// Sprintless Coder shows a project's local server under a domain of its
-	// own. On this machine alone, the names under localhost do.
+	// A project's local server is shown on a name of its own under a domain.
+	// Unless another is set, that is the address people reach the server
+	// at: on this machine alone, the names under localhost.
 	opts.PreviewDomain = strings.ToLower(strings.Trim(os.Getenv("SPRINTLESS_PREVIEW_DOMAIN"), ". "))
 	if opts.PreviewDomain == "" {
 		address := os.Getenv("SPRINTLESS_URL")
@@ -301,13 +303,17 @@ func runServer(args []string) {
 			address = "http://" + *addr
 		}
 		if u, err := url.Parse(address); err == nil {
-			if host := u.Hostname(); host == "localhost" || net.ParseIP(host).IsLoopback() {
+			if host := strings.ToLower(u.Hostname()); host == "localhost" || net.ParseIP(host).IsLoopback() {
 				opts.PreviewDomain = "localhost"
+			} else if net.ParseIP(host) == nil && strings.Contains(host, ".") {
+				// Names under a number lead nowhere; under a domain they can.
+				opts.PreviewDomain = host
+				log.Printf("Local servers are shown on names under %s: point *.%s at this server, and have the proxy in front of it answer for them", host, host)
 			}
 		}
 	}
 	if opts.PreviewDomain == "" {
-		log.Print("Sprintless Coder cannot show local servers: set SPRINTLESS_PREVIEW_DOMAIN to a domain whose every name leads to this server")
+		log.Print("Local servers cannot be shown through this server: set SPRINTLESS_URL to the address people reach it at, or SPRINTLESS_PREVIEW_DOMAIN to a domain whose every name leads to it")
 	}
 	// Development environments on this server, for whoever has no machine
 	// of their own at hand: a container each, which reaches the server
