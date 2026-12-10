@@ -344,25 +344,38 @@ function secretsButton(step) {
   );
 }
 
-function environmentEl(step, column) {
+// link makes an address something to click. One without a scheme is on the
+// web, unless it is this machine.
+const link = (url) => (url.includes("://") ? url : `${/^(localhost|127\.|\[::1\])/.test(url) ? "http" : "https"}://${url}`);
+
+// environmentEl draws an environment. The one the selected change can be
+// seen in is yellow and says so, with its address as a link.
+function environmentEl(step, column, shows) {
+  // Only an environment that was added here can be taken out again.
+  const edit = step.branch &&
+    can.pipeline() && [
+      h("button", { class: "card-remove card-edit", title: "Change its name and settings", "aria-label": `Change ${step.name}`, onclick: () => openEnvironmentForm(step) }, "✎"),
+      h("button", { class: "card-remove", title: "Take out of the pipeline", "aria-label": `Take ${step.name} out of the pipeline`, onclick: () => openRemoveEnvironment(step) }, "×"),
+    ];
+  const version = step.version && h("span", { class: "env-version", title: step.branch ? `The commit the branch ${step.branch} is at` : null }, step.version);
+  if (shows)
+    return h(
+      "div",
+      { class: "env shows", style: at(column, ENV_ROW) },
+      h("span", { class: "env-shows", title: shows.title }, shows.draft ? `Preview of ${shows.title}` : `${shows.title} is here`),
+      h("span", { class: "env-top" }, h("span", { class: "env-name" }, step.name), version, secretsButton(step), edit),
+      step.url
+        ? h("a", { class: "env-link", href: link(step.url), target: "_blank", rel: "noopener", title: `Open ${step.url}` }, `${step.url} ↗`)
+        : h("span", { class: "env-url" }, "It has no address to open.")
+    );
   return h(
     "div",
     // A note means there are several of it, so it is drawn as a stack.
     { class: `env${step.detail ? " many" : ""}`, style: at(column, ENV_ROW) },
-    h(
-      "span",
-      { class: "env-top" },
-      h("span", { class: "env-name" }, step.name),
-      // Only an environment that was added here can be taken out again.
-      step.branch &&
-        can.pipeline() && [
-          h("button", { class: "card-remove card-edit", title: "Change its name and settings", "aria-label": `Change ${step.name}`, onclick: () => openEnvironmentForm(step) }, "✎"),
-          h("button", { class: "card-remove", title: "Take out of the pipeline", "aria-label": `Take ${step.name} out of the pipeline`, onclick: () => openRemoveEnvironment(step) }, "×"),
-        ]
-    ),
+    h("span", { class: "env-top" }, h("span", { class: "env-name" }, step.name), edit),
     step.detail && h("span", { class: "env-url" }, step.detail),
     secretsButton(step),
-    step.version && h("span", { class: "env-version", title: step.branch ? `The commit the branch ${step.branch} is at` : null }, step.version),
+    version,
     (step.branch || step.url) &&
       h(
         "span",
@@ -673,9 +686,22 @@ function gateEls(gate, column, p) {
         i.draft && (i.owner === state.user ? can.start() : state.me.admin)
           ? h(
               "div",
-              { class: "change-row" },
+              { class: "change-ready" },
               itemEl(i),
-              h("button", { class: "switch", title: "Let it be merged when the gate is met", onclick: () => change("POST", `/items/${i.id}/ready`) }, "Mark ready")
+              // Under the change, since what happens next is further down: the
+              // gate's checks. The change is selected so they show how it does.
+              h(
+                "button",
+                {
+                  class: "switch",
+                  title: "Make it a pull request on GitHub, and let it be merged when the gate is met",
+                  onclick: () => {
+                    state.itemId = i.id;
+                    change("POST", `/items/${i.id}/ready`);
+                  },
+                },
+                "Mark ready ↓"
+              )
             )
           : itemEl(i)
       )
@@ -787,11 +813,33 @@ function renderPipeline(whole) {
     return tracks.length + 1;
   });
 
+  // Where the selected change can be seen: the environment the gate it waits
+  // at tests against. A gate with nothing deployed before it says so.
+  const chosen = p.items.find((it) => it.id === state.itemId);
+  const chosenGate = chosen && columns.find((s) => s.kind === "gate" && s.id === chosen.gateId);
+  const chosenEnv =
+    chosenGate &&
+    before(
+      p,
+      chosenGate,
+      (s) => s.kind === "environment",
+      (s) => s.from
+    );
+
   columns.forEach((step, i) => {
     const column = columnOf[i];
     const els = step.kind === "gate" ? gateEls(step, column, p) : actionEls(step, column, p);
     const env = step.to && p.steps.find((s) => s.kind === "environment" && s.id === step.to);
-    if (env) els.push(environmentEl(env, column));
+    if (env) els.push(environmentEl(env, column, env === chosenEnv && chosen));
+    if (step === chosenGate && !chosenEnv)
+      els.push(
+        h(
+          "div",
+          { class: "env shows env-note", style: at(column, ENV_ROW) },
+          h("span", { class: "env-shows" }, `No preview of ${chosen.title}`),
+          h("span", { class: "env-url" }, "Nothing deploys a change before this gate, so there is nowhere to open it yet.")
+        )
+      );
     // The scroll bar draws a small copy of every step from these.
     for (const el of els) {
       if (el.matches(".gate-frame, .action, .env")) {
