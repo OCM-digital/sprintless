@@ -42,7 +42,10 @@ func (f *fakeHosting) CreateSubsite(token string, host HostSite, name, repo, bra
 }
 
 func (f *fakeHosting) Domains(token string) ([]HostDomain, error) {
-	return []HostDomain{{ID: "zone", Name: "example.com", AccountSlug: "acme", Taken: []string{"www.example.com"}}}, f.refuse
+	return []HostDomain{
+		{ID: "zone", Name: "example.com", AccountSlug: "acme", Taken: []string{"www.example.com"}},
+		{ID: "zone2", Name: "private.com", AccountSlug: "acme"},
+	}, f.refuse
 }
 
 func (f *fakeHosting) CreateSite(token string, domain HostDomain, name, address, repo, branch string) (HostSite, error) {
@@ -196,14 +199,40 @@ func TestNetlifySite(t *testing.T) {
 	if err := s.AddNetlify("Acme", "nfp_0123456789"); err != nil {
 		t.Fatal(err)
 	}
+	forge.heads = map[string]string{"website": "m1"}
+	// No domain is offered until an administrator has added it, and only
+	// one whose DNS is on Netlify can be added.
+	if d, err := s.HostDomains("acme"); err != nil || len(d) != 0 {
+		t.Fatalf("domains nobody added: %+v %v", d, err)
+	}
+	if _, err := s.AddEnvironment("website", Environment{Kind: EnvNetlifySite, Name: "Production", Branch: "release", Netlify: "acme", Domain: "example.com", Subdomain: "new"}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a site under a domain nobody added was taken: %v", err)
+	}
+	if err := s.AddNetlifyDomain("acme", "other.com"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a domain that is not on Netlify was added: %v", err)
+	}
+	if err := s.AddNetlifyDomain("other", "example.com"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a domain was added to an account nobody added: %v", err)
+	}
+	if err := s.AddNetlifyDomain("acme", " Example.com "); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddNetlifyDomain("acme", "example.com"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a domain was added twice: %v", err)
+	}
 	if d, err := s.HostDomains("acme"); err != nil || len(d) != 1 || d[0].Name != "example.com" {
 		t.Fatalf("domains: %+v %v", d, err)
 	}
-	forge.heads = map[string]string{"website": "m1"}
+	if got := s.NetlifyAccounts(); !reflect.DeepEqual(got[0].Domains, []string{"example.com"}) {
+		t.Fatalf("the account's domains: %+v", got)
+	}
 	env := Environment{Kind: EnvNetlifySite, Name: "Production", Branch: "release", Netlify: "acme", Domain: "example.com", Subdomain: "new", By: "anna"}
 	for what, e := range map[string]Environment{
 		"a domain that is not on Netlify": {Kind: env.Kind, Name: "Production", Branch: "release", Netlify: "acme", Domain: "other.com", Subdomain: "new"},
-		"a name of two parts":             {Kind: env.Kind, Name: "Production", Branch: "release", Netlify: "acme", Domain: "example.com", Subdomain: "a.b"},
+		"a domain nobody added":           {Kind: env.Kind, Name: "Production", Branch: "release", Netlify: "acme", Domain: "private.com", Subdomain: "new"},
+		"a name with an empty part":       {Kind: env.Kind, Name: "Production", Branch: "release", Netlify: "acme", Domain: "example.com", Subdomain: "a..b"},
+		"a name that ends in a dot":       {Kind: env.Kind, Name: "Production", Branch: "release", Netlify: "acme", Domain: "example.com", Subdomain: "a."},
+		"a name that is too long":         {Kind: env.Kind, Name: "Production", Branch: "release", Netlify: "acme", Domain: "example.com", Subdomain: strings.Repeat("a", 30) + "." + strings.Repeat("b", 30)},
 		"a name that is in use":           {Kind: env.Kind, Name: "Production", Branch: "release", Netlify: "acme", Domain: "example.com", Subdomain: "www"},
 	} {
 		if _, err := s.AddEnvironment("website", e); !errors.Is(err, ErrInvalid) {
@@ -253,6 +282,27 @@ func TestNetlifySite(t *testing.T) {
 	}
 	if err := s.RemoveNetlify("acme"); !errors.Is(err, ErrInvalid) {
 		t.Errorf("an account in use was removed: %v", err)
+	}
+
+	// An address can have several names before the domain.
+	v, err = s.AddEnvironment("shop", Environment{Kind: EnvNetlifySite, Name: "Test", Branch: "test", Netlify: "acme", Domain: "example.com", Subdomain: "test1.staging"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := v.Steps[len(v.Steps)-1]; e.URL != "test1.staging.example.com" || e.Site.Name != "test1-staging-example-com" {
+		t.Errorf("an address of several names: %+v %+v", e, e.Site)
+	}
+
+	// A domain taken off the list is not offered any more; the site that has
+	// an address under it keeps it.
+	if err := s.RemoveNetlifyDomain("acme", "private.com"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a domain that is not on the list was removed: %v", err)
+	}
+	if err := s.RemoveNetlifyDomain("acme", "example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := s.HostDomains("acme"); err != nil || len(d) != 0 {
+		t.Errorf("domains after one was removed: %+v %v", d, err)
 	}
 
 	// Renamed, its gate and its release are renamed with it. Netlify

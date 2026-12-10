@@ -2200,16 +2200,54 @@ async function renderAdministration() {
     h(
       "p",
       { class: "hint" },
-      "An account on Netlify, for environments that are a site there: a site of its own at an address under a domain whose DNS is on Netlify, or a subsite, which Sprintless makes a site for and has another site hand a path over to. The token is made on Netlify under User settings, Applications, Personal access tokens. It is kept on the server and never shown again."
+      "An account on Netlify, for environments that are a site there: a site of its own at an address under one of the domains you add below, or a subsite, which Sprintless makes a site for and has another site hand a path over to. The token is made on Netlify under User settings, Applications, Personal access tokens. It is kept on the server and never shown again."
     ),
-    ...(settings.netlify ?? []).map((a) =>
-      h(
+    ...(settings.netlify ?? []).map((a) => {
+      const at = `/${encodeURIComponent(a.id)}`;
+      const domain = h("input", { name: "domain", placeholder: "example.com", autocomplete: "off", required: true, "aria-label": `A domain in ${a.name}` });
+      return h(
         "div",
-        { class: "key-form" },
-        h("span", { class: "key-state set" }, `${a.name}, with a token ending in ${a.ending || "…"}`),
-        h("button", { type: "button", onclick: () => setNetlify("DELETE", `/${encodeURIComponent(a.id)}`) }, "Remove")
-      )
-    ),
+        { class: "netlify-account" },
+        h(
+          "div",
+          { class: "key-form" },
+          h("span", { class: "key-state set" }, `${a.name}, with a token ending in ${a.ending || "…"}`),
+          h("button", { type: "button", onclick: () => setNetlify("DELETE", at) }, "Remove")
+        ),
+        h(
+          "div",
+          { class: "netlify-domains" },
+          h("div", { class: "form-label" }, "Domains for sites of their own"),
+          h(
+            "p",
+            { class: "hint" },
+            a.domains.length
+              ? "A new Netlify site can get an address under one of these, such as shop.example.com."
+              : "None yet, so nobody can add a Netlify site in this account. Add the domains that sites may get an address under, such as shop.example.com."
+          ),
+          a.domains.map((d) =>
+            h(
+              "div",
+              { class: "key-form" },
+              h("span", { class: "key-state" }, d),
+              h("button", { type: "button", title: "Sites that have an address under it keep it", onclick: () => setNetlify("DELETE", `${at}/domains/${encodeURIComponent(d)}`) }, "Remove")
+            )
+          ),
+          h(
+            "form",
+            {
+              class: "key-form",
+              onsubmit: (e) => {
+                e.preventDefault();
+                setNetlify("POST", `${at}/domains`, { domain: domain.value });
+              },
+            },
+            domain,
+            h("button", { type: "submit" }, "Add domain")
+          )
+        )
+      );
+    }),
     state.demo
       ? h("p", { class: "hint" }, "Made-up projects are not hosted anywhere, so there is nothing to add here.")
       : h(
@@ -2521,7 +2559,7 @@ const ENVIRONMENT_KINDS = [
   {
     id: "netlify-site",
     title: "Netlify site",
-    text: "A site of its own on Netlify, at an address of its own under a domain whose DNS is there, such as shop.example.com. Sprintless makes the site and points the address at it. Other environments can be subsites of it.",
+    text: "A site of its own on Netlify, at an address of its own under a domain an administrator has added, such as shop.example.com. Sprintless makes the site and points the address at it. Other environments can be subsites of it.",
   },
   {
     id: "netlify-subsite",
@@ -2602,10 +2640,11 @@ async function openEnvironmentForm(step) {
   };
   if (!editing) site.addEventListener("change", checkHost);
   // A site of its own: the first part of its address, and the domain it is under.
-  const subdomain = h("input", { name: "subdomain", placeholder: "shop", required: true, autocomplete: "off", maxlength: 63, pattern: "[a-z0-9]([a-z0-9\\-]*[a-z0-9])?" });
+  const subdomain = h("input", { name: "subdomain", placeholder: "shop", required: true, autocomplete: "off", maxlength: 60, pattern: "[a-z0-9]([a-z0-9\\-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9\\-]*[a-z0-9])?)*" });
   const domain = h("select", { name: "domain", required: true });
   const taken = h("small", { class: "form-error", hidden: true });
   let domains = [];
+  const noDomains = h("small", { class: "form-error", hidden: true }, "An administrator adds the domains that sites can get an address under, on the administration page under Netlify.");
   const checkTaken = () => {
     const address = `${subdomain.value}.${domain.value}`;
     const used = Boolean(subdomain.value) && domains.some((d) => d.name === domain.value && d.taken.includes(address));
@@ -2655,7 +2694,8 @@ async function openEnvironmentForm(step) {
     if (kind === "netlify-site") {
       ask(domain, "domains", (found) => {
         domains = found;
-        fill(domain, found.length ? found.map((d) => h("option", { value: d.name }, d.name)) : h("option", { value: "" }, "No domain has its DNS on Netlify here"));
+        fill(domain, found.length ? found.map((d) => h("option", { value: d.name }, d.name)) : h("option", { value: "" }, "No domain is added for sites here"));
+        noDomains.hidden = found.length > 0;
         checkTaken();
       });
     }
@@ -2685,7 +2725,8 @@ async function openEnvironmentForm(step) {
             h("span", {}, "Address"),
             h("span", { class: "address-pick" }, subdomain, h("b", { "aria-hidden": "true" }, "."), domain),
             taken,
-            h("small", {}, "A name of your choice under a domain whose DNS is on Netlify. Sprintless makes the site there, points the address at it and asks for its certificate.")
+            noDomains,
+            h("small", {}, "A name of your choice under one of the domains an administrator has added. It can have dots in it, as test1.staging. Sprintless makes the site there, points the address at it and asks for its certificate.")
           ),
       !editing &&
         h(

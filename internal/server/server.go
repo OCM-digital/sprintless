@@ -201,6 +201,32 @@ func New(store *model.Store, login *Login, backups *backup.Keeper) http.Handler 
 		settings(w)
 	})
 
+	// The domains in an account that sites of their own may get an address
+	// under: an administrator adds them one by one.
+	mux.HandleFunc("POST /api/settings/netlify/{account}/domains", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Domain string `json:"domain"`
+		}
+		if !may(w, r) || !readJSON(w, r, &body) {
+			return
+		}
+		if err := store.AddNetlifyDomain(r.PathValue("account"), body.Domain); err != nil {
+			writeError(w, err)
+			return
+		}
+		settings(w)
+	})
+	mux.HandleFunc("DELETE /api/settings/netlify/{account}/domains/{domain}", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r) {
+			return
+		}
+		if err := store.RemoveNetlifyDomain(r.PathValue("account"), r.PathValue("domain")); err != nil {
+			writeError(w, err)
+			return
+		}
+		settings(w)
+	})
+
 	// The backups of the organization's repositories: which there are, how
 	// long they are kept, making one now and fetching one. Only for an
 	// administrator. Without real repositories there are none.

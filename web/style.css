@@ -746,6 +746,10 @@ main:has(> #front:not([hidden]))::before {
 .key-state { color: var(--muted); margin-right: 8px; }
 .key-state.set { color: var(--passed); }
 .key-form + .key-form { margin-top: 8px; }
+.netlify-account { margin-bottom: 18px; }
+.netlify-domains { margin: 10px 0 0 16px; padding-left: 14px; border-left: 2px solid var(--line); }
+.netlify-domains .hint { margin: 2px 0 8px; }
+.netlify-domains .key-state { color: var(--ink); min-width: 28ch; }
 .hint small { font-size: inherit; }
 /* Adding a project: one question on each page */
 .dialog:has(.add-project) { width: min(620px, calc(100vw - 32px)); }
