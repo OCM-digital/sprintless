@@ -119,6 +119,7 @@ type Snapshot struct {
 	Members  []string // logins with access
 	Commands []string // the targets in the Makefile on the main branch, the tests aside
 	Suites   []string // the test-<name> targets there
+	Tech     []string // what the files at the top of it say it is made of, as IDs of Techs
 	Epics    []Epic   // issues with their sub-issues
 	Merged   []string // pull requests that are merged, as "#12"
 	// The commit each merged pull request became on the main branch.
@@ -573,6 +574,7 @@ func (s *Store) Apply(people []string, all []Repository, repos []Snapshot) {
 // apply brings one project up to date with its repository.
 func (p *Project) apply(r Snapshot) {
 	p.Name, p.Repo, p.Members, p.Missing = r.Name, r.Repo, r.Members, r.missing()
+	p.TechFound = r.Tech
 	for _, name := range r.Suites {
 		if _, known := p.kind(name); !known {
 			p.Unassigned = append(p.Unassigned, Requirement{ID: name, Kind: KindSuite, Name: name})

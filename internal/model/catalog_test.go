@@ -86,3 +86,35 @@ func TestReviewOnTheServer(t *testing.T) {
 		t.Errorf("runs = %+v, %v", runs, err)
 	}
 }
+
+// What a project is made of is read from the files at the top of its
+// repository. Someone can add to it, and takes away only what they added.
+func TestTechFound(t *testing.T) {
+	if got := TechOf([]string{"Makefile", "package.json", "next.config.ts", "README.md"}); !slices.Equal(got, []string{"nextjs", "node"}) {
+		t.Errorf("a Next.js project: %v", got)
+	}
+	if got := TechOf([]string{"go.mod", "Makefile"}); !slices.Equal(got, []string{"go"}) {
+		t.Errorf("a Go module: %v", got)
+	}
+	if got := TechOf([]string{"index.html", "Makefile"}); len(got) != 0 {
+		t.Errorf("plain HTML: %v", got)
+	}
+
+	s, err := OpenStore("", &fakeForge{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := Snapshot{ID: "site", Name: "site", Repo: "org/site", Members: []string{"anna"}, Commands: []string{"setup", "up"}, Tech: []string{"node"}}
+	s.Apply([]string{"anna"}, []Repository{{Name: "site"}}, []Snapshot{snap})
+	if v := s.Projects()[0]; !slices.Equal(v.Tech, []string{"node"}) || !slices.Equal(v.TechFound, []string{"node"}) {
+		t.Fatalf("found in the repository: %v, %v", v.Tech, v.TechFound)
+	}
+	v, err := s.SetTech("site", []string{"node", "python"})
+	if err != nil || !slices.Equal(v.Tech, []string{"node", "python"}) || !slices.Equal(v.TechFound, []string{"node"}) {
+		t.Fatalf("with one added: %v, %v, %v", v.Tech, v.TechFound, err)
+	}
+	// What the repository shows stays, whatever is said.
+	if v, _ = s.SetTech("site", []string{}); !slices.Equal(v.Tech, []string{"node"}) {
+		t.Errorf("with everything taken away: %v", v.Tech)
+	}
+}

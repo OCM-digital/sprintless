@@ -275,7 +275,9 @@ type Project struct {
 	Name    string
 	Repo    string
 	Members []string // people with access to the repository; only they see the project
-	Tech    []string `json:",omitempty"` // what it is made of, as IDs of Techs
+	Tech    []string `json:",omitempty"` // what someone has said it is made of, as IDs of Techs
+	// What its repository shows it is made of.
+	TechFound []string `json:",omitempty"`
 	// Who created the project. They decide who may see the secrets of its
 	// environments, which are kept in the vault and not here.
 	Creator        string                  `json:",omitempty"`
@@ -393,7 +395,9 @@ type ProjectView struct {
 	Name    string   `json:"name"`
 	Repo    string   `json:"repo"`
 	Members []string `json:"members"`
-	Tech    []string `json:"tech"`
+	Tech    []string `json:"tech"` // what it is made of: what its repository shows, and what someone has added
+	// The part of it its repository shows, which nobody takes away.
+	TechFound []string `json:"techFound"`
 	// Secrets: who created the project and so decides, who may see and change
 	// them per environment, and how many times each environment's have changed.
 	Creator        string                  `json:"creator,omitempty"`
@@ -500,8 +504,15 @@ func (p *Project) view() ProjectView {
 	if v.SecretVersions == nil {
 		v.SecretVersions = map[string]int{}
 	}
-	if v.Tech = p.Tech; v.Tech == nil {
-		v.Tech = []string{}
+	v.Tech, v.TechFound = []string{}, []string{}
+	for _, t := range Techs {
+		found := slices.Contains(p.TechFound, t.ID)
+		if found {
+			v.TechFound = append(v.TechFound, t.ID)
+		}
+		if found || slices.Contains(p.Tech, t.ID) {
+			v.Tech = append(v.Tech, t.ID)
+		}
 	}
 	v.DevServers = maps.Clone(p.DevServers)
 	if v.DevServers == nil {

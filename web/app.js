@@ -1773,7 +1773,16 @@ async function renderTech(p) {
   }
   const { techs, tests } = state.catalog;
   const chosen = techs.filter((t) => p.tech.includes(t.id));
+  // What the repository shows stays; what someone added can be taken away.
+  const found = (t) => p.techFound.includes(t.id);
+  const others = techs.filter((t) => !p.tech.includes(t.id));
   const toggle = (t) => change("PUT", "/tech", { tech: p.tech.includes(t.id) ? p.tech.filter((id) => id !== t.id) : [...p.tech, t.id] });
+  const add = h(
+    "select",
+    { class: "tech-add", "aria-label": "Add something the project is made of", onchange: () => add.value && toggle(techs.find((t) => t.id === add.value)) },
+    h("option", { value: "" }, chosen.length ? "It is also made of…" : "Say what it is made of…"),
+    others.map((t) => h("option", { value: t.id }, t.name))
+  );
   const group = (title, hint, list) =>
     h("section", { class: "catalog" }, h("h2", {}, title), hint && h("p", { class: "hint" }, hint), h("div", { class: "catalog-list" }, list.map((t) => catalogRow(p, t))));
   fill(
@@ -1782,24 +1791,25 @@ async function renderTech(p) {
       "section",
       { class: "catalog" },
       h("h2", {}, "Made of"),
-      h("p", { class: "hint" }, "What this project is built with. It decides which tests Sprintless has to offer below."),
+      h("p", { class: "hint" }, "What this project is built with, going by the files in its repository. Only the tests for that are offered below."),
       h(
         "div",
         { class: "tech-list" },
-        techs.map((t) =>
+        chosen.map((t) =>
           h(
-            "button",
-            { class: "tech-pick", "aria-pressed": String(p.tech.includes(t.id)), disabled: can.local() ? null : "", onclick: () => toggle(t) },
-            h("span", { class: "tech-name" }, t.name),
+            "div",
+            { class: "tech-pick", "aria-pressed": "true", title: found(t) ? "Found in the repository" : "Added by hand" },
+            h("span", { class: "tech-name" }, t.name, !found(t) && can.local() && h("button", { class: "tech-remove", title: `${t.name} is not what it is made of`, "aria-label": `Take ${t.name} away`, onclick: () => toggle(t) }, "×")),
             h("span", { class: "tech-about" }, t.about)
           )
         )
-      )
+      ),
+      !chosen.length && h("p", { class: "muted tech-none" }, "Nothing in the repository says what the project is made of, so only the tests for any project are offered."),
+      can.local() && others.length > 0 && add
     ),
     chosen.map((t) =>
       group(`Tests for ${t.name}`, "They come with Sprintless, so the Makefile needs nothing for them. Add one and it is on the pipeline page, ready to be dragged to a gate.", tests.filter((x) => x.tech === t.id))
     ),
-    !chosen.length && h("p", { class: "muted tech-none" }, "Pick what the project is made of to see the tests Sprintless comes with for it."),
     group("Tests for any project", "These do not depend on what the project is made of.", tests.filter((x) => !x.tech))
   );
 }

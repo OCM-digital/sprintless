@@ -100,7 +100,7 @@ Sprintless is an early prototype. This is what works and what does not:
 | Environments deployed from a branch (Netlify, Vercel), released when their gate is met | Other kinds of environment |
 | Netlify subsites: a project served under a path of another site, set up from Sprintless | |
 | Approvals asked of a role or of one person, listed as your tasks on the front page | |
-| A Tech page per project: what it is made of, and tests that come with Sprintless for that, added with a click | Tests that drive the running site in a browser |
+| A Tech page per project: what it is made of, read from the files in its repository, and only the tests that come with Sprintless for that, added with a click | Tests that drive the running site in a browser |
 | Secrets per environment in a vault on the server, encrypted, with the project's creator deciding who may see and change them; written to `.env` on developers' machines for local development, and copied to GitHub's environment secrets when asked | Secrets pushed to Netlify and other hosts |
 | The AI review "Check changes against requirements": Claude holds a change's diff up against the issues it covers, on the Sprintless server | |
 | Sprintless Coder: a code editor in the project, on your dev environment and the change you work on, with a live preview and Claude | Terminals and debugging in the Coder |

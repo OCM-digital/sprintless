@@ -147,7 +147,7 @@
     <li>Server suites are run by the runner and reported to GitHub as checks <span class="tag b">Build</span></li>
     <li>User tests through the application's UI, with video and screenshots on failure <span class="tag r">Reuse: Playwright</span></li>
     <li>Tests can be required before a pull request, before merge, or before rollout to a given environment <span class="tag b">Build</span></li>
-    <li>Each project says what it is made of on its Tech page, and Sprintless comes with tests for that technology and some for any project. One is added to the project with a click and then put in a gate like any other test; it needs nothing in the Makefile, and a <code>test-&lt;name&gt;</code> target there takes its place <span class="tag b">Build</span></li>
+    <li>Each project's Tech page says what it is made of, read from the files in its repository, and offers only the tests Sprintless comes with for that technology and some for any project. What the repository does not show can be added by hand. One is added to the project with a click and then put in a gate like any other test; it needs nothing in the Makefile, and a <code>test-&lt;name&gt;</code> target there takes its place <span class="tag b">Build</span></li>
     <li>The AI review “Check changes against requirements” reads the diff of a change and the issues it covers, and fails when something that was asked for is missing. The Sprintless server carries it out with the Anthropic key an administrator has set, again after every new commit <span class="tag b">Build</span></li>
   </ul>
 </section>

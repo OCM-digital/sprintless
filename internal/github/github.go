@@ -1068,6 +1068,19 @@ func (c *Client) Snapshot(name string) (model.Snapshot, error) {
 		}
 	}
 
+	// What the project is made of shows in the files at the top of it.
+	var top []struct {
+		Name string `json:"name"`
+	}
+	if err := c.call("GET", base+"/contents", nil, &top); err != nil && !missing(err) {
+		return snap, err
+	}
+	names := make([]string, len(top))
+	for i, f := range top {
+		names[i] = f.Name
+	}
+	snap.Tech = model.TechOf(names)
+
 	// Issues come with pull requests mixed in; an issue with sub-issues is an epic.
 	var all []issue
 	if err := c.call("GET", base+"/issues?state=all&per_page=100&sort=created&direction=asc", nil, &all); err != nil {

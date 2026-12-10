@@ -104,7 +104,28 @@ func (c CatalogTest) requirement() Requirement {
 	return r
 }
 
-// SetTech says what a project is made of.
+// TechOf returns what a project is made of, going by the names of the files
+// at the top of its repository.
+func TechOf(files []string) []string {
+	has := func(names ...string) bool {
+		return slices.ContainsFunc(names, func(n string) bool { return slices.Contains(files, n) })
+	}
+	found := map[string]bool{
+		"nextjs": has("next.config.js", "next.config.mjs", "next.config.ts", "next.config.cjs"),
+		"node":   has("package.json"),
+		"go":     has("go.mod"),
+		"python": has("pyproject.toml", "requirements.txt", "setup.py", "Pipfile"),
+	}
+	out := []string{}
+	for _, t := range Techs {
+		if found[t.ID] {
+			out = append(out, t.ID)
+		}
+	}
+	return out
+}
+
+// SetTech says what a project is made of, beside what its repository shows.
 func (s *Store) SetTech(projectID string, tech []string) (ProjectView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -116,12 +137,13 @@ func (s *Store) SetTech(projectID string, tech []string) (ProjectView, error) {
 	// Kept in the order Sprintless lists them, each once.
 	kept := []string{}
 	for _, t := range Techs {
-		if slices.Contains(tech, t.ID) {
+		// What the repository shows is not kept as something said by hand.
+		if slices.Contains(tech, t.ID) && !slices.Contains(p.TechFound, t.ID) {
 			kept = append(kept, t.ID)
 		}
 	}
 	for _, id := range tech {
-		if !slices.Contains(kept, id) {
+		if !slices.ContainsFunc(Techs, func(t Tech) bool { return t.ID == id }) {
 			return ProjectView{}, fmt.Errorf("Sprintless does not know the technology %q: %w", id, ErrInvalid)
 		}
 	}
