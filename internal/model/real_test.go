@@ -19,6 +19,7 @@ type fakeForge struct {
 	changes []FileChange
 	merged  []int
 	issues  []NewIssue
+	edits   []IssueEdit
 	refuse  error
 	// The branches environments are deployed from: made, and moved.
 	branches []string
@@ -81,6 +82,18 @@ func (f *fakeForge) CreateIssue(name string, issue NewIssue) (Feature, error) {
 	}
 	f.issues = append(f.issues, issue)
 	return Feature{ID: "f-9", Title: issue.Title, Ref: "#9", Status: "todo", Assignees: issue.Assignees, Type: issue.Type, Priority: issue.Priority}, nil
+}
+
+func (f *fakeForge) UpdateIssue(name string, number int, e IssueEdit) (Feature, error) {
+	if f.refuse != nil {
+		return Feature{}, f.refuse
+	}
+	f.edits = append(f.edits, e)
+	got := Feature{ID: fmt.Sprintf("f-%d", number), Title: e.Title, Ref: fmt.Sprintf("#%d", number), Status: "todo", Body: e.Body, Assignees: e.Assignees, Type: e.Type, Priority: e.Priority}
+	if e.Done {
+		got.Status = "done"
+	}
+	return got, nil
 }
 
 func (f *fakeForge) Merge(repo string, number int) (string, error) {

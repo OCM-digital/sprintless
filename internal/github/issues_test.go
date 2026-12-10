@@ -3,9 +3,11 @@ package github
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/OCM-digital/sprintless/internal/model"
@@ -100,5 +102,76 @@ func TestIssuesWithoutTypesAndFields(t *testing.T) {
 	}
 	if got, _ := json.Marshal(sent); string(got) != `{"body":"","labels":[5],"title":"x"}` {
 		t.Errorf("Gitea was sent %s", got)
+	}
+}
+
+// An issue is changed with one request, and its priority with one more, only
+// when it is different. Gitea is told the labels on their own.
+func TestUpdateIssue(t *testing.T) {
+	var sent, field []byte
+	var cleared bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /orgs/acme/issue-fields", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[{"id": 7, "name": "Priority", "data_type": "single_select", "options": [{"name": "High"}]}]`)
+	})
+	mux.HandleFunc("PATCH /repos/acme/webshop/issues/12", func(w http.ResponseWriter, r *http.Request) {
+		sent, _ = io.ReadAll(r.Body)
+		fmt.Fprint(w, `{"number": 12, "title": "Track a parcel", "body": "New text", "state": "closed", "assignees": [{"login": "ada"}], "type": {"name": "Bug"}}`)
+	})
+	mux.HandleFunc("POST /repos/acme/webshop/issues/12/issue-field-values", func(w http.ResponseWriter, r *http.Request) {
+		field, _ = io.ReadAll(r.Body)
+		fmt.Fprint(w, `[]`)
+	})
+	mux.HandleFunc("DELETE /repos/acme/webshop/issues/12/issue-field-values/7", func(w http.ResponseWriter, r *http.Request) {
+		cleared = true
+		w.WriteHeader(http.StatusNoContent)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	c := &Client{Org: "acme", Token: "token", API: server.URL, HTTP: server.Client()}
+
+	edit := model.IssueEdit{NewIssue: model.NewIssue{Title: "Track a parcel", Body: "New text", Assignees: []string{"ada"}, Type: "Bug", Priority: "High"}, Done: true}
+	edit.Was = model.Feature{Type: "Bug"}
+	f, err := c.UpdateIssue("webshop", 12, edit)
+	if err != nil || f.Ref != "#12" || f.Status != "done" || f.Body != "New text" || f.Priority != "High" || f.Type != "Bug" {
+		t.Fatalf("issue = %+v, %v", f, err)
+	}
+	if want := `{"assignees":["ada"],"body":"New text","labels":[],"state":"closed","title":"Track a parcel"}`; string(sent) != want {
+		t.Errorf("GitHub was sent %s", sent)
+	}
+	if want := `{"issue_field_values":[{"field_id":7,"value":"High"}]}`; string(field) != want {
+		t.Errorf("the priority was sent as %s", field)
+	}
+	// Taking the type and the priority away again.
+	edit.Was, edit.Type, edit.Priority = f, "", ""
+	if f, err = c.UpdateIssue("webshop", 12, edit); err != nil || !cleared || f.Priority != "" {
+		t.Fatalf("issue = %+v, cleared = %v, %v", f, cleared, err)
+	}
+	if !strings.Contains(string(sent), `"type":null`) {
+		t.Errorf("GitHub was sent %s", sent)
+	}
+
+	var labels []byte
+	gitea := http.NewServeMux()
+	gitea.HandleFunc("GET /api/v1/repos/acme/webshop/labels", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[{"id": 4, "name": "bug", "color": "d73a4a"}, {"id": 5, "name": "question", "color": "d876e3"}]`)
+	})
+	gitea.HandleFunc("PATCH /api/v1/repos/acme/webshop/issues/5", func(w http.ResponseWriter, r *http.Request) {
+		sent, _ = io.ReadAll(r.Body)
+		fmt.Fprint(w, `{"number": 5, "title": "x", "state": "open"}`)
+	})
+	gitea.HandleFunc("PUT /api/v1/repos/acme/webshop/issues/5/labels", func(w http.ResponseWriter, r *http.Request) {
+		labels, _ = io.ReadAll(r.Body)
+		fmt.Fprint(w, `[{"name": "question", "color": "d876e3"}]`)
+	})
+	stand := httptest.NewServer(gitea)
+	defer stand.Close()
+	g := NewForGitea(stand.URL, "acme", "token")
+	f, err = g.UpdateIssue("webshop", 5, model.IssueEdit{NewIssue: model.NewIssue{Title: "x", Labels: []string{"question"}, Type: "Bug", Priority: "High"}})
+	if err != nil || len(f.Labels) != 1 || f.Labels[0].Name != "question" {
+		t.Fatalf("issue = %+v, %v", f, err)
+	}
+	if string(sent) != `{"assignees":[],"body":"","state":"open","title":"x"}` || string(labels) != `{"labels":[5]}` {
+		t.Errorf("Gitea was sent %s and %s", sent, labels)
 	}
 }

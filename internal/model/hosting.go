@@ -23,7 +23,38 @@ type Hosting interface {
 	// SetRoutes tells a host site which paths it hands to which subsite: each
 	// path with the address the subsite is at. It replaces what was there.
 	SetRoutes(token, siteID string, routes map[string]string) error
+	// Domains returns the domains whose DNS is on Netlify, each with the
+	// names under it that are in use already.
+	Domains(token string) ([]HostDomain, error)
+	// CreateSite makes a site of its own at an address under such a domain:
+	// built from a branch of a repository, with the address pointed at it.
+	// Asked again, it returns the site it made.
+	CreateSite(token string, domain HostDomain, name, address, repo, branch string) (HostSite, error)
+	// HostFile returns the file a site's repository needs for the site to
+	// host subsites, and where it goes in the repository.
+	HostFile() (path string, data []byte)
 }
+
+// HostDomain is a domain whose DNS is on Netlify, such as example.com. A
+// site can be given an address under it.
+type HostDomain struct {
+	ID          string   `json:"-"`
+	Name        string   `json:"name"`
+	AccountSlug string   `json:"-"`
+	Taken       []string `json:"taken"` // the names under it that are in use, in full
+}
+
+// HostedSite is what an environment that is a site of its own on Netlify
+// remembers.
+type HostedSite struct {
+	Netlify string `json:"netlify"` // the account, as an administrator added it
+	Site    string `json:"site"`    // the site on Netlify
+	Name    string `json:"name"`    // what that site is called there
+	Address string `json:"address"` // its address, such as shop.example.com
+}
+
+// The first part of a site's address, such as shop in shop.example.com.
+var subdomain = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // HostSite is a site on Netlify.
 type HostSite struct {
@@ -31,6 +62,9 @@ type HostSite struct {
 	Name  string `json:"name"`
 	URL   string `json:"url"`
 	Ready bool   `json:"ready"` // it can host subsites
+	// It is the site of an environment here, so it will be able to host
+	// subsites once it is deployed.
+	Ours bool `json:"ours,omitempty"`
 	// The account it is in, the repository it is built from and the
 	// connection to GitHub it is built through. A subsite is made with the same.
 	Account      string `json:"-"`
@@ -121,6 +155,9 @@ func (s *Store) RemoveNetlify(id string) error {
 			if st.Subsite != nil && st.Subsite.Netlify == id {
 				return fmt.Errorf("%s in %s is a subsite on %s. Take it out of the pipeline first: %w", st.Name, p.Name, s.netlify[at].Name, ErrInvalid)
 			}
+			if st.Site != nil && st.Site.Netlify == id {
+				return fmt.Errorf("%s in %s is a site on %s. Take it out of the pipeline first: %w", st.Name, p.Name, s.netlify[at].Name, ErrInvalid)
+			}
 		}
 	}
 	s.netlify = slices.Delete(s.netlify, at, at+1)
@@ -138,7 +175,115 @@ func (s *Store) HostSites(id string) ([]HostSite, error) {
 	if err != nil {
 		return nil, err
 	}
-	return hosting.Sites(n.Token)
+	sites, err := hosting.Sites(n.Token)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range sites {
+		sites[i].Ours = s.ours(sites[i].ID)
+	}
+	return sites, nil
+}
+
+// ours reports whether a site on Netlify is the site of an environment here.
+func (s *Store) ours(siteID string) bool {
+	for _, p := range s.projects {
+		for _, st := range p.Steps {
+			if st.Site != nil && st.Site.Site == siteID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hostSubsites sees to it that a site of its own can host subsites: its
+// repository needs a file for that, and when the file is not there, a change
+// that adds it is started, waiting at the local checks like any other. The
+// site hosts subsites once that change is released to it. Not being able to
+// is no reason to refuse the site; the file can be added by hand too.
+func (s *Store) hostSubsites(p *Project, owner string) {
+	path, data := s.Hosting.HostFile()
+	const branch = "host-subsites"
+	local := slices.IndexFunc(p.Steps, func(st Step) bool { return st.Kind == StepGate && st.Local })
+	if path == "" || local < 0 || slices.ContainsFunc(p.Items, func(it Item) bool { return it.Ref == branch }) {
+		return
+	}
+	head, err := p.forge.Head(p.ID)
+	if err != nil {
+		return
+	}
+	tree, err := p.forge.Tree(p.ID, head)
+	if err != nil {
+		return
+	}
+	if _, there := tree[path]; there {
+		return
+	}
+	about := "Adds the edge function from Sprintless, so that other environments can be subsites of this site on Netlify. Nothing else changes: until a subsite is added, the site answers as it did."
+	if err := p.forge.CommitBranch(p.ID, branch, head, "Let the site host subsites\n\n"+about, []FileChange{{Path: path, Mode: "100644", Data: data}}); err != nil {
+		return
+	}
+	s.nextID++
+	p.Items = append(p.Items, Item{
+		ID: fmt.Sprintf("change-%d", s.nextID), Kind: "branch", Title: "Host subsites", Ref: branch, Branch: branch,
+		Owner: owner, About: about, Gate: p.Steps[local].ID, Results: map[string]Result{},
+	})
+	p.advance()
+}
+
+// HostDomains returns the domains in an account on Netlify that a site can
+// be given an address under: the ones whose DNS is there.
+func (s *Store) HostDomains(id string) ([]HostDomain, error) {
+	s.mu.Lock()
+	n, err := s.netlifyAccount(id)
+	hosting := s.Hosting
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return hosting.Domains(n.Token)
+}
+
+// planSite checks that an environment can become a site of its own on
+// Netlify, before anything is made anywhere: the account is there, the
+// address is one name under a domain whose DNS is on Netlify, and it is
+// free. It returns the account, the domain and the address in full.
+func (s *Store) planSite(p *Project, e Environment) (Netlify, HostDomain, string, error) {
+	fail := func(err error) (Netlify, HostDomain, string, error) { return Netlify{}, HostDomain{}, "", err }
+	if p.forge == nil {
+		return fail(fmt.Errorf("A site on Netlify is built from a repository on GitHub, and this project is made up: %w", ErrInvalid))
+	}
+	n, err := s.netlifyAccount(e.Netlify)
+	if err != nil {
+		return fail(fmt.Errorf("A site on Netlify needs an account there. An administrator adds one on the administration page: %w", ErrInvalid))
+	}
+	name := strings.ToLower(strings.TrimSpace(e.Subdomain))
+	if !subdomain.MatchString(name) {
+		return fail(fmt.Errorf("The first part of the address is one word in small letters, digits and hyphens, such as shop: %w", ErrInvalid))
+	}
+	domains, err := s.Hosting.Domains(n.Token)
+	if err != nil {
+		return fail(err)
+	}
+	at := slices.IndexFunc(domains, func(d HostDomain) bool { return d.Name == e.Domain })
+	if at < 0 {
+		return fail(fmt.Errorf("%s is not a domain whose DNS is on Netlify in this account: %w", e.Domain, ErrInvalid))
+	}
+	address := name + "." + domains[at].Name
+	for _, other := range s.projects {
+		for _, st := range other.Steps {
+			if st.Site != nil && st.Site.Address == address {
+				return fail(fmt.Errorf("%s is the address of %s in %s already: %w", address, st.Name, other.Name, ErrInvalid))
+			}
+		}
+	}
+	if slices.Contains(domains[at].Taken, address) {
+		return fail(fmt.Errorf("%s is in use already. Pick another name, or remove its DNS record on Netlify first: %w", address, ErrInvalid))
+	}
+	return n, domains[at], address, nil
 }
 
 func (s *Store) netlifyAccount(id string) (Netlify, error) {
@@ -183,6 +328,8 @@ func (s *Store) planSubsite(p *Project, e Environment) (Netlify, HostSite, error
 		return Netlify{}, HostSite{}, err
 	}
 	switch {
+	case !host.Ready && s.ours(host.ID):
+		return Netlify{}, HostSite{}, fmt.Errorf("%s needs to be deployed first. It can host subsites once a change is released to it with the edge function from Sprintless: %w", host.Name, ErrInvalid)
 	case !host.Ready:
 		return Netlify{}, HostSite{}, fmt.Errorf("%s is not ready for subsites. It needs the edge function from Sprintless, deployed once: %w", host.Name, ErrInvalid)
 	case host.Installation == 0:

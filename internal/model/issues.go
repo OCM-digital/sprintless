@@ -37,6 +37,15 @@ type NewIssue struct {
 	By string `json:"-"`
 }
 
+// IssueEdit is a requirement as someone has changed it in Sprintless: all of
+// it, also what they left as it was.
+type IssueEdit struct {
+	NewIssue
+	Done bool `json:"done"` // the issue is closed
+	// What the issue was before, so GitHub is only told what is different.
+	Was Feature `json:"-"`
+}
+
 // LooseEpic holds the issues that are not part of an epic.
 const LooseEpic = "e-none"
 
@@ -113,7 +122,126 @@ func (s *Store) CreateIssue(projectID string, n NewIssue) (ProjectView, error) {
 		i = len(p.Epics) - 1
 	}
 	p.Epics[i].Features = append(p.Epics[i].Features, f)
+	p.prioritize(p.ranked())
 	return p.view(), nil
+}
+
+// UpdateIssue changes a requirement: the issue in the project's repository.
+// Anyone with access to the project can. Which change carries it and where
+// it is in the order stay as they were.
+func (s *Store) UpdateIssue(projectID, featureID string, e IssueEdit) (ProjectView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.project(projectID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	f := p.feature(featureID)
+	if f == nil {
+		return ProjectView{}, fmt.Errorf("requirement %q: %w", featureID, ErrNotFound)
+	}
+	e.Title, e.Body = strings.TrimSpace(e.Title), strings.TrimSpace(e.Body)
+	e.Type, e.Priority = strings.TrimSpace(e.Type), strings.TrimSpace(e.Priority)
+	if e.Title == "" {
+		return ProjectView{}, fmt.Errorf("A requirement needs a title: %w", ErrInvalid)
+	}
+	var got Feature
+	if s.Forge != nil {
+		number, err := strconv.Atoi(strings.TrimPrefix(f.Ref, "#"))
+		if err != nil {
+			return ProjectView{}, fmt.Errorf("%q is not the number of an issue: %w", f.Ref, ErrInvalid)
+		}
+		e.Was = *f
+		if got, err = s.Forge.UpdateIssue(p.ID, number, e); err != nil {
+			return ProjectView{}, err
+		}
+	} else {
+		got = p.demoIssue(e.NewIssue)
+		if e.Done {
+			got.Status = "done"
+		}
+	}
+	defer s.save()
+	got.ID, got.Ref, got.ItemID, got.Rank = f.ID, f.Ref, f.ItemID, f.Rank
+	if got.ItemID != "" && got.Status != "done" {
+		got.Status = "doing"
+	}
+	*f = got
+	return p.view(), nil
+}
+
+// MoveIssue puts a requirement right before or right after another one in
+// the order they are to be done in. With neither it goes last. The order
+// runs across the whole project, so it holds in an epic and on the board.
+func (s *Store) MoveIssue(projectID, featureID, before, after string) (ProjectView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.project(projectID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	order := p.ranked()
+	at := func(id string) int {
+		return slices.IndexFunc(order, func(f *Feature) bool { return f.ID == id })
+	}
+	i := at(featureID)
+	if i < 0 {
+		return ProjectView{}, fmt.Errorf("requirement %q: %w", featureID, ErrNotFound)
+	}
+	moved := order[i]
+	order = slices.Delete(order, i, i+1)
+	to := len(order)
+	if anchor := before + after; anchor != "" {
+		if before != "" && after != "" || anchor == featureID {
+			return ProjectView{}, fmt.Errorf("A requirement goes before or after one other: %w", ErrInvalid)
+		}
+		if to = at(anchor); to < 0 {
+			return ProjectView{}, fmt.Errorf("requirement %q: %w", anchor, ErrNotFound)
+		}
+		if after != "" {
+			to++
+		}
+	}
+	defer s.save()
+	p.prioritize(slices.Insert(order, to, moved))
+	return p.view(), nil
+}
+
+// ranked returns the project's requirements in the order they are in: the
+// placed ones first, then the rest as GitHub has them.
+func (p *Project) ranked() []*Feature {
+	var all []*Feature
+	for e := range p.Epics {
+		for f := range p.Epics[e].Features {
+			all = append(all, &p.Epics[e].Features[f])
+		}
+	}
+	slices.SortStableFunc(all, func(a, b *Feature) int { return byRank(a.Rank, b.Rank) })
+	return all
+}
+
+// byRank compares two places in the order. One that is not placed is last.
+func byRank(x, y int) int {
+	switch {
+	case x == y:
+		return 0
+	case x == 0:
+		return 1
+	case y == 0:
+		return -1
+	}
+	return x - y
+}
+
+// prioritize makes an order the project's: every requirement gets its place
+// in it, and every epic lists its own in that order.
+func (p *Project) prioritize(order []*Feature) {
+	for i, f := range order {
+		f.Rank = i + 1
+	}
+	for e := range p.Epics {
+		slices.SortStableFunc(p.Epics[e].Features, func(a, b Feature) int { return byRank(a.Rank, b.Rank) })
+	}
 }
 
 // demoIssue is the issue a made-up project gets: the next number after the
@@ -135,7 +263,7 @@ func (p *Project) demoIssue(n NewIssue) Feature {
 		count(it.Ref)
 	}
 	f := Feature{
-		ID: fmt.Sprintf("f-%d", next), Title: n.Title, Ref: fmt.Sprintf("#%d", next), Status: "todo",
+		ID: fmt.Sprintf("f-%d", next), Title: n.Title, Ref: fmt.Sprintf("#%d", next), Status: "todo", Body: n.Body,
 		Assignees: n.Assignees, Type: n.Type, Priority: n.Priority,
 	}
 	if len(n.Assignees) > 0 {

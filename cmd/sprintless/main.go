@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/OCM-digital/sprintless/internal/agent"
+	"github.com/OCM-digital/sprintless/internal/backup"
 	"github.com/OCM-digital/sprintless/internal/github"
 	"github.com/OCM-digital/sprintless/internal/model"
 	"github.com/OCM-digital/sprintless/internal/netlify"
@@ -110,6 +111,7 @@ func runServer(args []string) {
 	// GitHub allows an app about 5,000 requests an hour, and every project costs a handful each time.
 	every := fs.Duration("every", 20*time.Second, "how often GitHub is asked what has changed; ask less often with many projects")
 	env := fs.String("env", ".env", "the file the settings are read from")
+	backupDir := fs.String("backups", "", "the folder the daily backups of the repositories are kept in (default: sprintless-<org>-backups, beside the data)")
 	fs.Parse(args)
 
 	if err := loadEnv(*env); err != nil {
@@ -117,6 +119,7 @@ func runServer(args []string) {
 	}
 	store := model.NewDemoStore()
 	var login *server.Login
+	var backups *backup.Keeper
 	if *org != "" {
 		if *data == "" {
 			*data = "sprintless-" + *org + ".json"
@@ -236,9 +239,16 @@ func runServer(args []string) {
 		// The AI reviews the server carries out itself, for changes that wait for one.
 		reviewer := &review.Reviewer{Store: store, Source: gh, Log: log.Printf}
 		go reviewer.Run(context.Background(), 30*time.Second)
+		// Every repository of the organization is backed up once a day.
+		if *backupDir == "" {
+			*backupDir = strings.TrimSuffix(*data, ".json") + "-backups"
+		}
+		backups = &backup.Keeper{Dir: *backupDir, Source: gh, Days: store.BackupDays, Log: log.Printf}
+		log.Printf("The repositories are backed up every day to %s", *backupDir)
+		go backups.Loop(context.Background(), 30*time.Minute)
 	}
 	log.Printf("Sprintless is running on http://%s", *addr)
-	log.Fatal(http.ListenAndServe(*addr, server.New(store, login)))
+	log.Fatal(http.ListenAndServe(*addr, server.New(store, login, backups)))
 }
 
 // loadEnv sets what a file of NAME=value lines says, for the names that are

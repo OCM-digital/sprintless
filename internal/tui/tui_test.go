@@ -20,7 +20,7 @@ func demo(t *testing.T) *app {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
-	srv := httptest.NewServer(server.New(model.NewDemoStore(), nil))
+	srv := httptest.NewServer(server.New(model.NewDemoStore(), nil, nil))
 	t.Cleanup(srv.Close)
 	cfg := agent.Config{Server: srv.URL, User: "Anna", Machine: "laptop", Root: filepath.Join(t.TempDir(), "projects")}
 	a := &app{cfg: cfg, client: agent.NewClient(cfg.Server, ""), notes: &Notes{}, agent: "this window"}

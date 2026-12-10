@@ -3,6 +3,7 @@ package netlify
 import (
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/OCM-digital/sprintless/internal/model"
+	"github.com/OCM-digital/sprintless/templates"
 )
 
 // A Netlify with one site in it, which also is that site as visitors see it.
@@ -56,6 +58,14 @@ func fake(t *testing.T) (*Client, *[]string, *string) {
 			json.NewEncoder(w).Encode(map[string]string{"url": address + "/signed"})
 		case "PUT /signed":
 			*blob = string(body)
+		case "GET /api/dns_zones":
+			json.NewEncoder(w).Encode([]any{map[string]any{"id": "zone", "name": "example.com", "account_slug": "acme"}})
+		case "GET /api/dns_zones/zone":
+			json.NewEncoder(w).Encode(map[string]any{"id": "zone", "name": "example.com", "supported_record_types": []string{"A", "CNAME", "NETLIFY"}})
+		case "GET /api/dns_zones/zone/dns_records":
+			json.NewEncoder(w).Encode([]any{map[string]any{"hostname": "www.example.com", "type": "NETLIFY"}})
+		case "POST /api/dns_zones/zone/dns_records", "POST /api/sites/sub/ssl":
+			w.WriteHeader(http.StatusCreated)
 		case "GET /seen/.sprintless/subsites":
 			w.Write([]byte(`{"sprintless":"subsites","version":1}`))
 		case "GET /seen/about":
@@ -123,4 +133,45 @@ func TestClient(t *testing.T) {
 		t.Errorf("no paths: %v %s", err, *blob)
 	}
 	var _ model.Hosting = c
+
+	// A site of its own, at an address under a domain whose DNS is on Netlify.
+	domains, err := c.Domains("good")
+	if err != nil || len(domains) != 1 || domains[0].Name != "example.com" || !reflect.DeepEqual(domains[0].Taken, []string{"www.example.com"}) {
+		t.Fatalf("domains: %+v %v", domains, err)
+	}
+	*calls = nil
+	made, err := c.CreateSite("good", domains[0], "new-example-com", "new.example.com", "org/shop", "release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made.ID != "sub" || made.URL != "https://new.example.com" {
+		t.Errorf("the site: %+v", made)
+	}
+	want = []string{
+		`GET /api/sites?filter=all&per_page=100&page=1`,
+		`POST /api/acme/sites?configure_dns=true {"custom_domain":"new.example.com","name":"new-example-com","repo":{"allowed_branches":["release"],"installation_id":7,"provider":"github","repo_branch":"release","repo_path":"org/shop"}}`,
+		`GET /api/dns_zones/zone/dns_records`,
+		`GET /api/dns_zones/zone`,
+		`POST /api/dns_zones/zone/dns_records {"hostname":"new.example.com","type":"NETLIFY","value":"acme-podcast.netlify.app"}`,
+		`POST /api/sites/sub/ssl`,
+	}
+	if !reflect.DeepEqual(*calls, want) {
+		t.Errorf("what Netlify was asked:\n%s", strings.Join(*calls, "\n"))
+	}
+	// From an organization Netlify builds nothing from yet, there is no way in.
+	if _, err := c.CreateSite("good", domains[0], "x-example-com", "x.example.com", "other/shop", "release"); err == nil {
+		t.Error("a site was made without a connection to GitHub to build it through")
+	}
+}
+
+// The edge function Sprintless puts in a repository itself needs nothing
+// installed, and is the one the template that comes with Sprintless has.
+func TestStandaloneEdgeFunction(t *testing.T) {
+	alone := string(StandaloneEdgeFunction())
+	if strings.Contains(alone, "npm install") || strings.Contains(alone, `from "@netlify/blobs"`) || !strings.Contains(alone, `from "https://esm.sh/@netlify/blobs"`) || !strings.Contains(alone, "Sprintless put this file here") {
+		t.Errorf("the edge function for a repository:\n%s", alone)
+	}
+	if in, err := fs.ReadFile(templates.Files(), EdgeFunctionPath); err != nil || string(in) != alone {
+		t.Errorf("the template has another edge function than the one Sprintless adds: %v", err)
+	}
 }

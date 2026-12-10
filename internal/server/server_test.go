@@ -1,12 +1,20 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
+
+	"github.com/OCM-digital/sprintless/internal/backup"
 	"github.com/OCM-digital/sprintless/internal/model"
 )
 
@@ -18,7 +26,7 @@ func do(t *testing.T, h http.Handler, method, path, body string) *httptest.Respo
 }
 
 func TestAPI(t *testing.T) {
-	h := New(model.NewDemoStore(), nil)
+	h := New(model.NewDemoStore(), nil, nil)
 
 	rec := do(t, h, "GET", "/api/projects", "")
 	var projects []model.ProjectView
@@ -158,5 +166,124 @@ func TestAPI(t *testing.T) {
 	}
 	if rec := do(t, h, "GET", "/", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), "Sprintless") {
 		t.Errorf("website: status %d", rec.Code)
+	}
+}
+
+// A repository that is a folder on this machine stands in for GitHub.
+type oneRepo struct{ dir string }
+
+func (o oneRepo) Repositories() ([]string, error) { return []string{"shop"}, nil }
+func (o oneRepo) GitRemote(name string) (string, []string, error) {
+	return filepath.Join(o.dir, name), nil, nil
+}
+
+// The backups are listed, made and fetched through the API, and the days
+// they are kept can be set.
+func TestBackups(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	src := oneRepo{dir: t.TempDir()}
+	for _, args := range [][]string{{"init", "--quiet", "-b", "main", "shop"}, {"-C", "shop", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "--allow-empty", "-m", "start"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = src.dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	store := model.NewDemoStore()
+	keeper := &backup.Keeper{Dir: t.TempDir(), Source: src, Days: store.BackupDays}
+	now := time.Now()
+	if err := keeper.Run(now); err != nil {
+		t.Fatal(err)
+	}
+	h := New(store, nil, keeper)
+	get := func(method, path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return rec
+	}
+	date := now.Format("2006-01-02")
+	var listed struct {
+		Enabled bool
+		Keep    int
+	}
+	rec := get("GET", "/api/backups", "")
+	if json.Unmarshal(rec.Body.Bytes(), &listed); !listed.Enabled || listed.Keep != backup.DefaultDays || !strings.Contains(rec.Body.String(), `"date":"`+date+`"`) {
+		t.Fatalf("backups = %s", rec.Body)
+	}
+	if rec := get("GET", "/api/backups/"+date+"/shop.zip", ""); rec.Code != 200 || rec.Header().Get("Content-Type") != "application/zip" || !bytes.HasPrefix(rec.Body.Bytes(), []byte("PK")) {
+		t.Errorf("one repository: %d %v", rec.Code, rec.Header())
+	}
+	if rec := get("GET", "/api/backups/"+date+".zip", ""); rec.Code != 200 || !bytes.HasPrefix(rec.Body.Bytes(), []byte("PK")) {
+		t.Errorf("the whole day: %d", rec.Code)
+	}
+	for _, path := range []string{"/api/backups/" + date + "/other.zip", "/api/backups/2000-01-01.zip", "/api/backups/" + date + "/backup.json"} {
+		if rec := get("GET", path, ""); rec.Code != 404 {
+			t.Errorf("%s: %d", path, rec.Code)
+		}
+	}
+	if rec := get("PUT", "/api/backups/days", `{"days": 0}`); rec.Code != 400 {
+		t.Errorf("kept for no days: %d", rec.Code)
+	}
+	if rec := get("PUT", "/api/backups/days", `{"days": 7}`); rec.Code != 200 || store.BackupDays() != 7 {
+		t.Errorf("kept for a week: %d, %d", rec.Code, store.BackupDays())
+	}
+	// Without real repositories there is nothing to back up.
+	if rec := httptest.NewRecorder(); true {
+		New(store, nil, nil).ServeHTTP(rec, httptest.NewRequest("POST", "/api/backups", nil))
+		if rec.Code != 400 {
+			t.Errorf("made-up projects: %d", rec.Code)
+		}
+	}
+}
+
+// A draft of a change comes from its issues without a key, and from Claude
+// with one.
+func TestChangeDraft(t *testing.T) {
+	store := model.NewDemoStore()
+	h := New(store, nil, nil)
+	var got struct{ Name, About, By, Note string }
+	ask := func() {
+		t.Helper()
+		rec := do(t, h, "POST", "/api/projects/webshop/changes/draft", `{"features":["f-202"]}`)
+		got = struct{ Name, About, By, Note string }{}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != 200 {
+			t.Fatalf("draft: %d %s", rec.Code, rec.Body)
+		}
+	}
+	ask()
+	if got.Name == "" || got.By != "" {
+		t.Errorf("without a key: %+v", got)
+	}
+	title := got.Name
+
+	var sent string
+	claude := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		sent = string(data)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":20},"content":[{"type":"text","text":"{\"name\":\"Gift card balance\",\"about\":\"Shows what is left on a gift card.\"}"}]}`))
+	}))
+	defer claude.Close()
+	claudeOptions = []option.RequestOption{option.WithBaseURL(claude.URL), option.WithMaxRetries(0)}
+	defer func() { claudeOptions = nil }()
+	store.SetAnthropicKey("sk-test")
+	ask()
+	if got.Name != "Gift card balance" || got.About != "Shows what is left on a gift card." || got.By != "Claude" {
+		t.Errorf("with a key: %+v", got)
+	}
+	if !strings.Contains(sent, title) || !strings.Contains(sent, "json_schema") {
+		t.Errorf("the request lacks the issue or the schema: %s", sent)
+	}
+
+	// When Claude cannot be asked, the issues still give a draft.
+	claude.Close()
+	ask()
+	if got.Name != title || got.Note == "" {
+		t.Errorf("without Claude: %+v", got)
+	}
+	if rec := do(t, h, "POST", "/api/projects/webshop/changes/draft", `{"features":[]}`); rec.Code == 200 {
+		t.Errorf("a draft of nothing: %d", rec.Code)
 	}
 }

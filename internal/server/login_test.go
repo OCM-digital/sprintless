@@ -83,7 +83,7 @@ func TestLogin(t *testing.T) {
 		Identity: github{}, Org: "acme", URL: "https://sprintless.test", Secret: []byte("secret"),
 		Member: func(name string) (bool, error) { return name == "anna" || name == "jonas", nil },
 	}
-	h := New(store, login)
+	h := New(store, login, nil)
 
 	// Nobody is let in before they have signed in, but the page and the
 	// question of who you are stay open.
@@ -230,7 +230,7 @@ func TestEnvironmentAndItsApproval(t *testing.T) {
 		Identity: github{}, Org: "acme", URL: "https://sprintless.test", Secret: []byte("secret"),
 		Member: func(name string) (bool, error) { return slices.Contains(org, name), nil },
 	}
-	h := New(store, login)
+	h := New(store, login, nil)
 	anna := session(signIn(t, h, "anna")) // the first to sign in is the administrator
 	jonas := session(signIn(t, h, "jonas"))
 	sara := session(signIn(t, h, "sara"))

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,38 @@ import (
 //
 //go:embed sprintless-subsites.js
 var EdgeFunction []byte
+
+// EdgeFunctionPath is where the edge function goes in a site's repository.
+const EdgeFunctionPath = "netlify/edge-functions/sprintless-subsites.js"
+
+// The part of the edge function that says how it is put in a repository by
+// hand, and what it fetches Netlify's blobs with.
+const (
+	byHand = `// To make a site ready for subsites:
+//   1. npm install @netlify/blobs
+//   2. put this file in the repository as
+//      netlify/edge-functions/sprintless-subsites.js
+//   3. deploy the site
+// It is done once. A subsite is added and removed in Sprintless after that,
+// without a deploy of this site.`
+	bySprintless = `// Sprintless put this file here, and the site is ready for subsites once it
+// is deployed with it. A subsite is added and removed in Sprintless after
+// that, without a deploy of this site.`
+	fromPackage = `from "@netlify/blobs"`
+	fromAddress = `from "https://esm.sh/@netlify/blobs"`
+)
+
+// StandaloneEdgeFunction is the edge function as Sprintless puts it in a
+// repository itself: it fetches what it needs when the site is built, so
+// nothing is installed and no other file of the repository changes.
+func StandaloneEdgeFunction() []byte {
+	out := bytes.Replace(EdgeFunction, []byte(byHand), []byte(bySprintless), 1)
+	return bytes.Replace(out, []byte(fromPackage), []byte(fromAddress), 1)
+}
+
+// HostFile returns the file a site's repository needs for the site to host
+// subsites, and where it goes.
+func (c *Client) HostFile() (string, []byte) { return EdgeFunctionPath, StandaloneEdgeFunction() }
 
 // Where the edge function answers that it is there, and what it keeps the
 // paths in. The edge function names the same three.
@@ -118,6 +151,7 @@ type site struct {
 	SSLURL      string `json:"ssl_url"`
 	AccountID   string `json:"account_id"`
 	AccountSlug string `json:"account_slug"`
+	Domain      string `json:"custom_domain"`
 	Build       struct {
 		Provider     string `json:"provider"`
 		RepoPath     string `json:"repo_path"`
@@ -254,6 +288,132 @@ func (c *Client) CreateSubsite(token string, host model.HostSite, name, repo, br
 		return model.HostSite{}, err
 	}
 	return made.host(), nil
+}
+
+// zone is a domain whose DNS is on Netlify, the way Netlify tells it.
+type zone struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	AccountSlug string   `json:"account_slug"`
+	Types       []string `json:"supported_record_types"`
+}
+
+type record struct {
+	Hostname string `json:"hostname"`
+	Type     string `json:"type"`
+}
+
+// Domains returns the domains whose DNS is on Netlify, each with the names
+// under it that are in use already.
+func (c *Client) Domains(token string) ([]model.HostDomain, error) {
+	var zones []zone
+	if err := c.call(token, "GET", "/dns_zones", nil, &zones); err != nil {
+		return nil, err
+	}
+	domains := []model.HostDomain{}
+	for _, z := range zones {
+		var records []record
+		if err := c.call(token, "GET", "/dns_zones/"+url.PathEscape(z.ID)+"/dns_records", nil, &records); err != nil {
+			return nil, err
+		}
+		d := model.HostDomain{ID: z.ID, Name: z.Name, AccountSlug: z.AccountSlug, Taken: []string{}}
+		for _, r := range records {
+			if !slices.Contains(d.Taken, r.Hostname) {
+				d.Taken = append(d.Taken, r.Hostname)
+			}
+		}
+		domains = append(domains, d)
+	}
+	return domains, nil
+}
+
+// CreateSite makes a site of its own on Netlify at an address under a domain
+// whose DNS is there: built from a branch of a repository, through the
+// connection to GitHub another site in the account has. The address is
+// pointed at the site and gets a certificate. A site of that name that is
+// built from the same repository already is taken as it is, so it can be
+// asked for again.
+func (c *Client) CreateSite(token string, domain model.HostDomain, name, address, repo, branch string) (model.HostSite, error) {
+	var all []site
+	for page := 1; ; page++ {
+		var got []site
+		if err := c.call(token, "GET", fmt.Sprintf("/sites?filter=all&per_page=100&page=%d", page), nil, &got); err != nil {
+			return model.HostSite{}, err
+		}
+		all = append(all, got...)
+		if len(got) < 100 {
+			break
+		}
+	}
+	// Netlify builds through its app on GitHub, and only a site that is
+	// built that way already knows which installation of it that is: one in
+	// the domain's account, built from the same organization on GitHub.
+	owner, _, _ := strings.Cut(repo, "/")
+	var made site
+	installation := 0
+	for _, s := range all {
+		if s.Name == name {
+			if !strings.EqualFold(s.Build.RepoPath, repo) {
+				return model.HostSite{}, fmt.Errorf("There is already a site called %s on Netlify, and it is not built from %s: %w", name, repo, model.ErrInvalid)
+			}
+			made = s
+		}
+		if s.Domain == address && s.Name != name {
+			return model.HostSite{}, fmt.Errorf("%s is the address of the site %s on Netlify already: %w", address, s.Name, model.ErrInvalid)
+		}
+		from, _, _ := strings.Cut(s.Build.RepoPath, "/")
+		if installation == 0 && s.Build.Installation != 0 && s.AccountSlug == domain.AccountSlug && strings.EqualFold(from, owner) {
+			installation = s.Build.Installation
+		}
+	}
+	if made.ID == "" {
+		if installation == 0 {
+			return model.HostSite{}, fmt.Errorf("No site in the account %s on Netlify is built from %s on GitHub yet. Connect one there by hand once, so Netlify has its app on GitHub to build through: %w", domain.AccountSlug, owner, model.ErrInvalid)
+		}
+		setup := map[string]any{
+			"name":          name,
+			"custom_domain": address,
+			"repo": map[string]any{
+				"provider":         "github",
+				"repo_path":        repo,
+				"repo_branch":      branch,
+				"allowed_branches": []string{branch},
+				"installation_id":  installation,
+			},
+		}
+		if err := c.call(token, "POST", "/"+url.PathEscape(domain.AccountSlug)+"/sites?configure_dns=true", setup, &made); err != nil {
+			return model.HostSite{}, err
+		}
+	} else if made.Domain != address {
+		if err := c.call(token, "PATCH", "/sites/"+url.PathEscape(made.ID), map[string]any{"custom_domain": address}, &made); err != nil {
+			return model.HostSite{}, err
+		}
+	}
+	// Netlify points the address at the site itself when it is asked to. If
+	// it did not, the address is pointed here.
+	records := "/dns_zones/" + url.PathEscape(domain.ID) + "/dns_records"
+	var there []record
+	if err := c.call(token, "GET", records, nil, &there); err != nil {
+		return model.HostSite{}, err
+	}
+	if !slices.ContainsFunc(there, func(r record) bool { return r.Hostname == address }) {
+		var z zone
+		c.call(token, "GET", "/dns_zones/"+url.PathEscape(domain.ID), nil, &z)
+		kind := "CNAME"
+		if slices.Contains(z.Types, "NETLIFY") {
+			kind = "NETLIFY"
+		}
+		point := map[string]any{"type": kind, "hostname": address, "value": made.Name + ".netlify.app"}
+		if err := c.call(token, "POST", records, point, nil); err != nil {
+			return model.HostSite{}, fmt.Errorf("The site %s is made, but %s could not be pointed at it: %w", made.Name, address, err)
+		}
+	}
+	// The certificate is asked for now. Netlify asks again by itself when
+	// the address has not reached every name server yet.
+	c.call(token, "POST", "/sites/"+url.PathEscape(made.ID)+"/ssl", nil, nil)
+	h := made.host()
+	h.URL = "https://" + address
+	return h, nil
 }
 
 // SetRoutes tells a host site which paths it hands to which subsite: each

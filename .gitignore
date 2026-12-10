@@ -1,6 +1,7 @@
 dist/
 sprintless-*.json
 sprintless-*.json.new
+sprintless-*-backups/
 sprintless-*.vault
 sprintless-*.vault.new
 sprintless-*.vault-key

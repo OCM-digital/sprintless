@@ -18,6 +18,11 @@ const (
 	// branch like the other kind; Sprintless makes its site on Netlify and
 	// has the other site hand the path to it.
 	EnvNetlifySubsite = "netlify-subsite"
+	// EnvNetlifySite is a site of its own on Netlify, at an address of its
+	// own under a domain whose DNS is on Netlify, such as shop.example.com.
+	// It is deployed from a branch; Sprintless makes the site on Netlify and
+	// points the address at it. Other environments can be subsites of it.
+	EnvNetlifySite = "netlify-site"
 )
 
 // Environment is what someone fills in to add an environment to a pipeline.
@@ -31,6 +36,12 @@ type Environment struct {
 	Netlify string `json:"netlify"`
 	Site    string `json:"site"`
 	Path    string `json:"path"`
+	// A site of its own on Netlify: the account, the domain there its
+	// address is under, and the first part of the address.
+	Domain    string `json:"domain"`
+	Subdomain string `json:"subdomain"`
+	// Who adds it. A change Sprintless starts for it is theirs.
+	By string `json:"-"`
 	// The approvals a change needs before it is released to it.
 	Approvals []Approval `json:"approvals"`
 }
@@ -57,7 +68,7 @@ func (s *Store) AddEnvironment(projectID string, e Environment) (ProjectView, er
 	if err != nil {
 		return ProjectView{}, err
 	}
-	if e.Kind != EnvBranch && e.Kind != EnvNetlifySubsite {
+	if e.Kind != EnvBranch && e.Kind != EnvNetlifySubsite && e.Kind != EnvNetlifySite {
 		return ProjectView{}, fmt.Errorf("environment kind %q: %w", e.Kind, ErrInvalid)
 	}
 	name := strings.TrimSpace(e.Name)
@@ -121,6 +132,13 @@ func (s *Store) AddEnvironment(projectID string, e Environment) (ProjectView, er
 			return ProjectView{}, err
 		}
 	}
+	var domain HostDomain
+	var address string
+	if e.Kind == EnvNetlifySite {
+		if account, domain, address, err = s.planSite(p, e); err != nil {
+			return ProjectView{}, err
+		}
+	}
 	if p.forge != nil {
 		// Everything is checked by now, so nothing is made on GitHub in vain.
 		head, err := p.forge.EnsureBranch(p.ID, branch)
@@ -143,12 +161,68 @@ func (s *Store) AddEnvironment(projectID string, e Environment) (ProjectView, er
 			return ProjectView{}, err
 		}
 	}
+	if e.Kind == EnvNetlifySite {
+		// The site is called what its address is, which nobody else has.
+		site, err := s.Hosting.CreateSite(account.Token, domain, strings.ReplaceAll(address, ".", "-"), address, p.Repo, branch)
+		if err != nil {
+			return ProjectView{}, err
+		}
+		env.URL = address
+		env.Site = &HostedSite{Netlify: account.ID, Site: site.ID, Name: site.Name, Address: address}
+	}
 	s.nextID = next
 	p.Steps = append(slices.Clone(p.Steps), gate,
 		Step{ID: actionID, Kind: StepAction, Name: "Release to " + name, RunsOn: releaseOn, Fixed: true, To: id, Branch: branch, Detail: "Branch " + branch},
 		env,
 	)
+	if e.Kind == EnvNetlifySite {
+		s.hostSubsites(p, e.By)
+	}
 	s.save()
+	return p.view(), nil
+}
+
+// UpdateEnvironment changes what can be changed about an environment that
+// was added to a pipeline: what it is called, and where it can be seen when
+// that is not something Netlify decides. Its kind, its branch and what it is
+// on Netlify stay; for another of those, a new environment is added.
+func (s *Store) UpdateEnvironment(projectID, envID string, e Environment) (ProjectView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.project(projectID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	at := slices.IndexFunc(p.Steps, func(st Step) bool { return st.Kind == StepEnvironment && st.ID == envID })
+	if at < 0 {
+		return ProjectView{}, fmt.Errorf("environment %q: %w", envID, ErrNotFound)
+	}
+	if p.Steps[at].Branch == "" || at < 2 || p.Steps[at-1].Kind != StepAction || p.Steps[at-1].To != envID || p.Steps[at-2].Kind != StepGate {
+		return ProjectView{}, fmt.Errorf("%s is part of the pipeline every project has, and cannot be changed: %w", p.Steps[at].Name, ErrInvalid)
+	}
+	name := strings.TrimSpace(e.Name)
+	if name == "" {
+		return ProjectView{}, fmt.Errorf("An environment needs a name: %w", ErrInvalid)
+	}
+	for i, st := range p.Steps {
+		if i != at && st.Kind == StepEnvironment && strings.EqualFold(st.Name, name) {
+			return ProjectView{}, fmt.Errorf("There is already an environment called %s in this pipeline: %w", name, ErrInvalid)
+		}
+	}
+	defer s.save()
+	p.Steps = slices.Clone(p.Steps)
+	env, action, gate := &p.Steps[at], &p.Steps[at-1], &p.Steps[at-2]
+	// The gate and the release are named after it, unless someone renamed them.
+	if gate.Name == "Before release to "+env.Name {
+		gate.Name = "Before release to " + name
+	}
+	if action.Name == "Release to "+env.Name {
+		action.Name = "Release to " + name
+	}
+	env.Name = name
+	if env.Subsite == nil && env.Site == nil {
+		env.URL = strings.TrimSpace(e.URL)
+	}
 	return p.view(), nil
 }
 
@@ -156,7 +230,7 @@ func (s *Store) AddEnvironment(projectID string, e Environment) (ProjectView, er
 // it again, with its gate and its action. What the gate asked for is kept,
 // in no gate, and what waited at it goes on. The branch on GitHub is left as
 // it is. A subsite's path is taken back by the site that hosted it; its own
-// site on Netlify is left as it is.
+// site on Netlify is left as it is, and so is a site of its own there.
 func (s *Store) RemoveEnvironment(projectID, envID string) (ProjectView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

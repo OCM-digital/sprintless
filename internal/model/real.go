@@ -21,6 +21,7 @@ type stored struct {
 	NextID       int
 	AnthropicKey string    `json:",omitempty"`
 	Netlify      []Netlify `json:",omitempty"`
+	BackupDays   int       `json:",omitempty"`
 }
 
 // OpenStore returns a store for real repositories, with what the file at
@@ -39,6 +40,7 @@ func OpenStore(path string, forge Forge) (*Store, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	s.projects, s.people, s.nextID, s.anthropicKey, s.netlify = v.Projects, v.People, v.NextID, v.AnthropicKey, v.Netlify
+	s.backupDays = v.BackupDays
 	return s, nil
 }
 
@@ -47,7 +49,7 @@ func (s *Store) save() {
 	if s.Path == "" {
 		return
 	}
-	data, err := json.MarshalIndent(stored{s.projects, s.people, s.nextID, s.anthropicKey, s.netlify}, "", "  ")
+	data, err := json.MarshalIndent(stored{s.projects, s.people, s.nextID, s.anthropicKey, s.netlify, s.backupDays}, "", "  ")
 	if err == nil {
 		if err = os.MkdirAll(filepath.Dir(s.Path), 0o755); err == nil {
 			// Written beside the file and moved over it, so a crash leaves the old one.
@@ -488,23 +490,27 @@ func (p *Project) apply(r Snapshot) {
 		}
 	}
 	// Which change carries a task is something only Sprintless knows.
-	carried := map[string]string{}
+	// So is the order they are in.
+	carried, ranks := map[string]string{}, map[string]int{}
 	for _, e := range p.Epics {
 		for _, f := range e.Features {
 			if f.ItemID != "" {
 				carried[f.ID] = f.ItemID
 			}
+			ranks[f.ID] = f.Rank
 		}
 	}
 	p.Epics = r.Epics
 	for e := range p.Epics {
 		for f := range p.Epics[e].Features {
 			ft := &p.Epics[e].Features[f]
+			ft.Rank = ranks[ft.ID]
 			if ft.ItemID = carried[ft.ID]; ft.ItemID != "" && ft.Status != "done" {
 				ft.Status = "doing"
 			}
 		}
 	}
+	p.prioritize(p.ranked())
 	for i := range p.Items {
 		it := &p.Items[i]
 		switch {

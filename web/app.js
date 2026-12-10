@@ -32,7 +32,9 @@ const state = {
   machines: load("sprintless.machines", {}), // the machine each person is sitting at
   open: load("sprintless.open", []), // the projects that have a tab in the top bar
   itemId: null, // the item whose results are shown on the pipeline
-  drag: null, // what is being dragged: {id, kind}, kind being a requirement kind or "action"
+  drag: null, // what is being dragged: {id, kind}, kind being a requirement kind, "action" or "feature"
+  requirementView: load("sprintless.requirementView", "epics"), // the requirements as a tree of epics, or as a board
+  folded: load("sprintless.folded", []), // the epics that are folded in the epic view
 };
 
 const KIND_MARK = { suite: "T", approval: "A", review: "AI" };
@@ -68,7 +70,6 @@ const CONTRACT = [
 // The topic a template repository carries on GitHub when it is made for Sprintless.
 const TEMPLATE_TOPIC = "sprintless-template";
 const TABS = { pipeline: "Pipeline", requirements: "Requirements", tech: "Tech" };
-const FEATURE_STATUS = { todo: ["waiting", "To do"], doing: ["running", "In progress"], done: ["passed", "Done"] };
 const STATUS_LABEL = { passed: "Passed", failed: "Failed", running: "Running", waiting: "Waiting" };
 
 // h builds a DOM element: h("div", {class: "x", onclick: fn}, child, ...).
@@ -354,8 +355,10 @@ function environmentEl(step, column) {
       h("span", { class: "env-name" }, step.name),
       // Only an environment that was added here can be taken out again.
       step.branch &&
-        can.pipeline() &&
-        h("button", { class: "card-remove", title: "Take out of the pipeline", "aria-label": `Take ${step.name} out of the pipeline`, onclick: () => openRemoveEnvironment(step) }, "×")
+        can.pipeline() && [
+          h("button", { class: "card-remove card-edit", title: "Change its name and settings", "aria-label": `Change ${step.name}`, onclick: () => openEnvironmentForm(step) }, "✎"),
+          h("button", { class: "card-remove", title: "Take out of the pipeline", "aria-label": `Take ${step.name} out of the pipeline`, onclick: () => openRemoveEnvironment(step) }, "×"),
+        ]
     ),
     step.detail && h("span", { class: "env-url" }, step.detail),
     secretsButton(step),
@@ -363,7 +366,7 @@ function environmentEl(step, column) {
     (step.branch || step.url) &&
       h(
         "span",
-        { class: "env-url", title: step.subsite ? `A subsite of ${step.subsite.hostName} on Netlify, deployed from the branch ${step.branch}` : step.branch ? `Deployed from the branch ${step.branch}` : null },
+        { class: "env-url", title: step.subsite ? `A subsite of ${step.subsite.hostName} on Netlify, deployed from the branch ${step.branch}` : step.site ? `The site ${step.site.name} on Netlify, deployed from the branch ${step.branch}` : step.branch ? `Deployed from the branch ${step.branch}` : null },
         [step.branch && `Branch ${step.branch}`, step.url].filter(Boolean).join(" · ")
       )
   );
@@ -936,59 +939,260 @@ function whereText(item, p) {
 
 // ---- Requirements ----
 
+// The board always has these columns. Where a requirement is follows from
+// the pipeline: in progress while its change is developed locally, in review
+// from the pull request on, done when its issue is closed. The backlog takes
+// everything else.
+const BOARD = { backlog: ["waiting", "Backlog"], progress: ["running", "In progress"], review: ["review", "In review"], done: ["passed", "Done"] };
+
+function boardColumn(f, p) {
+  if (f.status === "done") return "done";
+  const item = p.items.find((i) => i.id === f.itemId);
+  if (!item) return "backlog";
+  return gates(p).find((g) => g.id === item.gateId)?.local ? "progress" : "review";
+}
+
+const featureTags = (f) =>
+  (f.type || f.priority || f.labels?.length > 0) &&
+  h(
+    "span",
+    { class: "feature-tags" },
+    f.type && h("span", { class: "tag", title: "Type" }, f.type),
+    f.priority && h("span", { class: "tag", title: "Priority" }, `Priority: ${f.priority}`),
+    (f.labels || []).map(labelEl)
+  );
+
+// Where the feature is in the pipeline, if anything is carrying it.
+function itemChip(f, p) {
+  const item = p.items.find((i) => i.id === f.itemId);
+  return (
+    item &&
+    h(
+      "button",
+      {
+        class: "chip",
+        title: `${item.title}: ${STATE_LABEL[item.state]}. Show in the pipeline`,
+        onclick: (e) => {
+          e.stopPropagation();
+          go(p.id, "pipeline", item.id);
+        },
+      },
+      h("span", { class: `dot ${item.state}` }),
+      `${item.ref} · ${whereText(item, p)}`
+    )
+  );
+}
+
+// opens makes el open the requirement when it is clicked, or Enter is pressed on it.
+function opens(el, f) {
+  el.addEventListener("click", () => openRequirementForm(f));
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target === el) openRequirementForm(f);
+  });
+  return el;
+}
+
+const clearDropSides = () => document.querySelectorAll(".drop-before, .drop-after").forEach((el) => el.classList.remove("drop-before", "drop-after"));
+const sorting = (group, id) => state.drag?.kind === "feature" && state.drag.group === group && state.drag.id !== id;
+
+// sortable lets a requirement be dragged up and down among the others of its
+// group, an epic or a column of the board: dropped on the upper half of
+// another it goes before that one, on the lower half after it.
+function sortable(el, f, group) {
+  el.setAttribute("draggable", "true");
+  const side = (e) => {
+    const box = el.getBoundingClientRect();
+    return e.clientY < box.top + box.height / 2 ? "before" : "after";
+  };
+  el.addEventListener("dragstart", (e) => startDrag(el, e, { id: f.id, kind: "feature", group }));
+  el.addEventListener("dragend", () => {
+    endDrag(el);
+    clearDropSides();
+  });
+  el.addEventListener("dragover", (e) => {
+    if (!sorting(group, f.id)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "move";
+    const at = `drop-${side(e)}`;
+    if (el.classList.contains(at)) return;
+    clearDropSides();
+    el.classList.add(at);
+  });
+  el.addEventListener("drop", (e) => {
+    if (!sorting(group, f.id)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const drag = state.drag;
+    state.drag = null;
+    const where = side(e);
+    clearDropSides();
+    change("POST", `/issues/${drag.id}/move`, { [where]: f.id });
+  });
+  return el;
+}
+
+// sortableList takes what is dropped below the last of a group: it goes last.
+function sortableList(list, features, group) {
+  const last = features.at(-1);
+  if (!last) return list;
+  list.addEventListener("dragover", (e) => {
+    if (!sorting(group, last.id)) return;
+    e.preventDefault();
+    clearDropSides();
+    list.lastElementChild.classList.add("drop-after");
+  });
+  list.addEventListener("drop", (e) => {
+    if (!sorting(group, last.id)) return;
+    e.preventDefault();
+    const drag = state.drag;
+    state.drag = null;
+    clearDropSides();
+    change("POST", `/issues/${drag.id}/move`, { after: last.id });
+  });
+  return list;
+}
+
+const SORT_TITLE = "Click to open it. Drag it up or down to say how pressing it is";
+
+// The epic view is a tree: every epic can be folded, and holds its features.
 function epicEl(epic, p) {
   const done = epic.features.filter((f) => f.status === "done").length;
+  const open = !state.folded.includes(epic.id);
   return h(
     "div",
     { class: "epic" },
     h(
-      "div",
-      { class: "epic-head" },
+      "button",
+      {
+        class: "epic-head",
+        "aria-expanded": String(open),
+        onclick: () => {
+          state.folded = open ? [...state.folded, epic.id] : state.folded.filter((id) => id !== epic.id);
+          save("sprintless.folded", state.folded);
+          render();
+        },
+      },
+      h("span", { class: "twisty", "aria-hidden": "true" }),
       h("span", { class: "step-label" }, "Epic"),
       h("span", { class: "epic-title" }, epic.title),
       h("span", { class: "item-ref" }, epic.ref),
       h("span", { class: "epic-progress" }, `${done} of ${epic.features.length} done`)
     ),
-    epic.features.map((f) => {
-      const item = p.items.find((i) => i.id === f.itemId);
-      const [kind, label] = FEATURE_STATUS[f.status];
-      return h(
-        "div",
-        { class: "feature" },
+    open &&
+      sortableList(
         h(
-          "span",
-          {},
-          h("span", { class: "feature-title" }, f.title),
-          h("span", { class: "item-ref" }, f.ref),
-          assignees(f).length > 0 && h("span", { class: "muted" }, ` · ${assignees(f).join(", ")}`),
-          (f.type || f.priority || f.labels?.length > 0) &&
-            h(
-              "span",
-              { class: "feature-tags" },
-              f.type && h("span", { class: "tag", title: "Type" }, f.type),
-              f.priority && h("span", { class: "tag", title: "Priority" }, `Priority: ${f.priority}`),
-              (f.labels || []).map(labelEl)
-            )
+          "div",
+          { class: "epic-features", role: "group" },
+          epic.features.map((f) => {
+            const [kind, label] = BOARD[boardColumn(f, p)];
+            return sortable(
+              opens(
+                h(
+                  "div",
+                  { class: "feature", role: "button", tabindex: "0", title: SORT_TITLE },
+                  h(
+                    "span",
+                    {},
+                    h("span", { class: "feature-title" }, f.title),
+                    h("span", { class: "item-ref" }, f.ref),
+                    assignees(f).length > 0 && h("span", { class: "muted" }, ` · ${assignees(f).join(", ")}`),
+                    featureTags(f)
+                  ),
+                  itemChip(f, p) || h("span", {}),
+                  pill(kind, label)
+                ),
+                f
+              ),
+              f,
+              epic.id
+            );
+          })
         ),
-        // Where the feature is in the pipeline, if anything is carrying it.
-        item
-          ? h(
-              "button",
-              {
-                class: "chip",
-                title: `${item.title}: ${STATE_LABEL[item.state]}. Show in the pipeline`,
-                onclick: () => {
-                  go(p.id, "pipeline", item.id);
-                },
-              },
-              h("span", { class: `dot ${item.state}` }),
-              `${item.ref} · ${whereText(item, p)}`
-            )
-          : h("span", {}),
-        pill(kind, label)
-      );
-    })
+        epic.features,
+        epic.id
+      )
   );
+}
+
+// The board view: every requirement of the project in the column it is in,
+// the most pressing at the top.
+function boardEl(p) {
+  const all = p.epics.flatMap((e) => e.features.map((f) => ({ f, epic: e }))).sort((a, b) => (a.f.rank || 1e9) - (b.f.rank || 1e9));
+  return Object.entries(BOARD).map(([id, [, label]]) => {
+    const here = all.filter(({ f }) => boardColumn(f, p) === id);
+    return h(
+      "section",
+      { class: "board-column" },
+      h("h2", {}, label, h("span", { class: "board-count" }, String(here.length))),
+      sortableList(
+        h(
+          "div",
+          { class: "board-cards" },
+          here.length
+            ? here.map(({ f, epic }) =>
+                sortable(
+                  opens(
+                    h(
+                      "div",
+                      { class: "board-card", role: "button", tabindex: "0", title: SORT_TITLE },
+                      h("div", { class: "feature-title" }, f.title),
+                      h(
+                        "div",
+                        { class: "board-card-meta" },
+                        h("span", { class: "item-ref" }, f.ref),
+                        epic.id !== "e-none" && h("span", {}, epic.title),
+                        assignees(f).length > 0 && h("span", {}, assignees(f).join(", "))
+                      ),
+                      featureTags(f),
+                      itemChip(f, p)
+                    ),
+                    f
+                  ),
+                  f,
+                  id
+                )
+              )
+            : h("p", { class: "muted board-empty" }, "Nothing here.")
+        ),
+        here.map(({ f }) => f),
+        id
+      )
+    );
+  });
+}
+
+const REQUIREMENT_VIEWS = { epics: "Epic view", board: "Board view" };
+
+function renderRequirements(p) {
+  const board = state.requirementView === "board";
+  document.getElementById("new-requirement").onclick = () => openRequirementForm();
+  fill(
+    document.getElementById("requirement-views"),
+    Object.entries(REQUIREMENT_VIEWS).map(([id, label]) =>
+      h(
+        "button",
+        {
+          "aria-current": String(id === state.requirementView),
+          onclick: () => {
+            state.requirementView = id;
+            save("sprintless.requirementView", id);
+            render();
+          },
+        },
+        label
+      )
+    )
+  );
+  document.getElementById("requirements-hint").textContent = board
+    ? "In progress while a change is developed, in review from the pull request on, done when the issue is closed. Drag up or down to put the most pressing first."
+    : "Epics and their features: the issues and sub-issues of the project's repository on GitHub.";
+  const epics = document.getElementById("epics");
+  const boardBox = document.getElementById("board");
+  epics.hidden = board;
+  boardBox.hidden = !board;
+  if (board) return fill(boardBox, boardEl(p));
+  fill(epics, p.epics.length ? p.epics.map((e) => epicEl(e, p)) : h("p", { class: "muted" }, "No requirements yet. Write the first one."));
 }
 
 // Who an issue is assigned to. One read before there could be several only
@@ -1000,10 +1204,11 @@ function labelEl(label) {
   return h("span", { class: "tag label" }, /^[0-9a-f]{6}$/i.test(label.color || "") && h("span", { class: "dot", style: `background: #${label.color}` }), label.name);
 }
 
-// openRequirementForm writes a requirement. It becomes an issue in the
-// project's repository on GitHub, with what GitHub lets an issue carry there:
-// assignees and labels, and the organization's types and priorities.
-async function openRequirementForm() {
+// openRequirementForm writes a requirement, or changes the one it is given.
+// It is an issue in the project's repository on GitHub, with what GitHub lets
+// an issue carry there: assignees and labels, and the organization's types
+// and priorities.
+async function openRequirementForm(feature) {
   const dialog = document.getElementById("dialog");
   const projectId = state.projectId;
   let options;
@@ -1014,20 +1219,21 @@ async function openRequirementForm() {
   }
   const error = h("p", { class: "form-error", role: "alert", hidden: true });
   // Several can be picked, each by ticking it.
+  const had = { assignees: feature ? assignees(feature) : [], labels: (feature?.labels || []).map((l) => l.name), type: feature?.type, priority: feature?.priority };
   const picks = (name, label, items, draw, none) =>
     h(
       "div",
       { class: "picks-field" },
       h("div", { class: "form-label" }, label),
       items.length
-        ? h("div", { class: "picks" }, items.map((item) => h("label", { class: "pick" }, h("input", { type: "checkbox", name, value: item.name ?? item }), draw(item))))
+        ? h("div", { class: "picks" }, items.map((item) => h("label", { class: "pick" }, h("input", { type: "checkbox", name, value: item.name ?? item, checked: had[name].includes(item.name ?? item) }), draw(item))))
         : h("small", {}, none)
     );
   // One or none can be picked. Where there is nothing to pick, nothing is asked.
   const one = (name, label, items) =>
     items.length > 0 &&
-    h("label", {}, h("span", {}, label), h("select", { name }, h("option", { value: "" }, "None"), items.map((item) => h("option", { value: item }, item))));
-  const submit = h("button", { type: "submit", class: "primary" }, "Create");
+    h("label", {}, h("span", {}, label), h("select", { name }, h("option", { value: "" }, "None"), items.map((item) => h("option", { value: item, selected: item === had[name] }, item))));
+  const submit = h("button", { type: "submit", class: "primary" }, feature ? "Save" : "Create");
   const el = h(
     "form",
     {
@@ -1040,12 +1246,15 @@ async function openRequirementForm() {
           body: data.get("body"),
           assignees: data.getAll("assignees"),
           labels: data.getAll("labels"),
-          type: data.get("type") || "",
-          priority: data.get("priority") || "",
+          // What cannot be picked here stays as it is.
+          type: data.has("type") ? data.get("type") : had.type || "",
+          priority: data.has("priority") ? data.get("priority") : had.priority || "",
+          done: data.has("done"),
         };
         submit.disabled = true;
         try {
-          const updated = await api("POST", `/api/projects/${projectId}/issues`, body);
+          const at = `/api/projects/${projectId}/issues`;
+          const updated = feature ? await api("PATCH", `${at}/${feature.id}`, body) : await api("POST", at, body);
           state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
           dialog.close();
           render();
@@ -1056,13 +1265,15 @@ async function openRequirementForm() {
         submit.disabled = false;
       },
     },
-    h("h2", {}, "New requirement"),
-    h("label", {}, h("span", {}, "Title"), h("input", { name: "title", placeholder: "Pay with a gift card at checkout", required: true, autocomplete: "off" })),
-    h("label", {}, h("span", {}, "Description"), h("textarea", { name: "body", rows: "5", placeholder: "What is needed, and how to tell that it is done." })),
+    h("h2", {}, feature ? ["Requirement", h("span", { class: "item-ref" }, feature.ref)] : "New requirement"),
+    h("label", {}, h("span", {}, "Title"), h("input", { name: "title", value: feature?.title, placeholder: "Pay with a gift card at checkout", required: true, autocomplete: "off" })),
+    h("label", {}, h("span", {}, "Description"), h("textarea", { name: "body", rows: feature ? "8" : "5", placeholder: "What is needed, and how to tell that it is done." }, feature?.body)),
     picks("assignees", "Assignees", options.assignees, (name) => name, "Nobody can be assigned to it."),
     picks("labels", "Labels", options.labels, labelEl, "The repository has no labels."),
     h("div", { class: "form-pair" }, one("type", "Type", options.types), one("priority", "Priority", options.priorities)),
-    h("p", { class: "form-note" }, `It becomes an issue in ${project().repo}${state.demo ? "" : " on GitHub"}.`),
+    feature &&
+      h("label", { class: "pick done-pick" }, h("input", { type: "checkbox", name: "done", checked: feature.status === "done" }), h("span", {}, "Done: the issue is closed")),
+    h("p", { class: "form-note" }, `It ${feature ? "is" : "becomes"} an issue in ${project().repo}${state.demo ? "" : " on GitHub"}.`),
     error,
     h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), submit)
   );
@@ -1323,13 +1534,7 @@ function render() {
   document.getElementById("tabs").replaceChildren(
     ...Object.entries(TABS).map(([id, label]) => h("button", { "aria-current": String(id === state.tab), onclick: () => go(p.id, id) }, label))
   );
-  if (state.tab === "requirements") {
-    document.getElementById("new-requirement").onclick = openRequirementForm;
-    document
-      .getElementById("epics")
-      .replaceChildren(...(p.epics.length ? p.epics.map((e) => epicEl(e, p)) : [h("p", { class: "muted" }, "No requirements yet. Write the first one.")]));
-    return;
-  }
+  if (state.tab === "requirements") return renderRequirements(p);
   if (state.tab === "tech") return renderTech(p);
   // Only those who may change the pipeline get the tools for it.
   for (const el of document.querySelectorAll("[data-add]")) el.hidden = !can.pipeline();
@@ -1738,6 +1943,96 @@ function openAddProject() {
 
 // The administration page: what each person may do, and the server's keys.
 let settings = null; // what the server says is set, asked for when the page opens
+let backups = null; // the backups of the repositories, asked for when the page opens
+let backupTimer; // asks again while a backup is being made
+const openBackups = new Set(); // the days whose repositories are shown
+
+// size is a number of bytes in words: 3.4 MB.
+function size(bytes) {
+  const units = ["bytes", "kB", "MB", "GB", "TB"];
+  let i = 0;
+  for (; bytes >= 1000 && i < units.length - 1; i++) bytes /= 1000;
+  return `${i && bytes < 100 ? bytes.toFixed(1) : Math.round(bytes)} ${units[i]}`;
+}
+
+// backupsEl draws the backups of the repositories: how long they are kept,
+// making one now, and every day there is, with its zip files to download.
+function backupsEl() {
+  if (!backups.enabled) return h("p", { class: "hint" }, "Made-up projects have no repositories to back up.");
+  const act = async (method, path, body) => {
+    try {
+      backups = await api(method, `/api/backups${path}`, body);
+    } catch (err) {
+      toast(err.message);
+    }
+    render();
+  };
+  const days = h("input", { type: "number", name: "days", min: "1", max: "3650", value: String(backups.keep), required: true, "aria-label": "Days backups are kept" });
+  const repoRow = (day, r) =>
+    h(
+      "div",
+      { class: "backup-repo" },
+      h("span", { class: "backup-name" }, r.name),
+      h(
+        "span",
+        { class: r.error ? "backup-note failed" : "backup-note" },
+        r.error
+          ? `Could not be fetched: ${r.error}${r.from ? `. This is the copy from ${r.from}` : ""}`
+          : r.gone
+            ? `No longer on GitHub. This is the last copy, from ${r.from}`
+            : r.from === day.date
+              ? "Fetched this day"
+              : `Unchanged since ${r.from}`
+      ),
+      h("span", { class: "muted" }, r.from ? size(r.size) : ""),
+      r.from ? h("a", { class: "backup-get", href: `/api/backups/${day.date}/${encodeURIComponent(r.name)}.zip`, download: "" }, "Download") : h("span", {})
+    );
+  return [
+    h(
+      "form",
+      {
+        class: "key-form",
+        onsubmit: (e) => {
+          e.preventDefault();
+          act("PUT", "/days", { days: Number(days.value) });
+        },
+      },
+      h("span", {}, "Keep backups for"),
+      days,
+      h("span", {}, "days"),
+      h("button", { type: "submit", class: "primary" }, "Save"),
+      h("button", { type: "button", disabled: backups.running, onclick: () => act("POST", "") }, backups.running ? "Backing up…" : "Back up now"),
+      backups.running && h("span", { class: "muted", role: "status" }, backups.total ? `${backups.repo} (${backups.done + 1} of ${backups.total})` : "Asking GitHub which repositories there are")
+    ),
+    backups.error && h("p", { class: "form-error", role: "alert" }, `The last backup could not be made: ${backups.error}`),
+    backups.days.length
+      ? h(
+          "div",
+          { class: "backup-days" },
+          backups.days.map((day) => {
+            const failed = day.repos.filter((r) => r.error).length;
+            return h(
+              "details",
+              {
+                class: "backup-day",
+                open: openBackups.has(day.date),
+                ontoggle: (e) => (e.target.open ? openBackups.add(day.date) : openBackups.delete(day.date)),
+              },
+              h(
+                "summary",
+                {},
+                h("span", { class: "backup-name" }, day.date),
+                h("span", { class: failed ? "backup-note failed" : "backup-note" }, `${day.repos.length} ${day.repos.length === 1 ? "repository" : "repositories"}${failed ? `, ${failed} could not be fetched` : ""}`),
+                h("span", { class: "muted" }, size(day.size)),
+                h("a", { class: "backup-get", href: `/api/backups/${day.date}.zip`, download: "" }, "Download all")
+              ),
+              day.repos.map((r) => repoRow(day, r))
+            );
+          })
+        )
+      : h("p", { class: "hint" }, backups.running ? "The first backup is being made." : "No backup has been made yet."),
+  ];
+}
 async function renderAdministration() {
   const page = document.getElementById("administration");
   if (!settings) {
@@ -1746,6 +2041,25 @@ async function renderAdministration() {
     } catch (err) {
       return toast(err.message);
     }
+  }
+  if (!backups) {
+    try {
+      backups = await api("GET", "/api/backups");
+    } catch (err) {
+      return toast(err.message);
+    }
+  }
+  // While a backup is being made, ask how far it is.
+  clearTimeout(backupTimer);
+  if (backups.running) {
+    backupTimer = setTimeout(async () => {
+      try {
+        backups = await api("GET", "/api/backups");
+      } catch {
+        return;
+      }
+      if (state.page === "administration" && !document.getElementById("dialog").open) render();
+    }, 2000);
   }
   const setRoles = async (person, roles, admin) => {
     try {
@@ -1838,7 +2152,7 @@ async function renderAdministration() {
     h(
       "p",
       { class: "hint" },
-      "An account on Netlify, for environments that are a Netlify subsite: Sprintless makes the subsite's site there and has another site hand a path over to it. The token is made on Netlify under User settings, Applications, Personal access tokens. It is kept on the server and never shown again."
+      "An account on Netlify, for environments that are a site there: a site of its own at an address under a domain whose DNS is on Netlify, or a subsite, which Sprintless makes a site for and has another site hand a path over to. The token is made on Netlify under User settings, Applications, Personal access tokens. It is kept on the server and never shown again."
     ),
     ...(settings.netlify ?? []).map((a) =>
       h(
@@ -1863,7 +2177,14 @@ async function renderAdministration() {
           netlifyToken,
           netlifyAdd
         ),
-    h("p", { class: "hint" }, subsitesHelp())
+    h("p", { class: "hint" }, subsitesHelp()),
+    h("h2", {}, "Backups"),
+    h(
+      "p",
+      { class: "hint" },
+      `Every repository of ${state.me.org || "the organization"} is backed up once a day, as a failsafe for the day it is gone from GitHub. Each day has a zip file per repository with a full clone of it: every branch and tag. A repository that has not changed since the day before is not fetched again, and one that is deleted on GitHub keeps its last copy.`
+    ),
+    ...[backupsEl()].flat().filter(Boolean)
   );
 }
 
@@ -2150,6 +2471,11 @@ const ENVIRONMENT_KINDS = [
     text: "For Netlify, Vercel and others that publish what a branch holds. Sprintless makes the branch, and moves it forward when a change is released.",
   },
   {
+    id: "netlify-site",
+    title: "Netlify site",
+    text: "A site of its own on Netlify, at an address of its own under a domain whose DNS is there, such as shop.example.com. Sprintless makes the site and points the address at it. Other environments can be subsites of it.",
+  },
+  {
     id: "netlify-subsite",
     title: "Netlify subsite",
     text: "A site of its own, served under a path of another site on Netlify, such as /podcast. Sprintless makes its site on Netlify and has the other site hand the path over; that site is not deployed again.",
@@ -2166,147 +2492,277 @@ const subsitesHelp = () =>
     " as netlify/edge-functions/sprintless-subsites.js and deploy it. That is done once."
   );
 
-// openEnvironmentForm adds an environment at the end of the pipeline. It gets
-// a gate of its own, which is filled in the pipeline afterwards.
-async function openEnvironmentForm() {
+// openEnvironmentForm adds an environment at the end of the pipeline, or
+// changes the one it is given. It has two pages: what kind of environment it
+// is, then what that kind needs to know. The kind, the branch and what the
+// environment is on Netlify are settled when it is added; changing one of
+// them takes a new environment.
+async function openEnvironmentForm(step) {
   const dialog = document.getElementById("dialog");
   const p = project();
-  // The accounts on Netlify a subsite can be put on. Made-up projects have none.
+  const editing = Boolean(step);
+  // The accounts on Netlify a site can be put on. Made-up projects have none.
   let accounts = [];
-  if (!state.demo) {
+  if (!state.demo && !editing) {
     try {
       accounts = await api("GET", "/api/netlify");
     } catch {
-      // Without them a subsite just cannot be picked.
+      // Without them a site on Netlify just cannot be picked.
     }
   }
+  let kind = step?.subsite ? "netlify-subsite" : step?.site ? "netlify-site" : "branch";
+  const onNetlify = () => kind !== "branch";
+  const kindOf = () => ENVIRONMENT_KINDS.find((k) => k.id === kind);
+
+  const name = h("input", { name: "name", value: step?.name, placeholder: "Production", required: true, autocomplete: "off" });
+  const branch = h("input", {
+    name: "branch",
+    value: step?.branch,
+    disabled: editing,
+    placeholder: "release",
+    required: true,
+    autocomplete: "off",
+    maxlength: 100,
+    pattern: "[A-Za-z0-9][A-Za-z0-9._\\-]*",
+  });
+  const branchHelp = h("small", {});
+  const url = h("input", { name: "url", value: step && !step.subsite && !step.site ? step.url : null, placeholder: "webshop.netlify.app", autocomplete: "off" });
   const account = h("select", { name: "netlify" }, accounts.map((a) => h("option", { value: a.id }, a.name)));
-  const site = h("select", { name: "site" });
-  const path = h("input", { name: "path", placeholder: "/podcast", autocomplete: "off", maxlength: 41, pattern: "/?[a-z0-9][a-z0-9\\-]*" });
-  const address = h("label", {}, h("span", {}, "Address"), h("input", { name: "url", placeholder: "webshop.netlify.app", autocomplete: "off" }), h("small", {}, "Where it can be seen. Leave it out if you do not know yet."));
-  // The sites in the account that is picked, asked for when it is.
-  const loadSites = async () => {
-    fill(site, h("option", { value: "" }, "Asking Netlify…"));
-    site.disabled = true;
+
+  // A subsite: the site it is served under a path of, and the path.
+  const site = editing ? h("input", { value: step.subsite?.hostName, disabled: true }) : h("select", { name: "site", required: true });
+  const path = h("input", {
+    name: "path",
+    value: step?.subsite?.path,
+    disabled: editing,
+    placeholder: "/podcast",
+    required: true,
+    autocomplete: "off",
+    maxlength: 41,
+    pattern: "/?[a-z0-9][a-z0-9\\-]*",
+  });
+  // One of our own sites can be picked before it is deployed, but a subsite
+  // of it has to wait until it is.
+  let hosts = [];
+  const waits = h("small", { class: "form-error", hidden: true });
+  const checkHost = () => {
+    const host = hosts.find((x) => x.id === site.value);
+    const wait = kind === "netlify-subsite" && Boolean(host) && !host.ready;
+    waits.hidden = !wait;
+    waits.textContent = wait ? `${host.name} needs to be deployed first. Release a change to it, and add the subsite when it is live.` : "";
+    if (page === 2) submit.disabled = wait;
+  };
+  if (!editing) site.addEventListener("change", checkHost);
+  // A site of its own: the first part of its address, and the domain it is under.
+  const subdomain = h("input", { name: "subdomain", placeholder: "shop", required: true, autocomplete: "off", maxlength: 63, pattern: "[a-z0-9]([a-z0-9\\-]*[a-z0-9])?" });
+  const domain = h("select", { name: "domain", required: true });
+  const taken = h("small", { class: "form-error", hidden: true });
+  let domains = [];
+  const checkTaken = () => {
+    const address = `${subdomain.value}.${domain.value}`;
+    const used = Boolean(subdomain.value) && domains.some((d) => d.name === domain.value && d.taken.includes(address));
+    taken.hidden = !used;
+    taken.textContent = used ? `${address} is in use already.` : "";
+  };
+  subdomain.addEventListener("input", checkTaken);
+  domain.addEventListener("change", checkTaken);
+
+  // What Netlify has in the account that is picked, asked for when it is needed.
+  const asked = {};
+  const ask = async (select, what, draw) => {
+    if (editing || asked[what] === account.value) return;
+    asked[what] = account.value;
+    fill(select, h("option", { value: "" }, "Asking Netlify…"));
+    select.disabled = true;
     try {
-      const sites = await api("GET", `/api/netlify/${encodeURIComponent(account.value)}/sites`);
-      sites.sort((a, b) => b.ready - a.ready || a.name.localeCompare(b.name));
-      fill(
-        site,
-        !sites.some((x) => x.ready) && h("option", { value: "" }, "No site here is ready for subsites"),
-        sites.map((x) => h("option", { value: x.id, disabled: !x.ready }, x.ready ? `${x.name} · ${x.url.replace(/^https?:\/\//, "")}` : `${x.name} · not ready`))
-      );
-      site.disabled = false;
+      draw(await api("GET", `/api/netlify/${encodeURIComponent(account.value)}/${what}`));
+      select.disabled = false;
     } catch (err) {
-      fill(site, h("option", { value: "" }, err.message));
+      asked[what] = null;
+      fill(select, h("option", { value: "" }, err.message));
     }
   };
-  account.addEventListener("change", loadSites);
-  const subsite = h(
-    "div",
-    { hidden: true },
+  const askNetlify = () => {
+    if (kind === "netlify-subsite") {
+      ask(site, "sites", (sites) => {
+        // The ones that can host a subsite now, then the sites of our own
+        // environments that are yet to be deployed, then the rest.
+        const rank = (x) => (x.ready ? 0 : x.ours ? 1 : 2);
+        sites.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+        hosts = sites;
+        fill(
+          site,
+          !sites.some((x) => x.ready || x.ours) && h("option", { value: "" }, "No site here is ready for subsites"),
+          sites.map((x) =>
+            h(
+              "option",
+              { value: x.id, disabled: !x.ready && !x.ours },
+              `${x.name} · ${x.ready ? x.url.replace(/^https?:\/\//, "") : x.ours ? "needs to be deployed first" : "not ready"}`
+            )
+          )
+        );
+        checkHost();
+      });
+    }
+    if (kind === "netlify-site") {
+      ask(domain, "domains", (found) => {
+        domains = found;
+        fill(domain, found.length ? found.map((d) => h("option", { value: d.name }, d.name)) : h("option", { value: "" }, "No domain has its DNS on Netlify here"));
+        checkTaken();
+      });
+    }
+  };
+  account.addEventListener("change", askNetlify);
+
+  // Each kind has its own fields. The ones that are not shown are switched
+  // off, so they are neither asked for nor sent.
+  const group = (...children) => h("fieldset", { class: "env-fields", hidden: true, disabled: true }, children);
+  const fields = {
+    branch: group(h("label", {}, h("span", {}, "Address"), url, h("small", {}, "Where it can be seen. Leave it out if you do not know yet."))),
+    "netlify-subsite": group(
+      h(
+        "div",
+        { class: "task-columns" },
+        h("label", {}, h("span", {}, "Site"), site, waits, h("small", {}, "The site it is served under a path of.")),
+        h("label", {}, h("span", {}, "Path"), path, h("small", {}, "One word after a slash. The site must have no page there."))
+      ),
+      !editing && h("div", { class: "form-note" }, subsitesHelp())
+    ),
+    "netlify-site": group(
+      editing
+        ? h("label", {}, h("span", {}, "Address"), h("input", { value: step.site?.address, disabled: true }))
+        : h(
+            "label",
+            {},
+            h("span", {}, "Address"),
+            h("span", { class: "address-pick" }, subdomain, h("b", { "aria-hidden": "true" }, "."), domain),
+            taken,
+            h("small", {}, "A name of your choice under a domain whose DNS is on Netlify. Sprintless makes the site there, points the address at it and asks for its certificate.")
+          ),
+      !editing &&
+        h(
+          "div",
+          { class: "form-note" },
+          h("small", {}, "Other environments can be subsites of it once it is deployed. If its repository lacks the edge function for that, Sprintless starts a change that adds it.")
+        )
+    ),
+  };
+  const accountField = h("label", { hidden: true }, h("span", {}, "Netlify account"), account);
+  const locked = h("p", { class: "form-note" }, "The kind, the branch and what it is on Netlify were settled when it was added. For another of those, add a new environment.");
+
+  const error = h("p", { class: "form-error", role: "alert", hidden: true });
+  const heading = h("h2", {});
+  const kinds = h(
+    "fieldset",
+    { class: "env-page" },
+    h("div", { class: "form-label" }, "What kind of environment is it?"),
+    ENVIRONMENT_KINDS.map((k) => {
+      // A site on Netlify needs an account there to be put on.
+      const off = !editing && k.id !== "branch" && !accounts.length;
+      return h(
+        "label",
+        { class: "choice" },
+        h("input", { type: "radio", name: "kind", value: k.id, checked: k.id === kind, disabled: off || editing, onchange: () => (kind = k.id) }),
+        h("span", {}, k.title),
+        h("small", {}, k.text, off && (state.demo ? " Not for made-up projects." : " An administrator adds an account on Netlify on the administration page first."))
+      );
+    }),
+    editing && h("p", { class: "form-note" }, "The kind of an environment cannot be changed. Add a new environment for another kind.")
+  );
+  const settings = h(
+    "fieldset",
+    { class: "env-page", hidden: true, disabled: true },
     h(
       "div",
       { class: "task-columns" },
-      accounts.length > 1 && h("label", {}, h("span", {}, "Netlify account"), account),
-      h("label", {}, h("span", {}, "Site"), site, h("small", {}, "The site it is served under a path of.")),
-      h("label", {}, h("span", {}, "Path"), path, h("small", {}, "One word after a slash. The site must have no page there."))
+      h("label", {}, h("span", {}, "Name"), name, h("small", {}, "What it is called in the pipeline.")),
+      h("label", {}, h("span", {}, "Branch"), branch, branchHelp)
     ),
-    h("div", { class: "form-note" }, subsitesHelp())
+    accountField,
+    Object.values(fields),
+    editing
+      ? locked
+      : h("p", { class: "form-note" }, "It gets a gate of its own in the pipeline. Add approvals and drag tests into that gate once the environment is there; until then a merged change is released right away.")
   );
-  const BRANCH_HELP = "Made on GitHub from the main branch, unless it is there already. ";
-  const branchHelp = h("small", {}, BRANCH_HELP + "Set it as the branch to deploy where the site is hosted.");
-  let asked = false;
-  const pickKind = (id) => {
-    const on = id === "netlify-subsite";
-    branchHelp.textContent = BRANCH_HELP + (on ? "The subsite is deployed from it." : "Set it as the branch to deploy where the site is hosted.");
-    subsite.hidden = !on;
-    address.hidden = on;
-    site.required = path.required = on;
-    if (on && !asked) {
-      asked = true;
-      loadSites();
-    }
-  };
-  const error = h("p", { class: "form-error", role: "alert", hidden: true });
-  const name = h("input", { name: "name", placeholder: "Production", required: true, autocomplete: "off", autofocus: true });
-  const branch = h("input", { name: "branch", placeholder: "release", required: true, autocomplete: "off", maxlength: 100, pattern: "[A-Za-z0-9][A-Za-z0-9._\\-]*" });
-  const submit = h("button", { type: "submit", class: "primary" }, "Add environment");
+  const backButton = h("button", { type: "button", class: "back", onclick: () => show(1) }, "‹ Back");
+  const submit = h("button", { type: "submit", class: "primary" });
+  let page = 1;
+  function show(n) {
+    page = n;
+    error.hidden = true;
+    kinds.hidden = n !== 1;
+    // The kinds are only switched off while they are out of sight: when an
+    // environment is changed, each of them is switched off by itself.
+    kinds.disabled = n !== 1;
+    settings.hidden = settings.disabled = n !== 2;
+    backButton.hidden = n !== 2;
+    fill(heading, n === 1 ? (editing ? step.name : "New environment") : kindOf().title, h("span", { class: "step" }, `Step ${n} of 2`));
+    submit.textContent = n === 1 ? "Next" : editing ? "Save" : "Add environment";
+    submit.disabled = false;
+    if (n !== 2) return;
+    checkHost();
+    for (const [id, el] of Object.entries(fields)) el.hidden = el.disabled = id !== kind;
+    accountField.hidden = !onNetlify() || accounts.length < 2;
+    branchHelp.textContent = editing
+      ? "The branch it is deployed from."
+      : "Made on GitHub from the main branch, unless it is there already. " +
+        (kind === "branch" ? "Set it as the branch to deploy where the site is hosted." : kind === "netlify-subsite" ? "The subsite is deployed from it." : "The site is deployed from it.");
+    askNetlify();
+    name.focus();
+  }
   const el = h(
     "form",
     {
-      class: "environment-form",
+      class: "environment-form add-project",
       onsubmit: async (e) => {
         e.preventDefault();
-        const data = new FormData(el);
-        const body = {
-          kind: data.get("kind"),
-          name: data.get("name"),
-          branch: data.get("branch"),
-          url: data.get("url"),
-        };
-        const sub = body.kind === "netlify-subsite";
-        if (sub) Object.assign(body, { url: "", netlify: account.value, site: site.value, path: path.value });
+        if (page === 1) return show(2);
+        const body = { kind, name: name.value, branch: branch.value, url: "" };
+        if (kind === "branch") body.url = url.value;
+        if (kind === "netlify-subsite") Object.assign(body, { netlify: account.value, site: site.value, path: path.value });
+        if (kind === "netlify-site") Object.assign(body, { netlify: account.value, domain: domain.value, subdomain: subdomain.value });
         error.hidden = true;
         submit.disabled = true;
-        submit.textContent = sub ? "Setting it up on Netlify…" : "Adding…";
+        submit.textContent = editing ? "Saving…" : onNetlify() ? "Setting it up on Netlify…" : "Adding…";
+        const changes = p.items.length;
         try {
-          const updated = await api("POST", `/api/projects/${p.id}/environments`, body);
+          const at = `/api/projects/${p.id}/environments`;
+          const updated = editing ? await api("PATCH", `${at}/${step.id}`, body) : await api("POST", at, body);
           state.projects = state.projects.map((x) => (x.id === updated.id ? updated : x));
           dialog.close();
           render();
+          if (editing) return;
           // It lands at the far end of the pipeline, so go there.
           document.querySelector(".new-env")?.scrollIntoView({ behavior: "smooth", inline: "end", block: "nearest" });
           toast(
-            sub
+            kind === "netlify-subsite"
               ? `${body.name} is in the pipeline. Its site is being built on Netlify, and ${body.path} is handed over within a minute.`
-              : state.demo
-                ? `${body.name} is in the pipeline.`
-                : `${body.name} is in the pipeline, and the branch ${body.branch} is on GitHub.`
+              : kind === "netlify-site"
+                ? `${body.name} is in the pipeline. Its site is being built on Netlify at ${body.subdomain}.${body.domain}; the certificate can take a few minutes.` +
+                  (updated.items.length > changes ? " A change that lets it host subsites waits in the pipeline." : "")
+                : state.demo
+                  ? `${body.name} is in the pipeline.`
+                  : `${body.name} is in the pipeline, and the branch ${body.branch} is on GitHub.`
           );
         } catch (err) {
           error.textContent = err.message;
           error.hidden = false;
           submit.disabled = false;
-          submit.textContent = "Add environment";
+          submit.textContent = editing ? "Save" : "Add environment";
         }
       },
     },
-    h("h2", {}, "New environment"),
-    h("div", { class: "form-label" }, "Kind"),
-    ENVIRONMENT_KINDS.map((kind, n) => {
-      // A subsite needs an account on Netlify to be put on.
-      const off = kind.id === "netlify-subsite" && !accounts.length;
-      return h(
-        "label",
-        { class: "choice" },
-        h("input", { type: "radio", name: "kind", value: kind.id, checked: n === 0, disabled: off, onchange: () => pickKind(kind.id) }),
-        h("span", {}, kind.title),
-        h("small", {}, kind.text, off && (state.demo ? " Not for made-up projects." : " An administrator adds an account on Netlify on the administration page first."))
-      );
-    }),
-    h(
-      "div",
-      { class: "task-columns" },
-      h("label", {}, h("span", {}, "Name"), name, h("small", {}, "What it is called in the pipeline.")),
-      h(
-        "label",
-        {},
-        h("span", {}, "Branch"),
-        branch,
-        branchHelp
-      )
-    ),
-    address,
-    subsite,
-    h("p", { class: "form-note" }, "It gets a gate of its own in the pipeline. Add approvals and drag tests into that gate once the environment is there; until then a merged change is released right away."),
+    heading,
+    kinds,
+    settings,
     error,
-    h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), submit)
+    h("div", { class: "form-buttons" }, backButton, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), submit)
   );
-  dialog.classList.add("wide");
+  dialog.classList.remove("wide");
   dialog.replaceChildren(el);
   dialog.showModal();
-  name.focus();
+  // Someone who changes an environment has come for its settings.
+  show(editing ? 2 : 1);
 }
 
 // openRemoveEnvironment asks before an environment is taken out again.
@@ -2506,7 +2962,8 @@ function openRemoveEnvironment(step) {
       { class: "form-note" },
       "Its gate and its release go with it. What the gate asked for is kept under “Tests not in pipeline”, and a change that waited there goes on. ",
       `The branch ${step.branch} is left as it is on GitHub.`,
-      step.subsite && ` ${step.subsite.hostName} takes ${step.subsite.path} back within a minute; the subsite's own site is left as it is on Netlify.`
+      step.subsite && ` ${step.subsite.hostName} takes ${step.subsite.path} back within a minute; the subsite's own site is left as it is on Netlify.`,
+      step.site && ` The site ${step.site.name} and its address ${step.site.address} are left as they are on Netlify.`
     ),
     error,
     h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), h("button", { type: "submit", class: "primary" }, "Take it out"))
@@ -2516,23 +2973,89 @@ function openRemoveEnvironment(step) {
   dialog.showModal();
 }
 
-// openChangeForm starts a change. The developer sees the tasks assigned to
-// them, moves the ones this change covers into its box, and gives it a name
-// and a description. It becomes a branch on the machine they are at.
+// openChangeForm starts a change. The developer sees the project's open
+// requirements in the order they are to be done in, their own or everyone's,
+// and moves the ones this change covers into its box. Claude then suggests a
+// name and a description from them. It becomes a branch on the machine they
+// are at.
 function openChangeForm() {
   const dialog = document.getElementById("dialog");
-  const tasks = project().epics.flatMap((e) =>
-    e.features.filter((f) => assignees(f).includes(state.user) && !f.itemId && f.status !== "done").map((f) => ({ ...f, epic: e.title }))
-  );
+  const projectId = state.projectId;
+  const tasks = project()
+    .epics.flatMap((e) => e.features.filter((f) => !f.itemId && f.status !== "done").map((f) => ({ ...f, epic: e.title, mine: assignees(f).includes(state.user) })))
+    .sort((a, b) => (a.rank || 1e9) - (b.rank || 1e9));
   const included = new Set();
+  let everyone = !tasks.some((f) => f.mine);
   const error = h("p", { class: "form-error", role: "alert", hidden: true });
 
-  const assigned = h("div", { class: "task-box" });
+  const open = h("div", { class: "task-box" });
   const chosen = h("div", { class: "task-box chosen" });
+  const search = h("input", {
+    type: "search",
+    placeholder: "Search by title, number or epic",
+    "aria-label": "Search the requirements",
+    autocomplete: "off",
+    oninput: () => draw(),
+    // Enter in the search field is not Start.
+    onkeydown: (e) => e.key === "Enter" && e.preventDefault(),
+  });
+  const scope = (label, all) =>
+    h(
+      "button",
+      {
+        type: "button",
+        "aria-pressed": String(everyone === all),
+        onclick: () => {
+          everyone = all;
+          for (const b of whose.children) b.setAttribute("aria-pressed", String(b === whose.children[all ? 1 : 0]));
+          draw();
+        },
+      },
+      label
+    );
+  const whose = h("div", { class: "scope", role: "group", "aria-label": "Whose requirements" }, scope("Mine", false), scope("Everyone's", true));
+
+  const name = h("input", { name: "name", placeholder: "Gift card balance", required: true, autocomplete: "off" });
+  const about = h("textarea", { name: "about", rows: "4", placeholder: "What this change does, in a sentence or two." });
+  const drafting = h("small", { class: "drafting", role: "status" });
+  const branchNote = `It keeps this name all the way to production, and becomes a branch on ${machine()}.`;
+  drafting.textContent = branchNote;
+
+  // The name and the description follow the requirements in the change until
+  // the developer writes their own: a field is only filled while it is empty
+  // or still holds what was last suggested.
+  const suggested = { name: "", about: "" };
+  const fill = (field, key, text) => {
+    if (field.value.trim() !== "" && field.value !== suggested[key]) return;
+    field.value = suggested[key] = text;
+  };
+  let asked = 0;
+  async function draft() {
+    const turn = ++asked;
+    if (included.size === 0) {
+      fill(name, "name", "");
+      fill(about, "about", "");
+      drafting.textContent = branchNote;
+      return;
+    }
+    drafting.textContent = "Writing a name and a description from the requirements…";
+    try {
+      const got = await api("POST", `/api/projects/${projectId}/changes/draft`, { features: [...included] });
+      if (turn !== asked) return;
+      fill(name, "name", got.name || "");
+      fill(about, "about", got.about || "");
+      drafting.textContent = got.note ? `${got.note} ${branchNote}` : got.by ? `${got.by} suggested the name and the description. ${branchNote}` : branchNote;
+    } catch (err) {
+      if (turn === asked) drafting.textContent = branchNote;
+    }
+  }
+
   const move = (id, into) => {
+    if (into === included.has(id)) return;
     if (into) included.add(id);
     else included.delete(id);
     draw();
+    draft();
   };
   const task = (f) =>
     h(
@@ -2547,16 +3070,25 @@ function openChangeForm() {
       },
       h("span", { class: "item-ref" }, f.ref),
       h("span", { class: "task-title" }, f.title),
-      h("small", {}, f.epic)
+      h("small", {}, [f.epic, f.priority && `Priority: ${f.priority}`, assignees(f).length ? assignees(f).join(", ") : "Nobody's yet"].filter(Boolean).join(" · "))
     );
   function draw() {
+    const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
     const out = tasks.filter((f) => !included.has(f.id));
+    const shown = out.filter((f) => (everyone || f.mine) && words.every((w) => `${f.ref} ${f.title} ${f.epic}`.toLowerCase().includes(w)));
+    const none = words.length
+      ? "Nothing matches the search."
+      : !out.length && tasks.length
+        ? "All of them are in the change."
+        : everyone
+          ? "The project has no open requirements."
+          : "No open requirements are assigned to you. Everyone's shows the rest.";
+    open.replaceChildren(...(shown.length ? shown.map(task) : [h("small", {}, none)]));
     const inside = tasks.filter((f) => included.has(f.id));
-    assigned.replaceChildren(...(out.length ? out.map(task) : [h("small", {}, tasks.length ? "All of them are in the change." : "No tasks are assigned to you.")]));
-    chosen.replaceChildren(...(inside.length ? inside.map(task) : [h("small", {}, "Click a task, or drag it here.")]));
+    chosen.replaceChildren(...(inside.length ? inside.map(task) : [h("small", {}, "Click a requirement, or drag it here.")]));
   }
   for (const [box, into] of [
-    [assigned, false],
+    [open, false],
     [chosen, true],
   ]) {
     box.addEventListener("dragover", (e) => e.preventDefault());
@@ -2571,12 +3103,12 @@ function openChangeForm() {
   const el = h(
     "form",
     {
+      class: "change-form",
       onsubmit: async (e) => {
         e.preventDefault();
-        const data = new FormData(el);
-        const body = { name: data.get("name"), about: data.get("about"), owner: state.user, machine: machine(), features: [...included] };
+        const body = { name: name.value, about: about.value, owner: state.user, machine: machine(), features: [...included] };
         try {
-          const updated = await api("POST", `/api/projects/${state.projectId}/changes`, body);
+          const updated = await api("POST", `/api/projects/${projectId}/changes`, body);
           state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
           dialog.close();
           render();
@@ -2590,17 +3122,11 @@ function openChangeForm() {
     h(
       "div",
       { class: "task-columns" },
-      h("div", {}, h("div", { class: "form-label" }, "Assigned to you"), assigned),
-      h("div", {}, h("div", { class: "form-label" }, "In this change"), chosen)
+      h("div", {}, h("div", { class: "task-head" }, h("div", { class: "form-label" }, "Requirements"), whose), search, open),
+      h("div", {}, h("div", { class: "task-head" }, h("div", { class: "form-label" }, "In this change")), chosen)
     ),
-    h(
-      "label",
-      {},
-      h("span", {}, "Name"),
-      h("input", { name: "name", placeholder: "Gift card balance", required: true, autocomplete: "off" }),
-      h("small", {}, `It keeps this name all the way to production, and becomes a branch on ${machine()}.`)
-    ),
-    h("label", {}, h("span", {}, "Description"), h("textarea", { name: "about", rows: "3", placeholder: "What this change does, in a sentence or two." })),
+    h("label", {}, h("span", {}, "Name of change"), name, drafting),
+    h("label", {}, h("span", {}, "Description"), about),
     error,
     h(
       "div",

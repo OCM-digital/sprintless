@@ -8,17 +8,24 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
+
+	"github.com/OCM-digital/sprintless/internal/backup"
 	"github.com/OCM-digital/sprintless/internal/model"
 	"github.com/OCM-digital/sprintless/internal/vault"
 	"github.com/OCM-digital/sprintless/internal/netlify"
+	"github.com/OCM-digital/sprintless/internal/review"
 	"github.com/OCM-digital/sprintless/web"
 )
 
@@ -28,9 +35,27 @@ var installScript string
 // What `uname -m` prints for the processors Go calls by another name.
 var unameMachine = map[string]string{"amd64": "x86_64", "arm64": "aarch64"}
 
+// Added to the options the Claude client is made with. Tests point it at a
+// server of their own.
+var claudeOptions []option.RequestOption
+
+// plainDraft describes a change without Claude: what its first issue says
+// under the title, or else the titles of the issues it covers.
+func plainDraft(features []model.Feature) string {
+	if len(features) == 1 {
+		about, _, _ := strings.Cut(strings.TrimSpace(features[0].Body), "\n\n")
+		return strings.TrimSpace(about)
+	}
+	titles := make([]string, len(features))
+	for i, f := range features {
+		titles[i] = f.Ref + " " + f.Title
+	}
+	return "Covers " + strings.Join(titles, ", ") + "."
+}
+
 // New returns the HTTP handler for the website and the API. With a login,
 // people sign in before they can use it; without one, anyone can.
-func New(store *model.Store, login *Login) http.Handler {
+func New(store *model.Store, login *Login, backups *backup.Keeper) http.Handler {
 	mux := http.NewServeMux()
 
 	// may reports whether whoever sent the request has one of the roles, and
@@ -176,6 +201,98 @@ func New(store *model.Store, login *Login) http.Handler {
 		settings(w)
 	})
 
+	// The backups of the organization's repositories: which there are, how
+	// long they are kept, making one now and fetching one. Only for an
+	// administrator. Without real repositories there are none.
+	backedUp := func(w http.ResponseWriter) {
+		out := struct {
+			Enabled bool `json:"enabled"`
+			Keep    int  `json:"keep"` // how many days they are kept
+			backup.Status
+		}{Keep: store.BackupDays()}
+		if out.Keep == 0 {
+			out.Keep = backup.DefaultDays
+		}
+		if out.Status.Days = []backup.Day{}; backups != nil {
+			out.Enabled, out.Status = true, backups.Status()
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+	mux.HandleFunc("GET /api/backups", func(w http.ResponseWriter, r *http.Request) {
+		if may(w, r) {
+			backedUp(w)
+		}
+	})
+	mux.HandleFunc("PUT /api/backups/days", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Days int `json:"days"`
+		}
+		if !may(w, r) || !readJSON(w, r, &body) {
+			return
+		}
+		if err := store.SetBackupDays(body.Days); err != nil {
+			writeError(w, err)
+			return
+		}
+		if backups != nil {
+			backups.Prune(time.Now())
+		}
+		backedUp(w)
+	})
+	mux.HandleFunc("POST /api/backups", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r) {
+			return
+		}
+		if backups == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Made-up projects have no repositories to back up."})
+			return
+		}
+		if err := backups.Start(); err != nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
+		backedUp(w)
+	})
+	// One repository of a day, as backups/2026-12-10/webshop.zip, or the
+	// whole day as backups/2026-12-10.zip.
+	mux.HandleFunc("GET /api/backups/{date}/{file}", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r) {
+			return
+		}
+		name, isZip := strings.CutSuffix(r.PathValue("file"), ".zip")
+		if backups == nil || !isZip {
+			http.NotFound(w, r)
+			return
+		}
+		path, ok := backups.File(r.PathValue("date"), name)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s.zip"`, name, r.PathValue("date")))
+		http.ServeFile(w, r, path)
+	})
+	mux.HandleFunc("GET /api/backups/{file}", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r) {
+			return
+		}
+		date, isZip := strings.CutSuffix(r.PathValue("file"), ".zip")
+		if backups == nil || !isZip {
+			http.NotFound(w, r)
+			return
+		}
+		if _, ok := backups.Day(date); !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="backup-%s.zip"`, date))
+		if err := backups.WriteDay(w, date); err != nil {
+			log.Printf("The backup of %s could not be sent: %v", date, err)
+		}
+	})
+
 	// What a subsite can be put on: the accounts on Netlify, by name only,
 	// and the sites in one, with whether each is ready to host subsites.
 	mux.HandleFunc("GET /api/netlify", func(w http.ResponseWriter, r *http.Request) {
@@ -198,6 +315,19 @@ func New(store *model.Store, login *Login) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, sites)
+	})
+
+	// The domains a site of its own on Netlify can get an address under.
+	mux.HandleFunc("GET /api/netlify/{account}/domains", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r, model.RoleDevOps) {
+			return
+		}
+		domains, err := store.HostDomains(r.PathValue("account"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, domains)
 	})
 
 	// What a site on Netlify needs to host subsites: an edge function, put
@@ -268,6 +398,38 @@ func New(store *model.Store, login *Login) http.Handler {
 		reply(w)(store.Start(r.PathValue("project"), body))
 	})
 
+	// What a change that covers some requirements could be called, and how it
+	// could be described. Claude writes it where there is a key; without one,
+	// and when Claude cannot be asked, it is put together from the issues.
+	mux.HandleFunc("POST /api/projects/{project}/changes/draft", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Features []string `json:"features"`
+		}
+		if !may(w, r, model.RoleDeveloper) || !readJSON(w, r, &body) {
+			return
+		}
+		features, err := store.Features(r.PathValue("project"), body.Features)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if len(features) == 0 {
+			writeError(w, fmt.Errorf("A draft needs a requirement to go by: %w", model.ErrInvalid))
+			return
+		}
+		out := map[string]any{"name": features[0].Title, "about": plainDraft(features), "by": ""}
+		if key := store.AnthropicKey(); key != "" {
+			draft, err := review.DraftChange(r.Context(), key, features, claudeOptions...)
+			switch {
+			case err != nil:
+				out["note"] = "Claude could not be asked: " + err.Error()
+			case draft.Name != "":
+				out["name"], out["about"], out["by"] = draft.Name, draft.About, "Claude"
+			}
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
+
 	// What the template a project was started from has changed since, and
 	// starting a change that brings it over.
 	mux.HandleFunc("GET /api/projects/{project}/template-update", func(w http.ResponseWriter, r *http.Request) {
@@ -331,10 +493,19 @@ func New(store *model.Store, login *Login) http.Handler {
 		if !readJSON(w, r, &body) {
 			return
 		}
+		body.By = user(r)
 		reply(w)(store.AddEnvironment(r.PathValue("project"), body))
 	})
 
 	// Take an environment that was added out of the pipeline again.
+	// Change what an environment is called and where it can be seen.
+	mux.HandleFunc("PATCH /api/projects/{project}/environments/{environment}", func(w http.ResponseWriter, r *http.Request) {
+		var body model.Environment
+		if !may(w, r, model.RoleDevOps) || !readJSON(w, r, &body) {
+			return
+		}
+		reply(w)(store.UpdateEnvironment(r.PathValue("project"), r.PathValue("environment"), body))
+	})
 	mux.HandleFunc("DELETE /api/projects/{project}/environments/{environment}", func(w http.ResponseWriter, r *http.Request) {
 		if !may(w, r, model.RoleDevOps) {
 			return
@@ -488,6 +659,27 @@ func New(store *model.Store, login *Login) http.Handler {
 		}
 		body.By = user(r)
 		reply(w)(store.CreateIssue(r.PathValue("project"), body))
+	})
+
+	// Change a requirement: its issue on GitHub. All of it is sent.
+	mux.HandleFunc("PATCH /api/projects/{project}/issues/{issue}", func(w http.ResponseWriter, r *http.Request) {
+		var body model.IssueEdit
+		if !readJSON(w, r, &body) {
+			return
+		}
+		reply(w)(store.UpdateIssue(r.PathValue("project"), r.PathValue("issue"), body))
+	})
+
+	// Put a requirement before or after another in the order they are to be done in.
+	mux.HandleFunc("POST /api/projects/{project}/issues/{issue}/move", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Before string `json:"before"`
+			After  string `json:"after"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+		reply(w)(store.MoveIssue(r.PathValue("project"), r.PathValue("issue"), body.Before, body.After))
 	})
 
 	// What the sprintless tool needs to know about the server it talks to.

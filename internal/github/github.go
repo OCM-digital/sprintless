@@ -155,6 +155,7 @@ func missing(err error) bool {
 type issue struct {
 	Number    int    `json:"number"`
 	Title     string `json:"title"`
+	Body      string `json:"body"`
 	State     string `json:"state"`
 	Assignees []struct {
 		Login string `json:"login"`
@@ -180,7 +181,7 @@ type issue struct {
 }
 
 func (i issue) feature() model.Feature {
-	f := model.Feature{ID: fmt.Sprintf("f-%d", i.Number), Title: i.Title, Ref: fmt.Sprintf("#%d", i.Number), Status: "todo"}
+	f := model.Feature{ID: fmt.Sprintf("f-%d", i.Number), Title: i.Title, Ref: fmt.Sprintf("#%d", i.Number), Status: "todo", Body: i.Body}
 	if i.State == "closed" {
 		f.Status = "done"
 	}
@@ -328,19 +329,9 @@ func (c *Client) CreateIssue(name string, n model.NewIssue) (model.Feature, erro
 	if len(n.Labels) > 0 {
 		body["labels"] = n.Labels
 		if c.Gitea {
-			// Gitea is told which labels by their numbers.
-			var labels []struct {
-				ID   int    `json:"id"`
-				Name string `json:"name"`
-			}
-			if err := c.call("GET", base+"/labels?per_page=100", nil, &labels); err != nil {
+			ids, err := c.labelIDs(base, n.Labels)
+			if err != nil {
 				return model.Feature{}, err
-			}
-			ids := []int{}
-			for _, l := range labels {
-				if slices.Contains(n.Labels, l.Name) {
-					ids = append(ids, l.ID)
-				}
 			}
 			body["labels"] = ids
 		}
@@ -368,8 +359,146 @@ func (c *Client) CreateIssue(name string, n model.NewIssue) (model.Feature, erro
 	return made.feature(), nil
 }
 
+// labelIDs returns the numbers of labels in a repository. Gitea is told
+// which labels by their numbers.
+func (c *Client) labelIDs(base string, names []string) ([]int, error) {
+	var labels []struct {
+		ID   int    `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := c.call("GET", base+"/labels?per_page=100", nil, &labels); err != nil {
+		return nil, err
+	}
+	ids := []int{}
+	for _, l := range labels {
+		if slices.Contains(names, l.Name) {
+			ids = append(ids, l.ID)
+		}
+	}
+	return ids, nil
+}
+
+// UpdateIssue changes an issue in a repository and returns it as GitHub has
+// it. The type and the priority are only touched when they are different, so
+// an organization without them is not asked about them.
+func (c *Client) UpdateIssue(name string, number int, e model.IssueEdit) (model.Feature, error) {
+	base := "/repos/" + c.Org + "/" + url.PathEscape(name)
+	at := fmt.Sprintf("%s/issues/%d", base, number)
+	refused := func(err error) error {
+		if e, ok := err.(*Error); ok && e.Status == http.StatusForbidden {
+			return fmt.Errorf("%w. Changing an issue takes the repository permission Issues, read and write", err)
+		}
+		return err
+	}
+	state := "open"
+	if e.Done {
+		state = "closed"
+	}
+	assignees, labels := e.Assignees, e.Labels
+	if assignees == nil {
+		assignees = []string{}
+	}
+	if labels == nil {
+		labels = []string{}
+	}
+	body := map[string]any{"title": e.Title, "body": e.Body, "state": state, "assignees": assignees}
+	if !c.Gitea {
+		body["labels"] = labels
+		if e.Type != e.Was.Type {
+			body["type"] = nil
+			if e.Type != "" {
+				body["type"] = e.Type
+			}
+		}
+	}
+	var got issue
+	if err := c.call("PATCH", at, body, &got); err != nil {
+		return model.Feature{}, refused(err)
+	}
+	f := got.feature()
+	if c.Gitea {
+		// Gitea takes the labels of an issue on their own, by their numbers.
+		ids, err := c.labelIDs(base, labels)
+		if err != nil {
+			return model.Feature{}, err
+		}
+		var set []struct {
+			Name  string `json:"name"`
+			Color string `json:"color"`
+		}
+		if err := c.call("PUT", at+"/labels", map[string]any{"labels": ids}, &set); err != nil {
+			return model.Feature{}, refused(err)
+		}
+		f.Labels = nil
+		for _, l := range set {
+			f.Labels = append(f.Labels, model.Label{Name: l.Name, Color: strings.TrimPrefix(l.Color, "#")})
+		}
+		return f, nil
+	}
+	if e.Priority != e.Was.Priority {
+		field, _, err := c.priority()
+		if err != nil {
+			return model.Feature{}, err
+		}
+		if field == 0 {
+			return model.Feature{}, fmt.Errorf("%s has no issue field called %s on GitHub: %w", c.Org, priorityField, model.ErrInvalid)
+		}
+		if e.Priority == "" {
+			err = c.call("DELETE", fmt.Sprintf("%s/issue-field-values/%d", at, field), nil, nil)
+			if missing(err) {
+				err = nil // it had none
+			}
+		} else {
+			err = c.call("POST", at+"/issue-field-values", map[string]any{"issue_field_values": []map[string]any{{"field_id": field, "value": e.Priority}}}, nil)
+		}
+		if err != nil {
+			return model.Feature{}, refused(err)
+		}
+		f.Priority = e.Priority
+	}
+	return f, nil
+}
+
 // A command is a Makefile target; a test is one called test-<name>.
 var makeTarget = regexp.MustCompile(`(?m)^([a-z0-9][a-z0-9-]*):`)
+
+// Repositories returns the names of every repository of the organization,
+// the archived ones too.
+func (c *Client) Repositories() ([]string, error) {
+	names := []string{}
+	for page := 1; ; page++ {
+		var list []struct {
+			Name string `json:"name"`
+		}
+		if err := c.call("GET", fmt.Sprintf("/orgs/%s/repos?per_page=100&page=%d", c.Org, page), nil, &list); err != nil {
+			return nil, err
+		}
+		for _, r := range list {
+			names = append(names, r.Name)
+		}
+		if len(list) < 100 {
+			return names, nil
+		}
+	}
+}
+
+// GitRemote returns where git fetches a repository from, and what git needs
+// in its environment to be let in. The token is kept out of the address, so
+// it is in no list of what runs on the machine and in nothing git prints.
+func (c *Client) GitRemote(name string) (string, []string, error) {
+	token, err := c.token()
+	if err != nil {
+		return "", nil, err
+	}
+	host := "https://github.com"
+	if c.Gitea {
+		host = strings.TrimSuffix(c.API, "/api/v1")
+	}
+	as := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	return host + "/" + c.Org + "/" + url.PathEscape(name) + ".git", []string{
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic " + as,
+	}, nil
+}
 
 // List returns the people in the organization and the repositories it has.
 // A template is what projects are started from, not one that can be a project.

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -39,6 +40,17 @@ func (f *fakeHosting) CreateSubsite(token string, host HostSite, name, repo, bra
 	f.made = append(f.made, name+" "+repo+" "+branch+" "+path)
 	return HostSite{ID: "id-" + name, Name: name, URL: "https://" + name + ".netlify.app"}, nil
 }
+
+func (f *fakeHosting) Domains(token string) ([]HostDomain, error) {
+	return []HostDomain{{ID: "zone", Name: "example.com", AccountSlug: "acme", Taken: []string{"www.example.com"}}}, f.refuse
+}
+
+func (f *fakeHosting) CreateSite(token string, domain HostDomain, name, address, repo, branch string) (HostSite, error) {
+	f.made = append(f.made, name+" "+address+" "+repo+" "+branch)
+	return HostSite{ID: "id-" + name, Name: name, URL: "https://" + address}, nil
+}
+
+func (f *fakeHosting) HostFile() (string, []byte) { return "netlify/host.js", []byte("host") }
 
 func (f *fakeHosting) SetRoutes(token, siteID string, routes map[string]string) error {
 	if f.routing != nil {
@@ -163,5 +175,111 @@ func TestNetlifySubsite(t *testing.T) {
 	}
 	if err := s.RemoveNetlify("acme"); err != nil {
 		t.Errorf("an account nothing is on could not be removed: %v", err)
+	}
+}
+
+// A site of its own on Netlify gets an address under a domain whose DNS is
+// there. An environment can be renamed afterwards; its kind, its branch and
+// its address stay.
+func TestNetlifySite(t *testing.T) {
+	forge := &fakeForge{}
+	hosting := &fakeHosting{}
+	s, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), forge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Hosting = hosting
+	for _, name := range []string{"website", "shop"} {
+		snap := Snapshot{ID: name, Name: name, Repo: "org/" + name, Members: []string{"anna"}, Suites: []string{"unit"}, Commands: []string{"setup", "up", "package"}}
+		s.Apply([]string{"anna"}, []Repository{{Name: "website"}, {Name: "shop"}}, []Snapshot{snap})
+	}
+	if err := s.AddNetlify("Acme", "nfp_0123456789"); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := s.HostDomains("acme"); err != nil || len(d) != 1 || d[0].Name != "example.com" {
+		t.Fatalf("domains: %+v %v", d, err)
+	}
+	forge.heads = map[string]string{"website": "m1"}
+	env := Environment{Kind: EnvNetlifySite, Name: "Production", Branch: "release", Netlify: "acme", Domain: "example.com", Subdomain: "new", By: "anna"}
+	for what, e := range map[string]Environment{
+		"a domain that is not on Netlify": {Kind: env.Kind, Name: "Production", Branch: "release", Netlify: "acme", Domain: "other.com", Subdomain: "new"},
+		"a name of two parts":             {Kind: env.Kind, Name: "Production", Branch: "release", Netlify: "acme", Domain: "example.com", Subdomain: "a.b"},
+		"a name that is in use":           {Kind: env.Kind, Name: "Production", Branch: "release", Netlify: "acme", Domain: "example.com", Subdomain: "www"},
+	} {
+		if _, err := s.AddEnvironment("website", e); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s was taken: %v", what, err)
+		}
+	}
+	if len(forge.branches) != 0 || len(hosting.made) != 0 {
+		t.Fatalf("something was made for an environment that was refused: %v %v", forge.branches, hosting.made)
+	}
+	v, err := s.AddEnvironment("website", env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := v.Steps[len(v.Steps)-1]
+	want := &HostedSite{Netlify: "acme", Site: "id-new-example-com", Name: "new-example-com", Address: "new.example.com"}
+	if last.URL != "new.example.com" || last.Branch != "release" || !reflect.DeepEqual(last.Site, want) {
+		t.Errorf("the environment: %+v %+v", last, last.Site)
+	}
+	if !reflect.DeepEqual(hosting.made, []string{"new-example-com new.example.com org/website release"}) {
+		t.Errorf("the site that was made: %v", hosting.made)
+	}
+	// Its repository lacks what a site needs to host subsites, so a change
+	// that adds it waits in the pipeline, as whoever added the site.
+	if forge.branch != "website host-subsites from m1" || len(forge.changes) != 1 || forge.changes[0].Path != "netlify/host.js" || string(forge.changes[0].Data) != "host" {
+		t.Errorf("committed %s: %+v", forge.branch, forge.changes)
+	}
+	if n := len(v.Items); n != 1 || v.Items[0].Title != "Host subsites" || v.Items[0].Owner != "anna" || v.Items[0].Ref != "host-subsites" {
+		t.Errorf("the change: %+v", v.Items)
+	}
+	// Until it is deployed with that, a subsite of it has to wait; the site
+	// is told apart from one that is not ours.
+	hosting.sites = map[string]HostSite{"id-new-example-com": {ID: "id-new-example-com", Name: "new-example-com", Installation: 7, Repo: "org/website"}, "plain": {ID: "plain", Name: "plain"}}
+	sites, _ := s.HostSites("acme")
+	for _, site := range sites {
+		if site.Ours != (site.ID == "id-new-example-com") {
+			t.Errorf("ours: %+v", site)
+		}
+	}
+	_, err = s.AddEnvironment("shop", Environment{Kind: EnvNetlifySubsite, Name: "Sub", Branch: "sub", Netlify: "acme", Site: "id-new-example-com", Path: "/shop"})
+	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "needs to be deployed first") {
+		t.Errorf("a subsite of a site that is not deployed: %v", err)
+	}
+
+	// The address is taken now, also for another project, and the account stays.
+	if _, err := s.AddEnvironment("shop", env); !errors.Is(err, ErrInvalid) {
+		t.Errorf("an address was given to two sites: %v", err)
+	}
+	if err := s.RemoveNetlify("acme"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("an account in use was removed: %v", err)
+	}
+
+	// Renamed, its gate and its release are renamed with it. Netlify
+	// decides its address, so that stays.
+	if _, err := s.UpdateEnvironment("website", "production", Environment{Name: " "}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("no name: %v", err)
+	}
+	if _, err := s.UpdateEnvironment("website", "local", Environment{Name: "Mine"}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("an environment every project has was changed: %v", err)
+	}
+	v, err = s.UpdateEnvironment("website", "production", Environment{Name: "Live", URL: "elsewhere.example", Branch: "other", Kind: EnvBranch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(v.Steps)
+	if e := v.Steps[n-1]; e.ID != "production" || e.Name != "Live" || e.URL != "new.example.com" || e.Branch != "release" || e.Site == nil {
+		t.Errorf("the environment: %+v", e)
+	}
+	if v.Steps[n-2].Name != "Release to Live" || v.Steps[n-3].Name != "Before release to Live" {
+		t.Errorf("the gate and the release: %q, %q", v.Steps[n-3].Name, v.Steps[n-2].Name)
+	}
+	// One that is only deployed from a branch can be seen wherever it is said to.
+	if _, err := s.AddEnvironment("shop", Environment{Kind: EnvBranch, Name: "Staging", Branch: "staging"}); err != nil {
+		t.Fatal(err)
+	}
+	v, err = s.UpdateEnvironment("shop", "staging", Environment{Name: "Staging", URL: "staging.example"})
+	if err != nil || v.Steps[len(v.Steps)-1].URL != "staging.example" {
+		t.Errorf("the address: %+v %v", v.Steps[len(v.Steps)-1], err)
 	}
 }

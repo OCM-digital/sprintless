@@ -171,7 +171,6 @@ func TestStartChange(t *testing.T) {
 		"unknown feature":             {anna("Other", "nope"), ErrNotFound},
 		"feature in another change":   {anna("Other", "f-213", "f-202"), ErrInvalid},
 		"feature that is done":        {anna("Other", "f-198"), ErrInvalid},
-		"feature assigned to another": {anna("Other", "f-182"), ErrInvalid},
 		"somebody else's machine":     {someoneElses, ErrInvalid},
 	} {
 		if _, err := s.Start("webshop", c.change); !errors.Is(err, c.want) {
@@ -181,6 +180,10 @@ func TestStartChange(t *testing.T) {
 	// A refused start took no features: f-213 is still free.
 	if _, err := s.Start("webshop", anna("Wishlist reminder", "f-213")); err != nil {
 		t.Errorf("f-213 was taken by a refused start: %v", err)
+	}
+	// A requirement that is assigned to someone else can be taken into a change.
+	if _, err := s.Start("webshop", anna("Other", "f-182")); err != nil {
+		t.Errorf("a feature assigned to another: %v", err)
 	}
 }
 
@@ -597,5 +600,70 @@ func TestOnline(t *testing.T) {
 	s.heard["anna-workstation"] = time.Now().Add(-2 * onlineFor)
 	if on := s.People()[0].Online; len(on) != 0 {
 		t.Fatalf("still online long after it was last heard from: %v", on)
+	}
+}
+
+// A requirement can be changed, and keeps the change that carries it. It can
+// be put before or after another, across epics, and stays there.
+func TestChangeAndOrderRequirements(t *testing.T) {
+	s := NewDemoStore()
+	if _, err := s.UpdateIssue("webshop", "f-201", IssueEdit{}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("no title: err = %v", err)
+	}
+	if _, err := s.UpdateIssue("webshop", "f-0", IssueEdit{NewIssue: NewIssue{Title: "x"}}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown: err = %v", err)
+	}
+	v, err := s.UpdateIssue("webshop", "f-201", IssueEdit{NewIssue: NewIssue{Title: "Pay by gift card", Body: "At checkout.", Assignees: []string{"Anna"}, Priority: "High"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	find := func(v ProjectView, id string) (Feature, []string) {
+		var found Feature
+		var beside []string
+		for _, e := range v.Epics {
+			if i := slices.IndexFunc(e.Features, func(f Feature) bool { return f.ID == id }); i >= 0 {
+				found = e.Features[i]
+				for _, f := range e.Features {
+					beside = append(beside, f.ID)
+				}
+			}
+		}
+		return found, beside
+	}
+	if f, _ := find(v, "f-201"); f.Title != "Pay by gift card" || f.Body != "At checkout." || f.Ref != "#201" || f.ItemID != "pr-214" || f.Status != "doing" || f.Priority != "High" || f.Assignee != "Anna" {
+		t.Errorf("changed to %+v", f)
+	}
+	if v, _ = s.UpdateIssue("webshop", "f-202", IssueEdit{NewIssue: NewIssue{Title: "Balance"}, Done: true}); v.ID == "" {
+		t.Fatal("closing it failed")
+	} else if f, _ := find(v, "f-202"); f.Status != "done" {
+		t.Errorf("closed, but %+v", f)
+	}
+
+	// Last in its epic to first, then after a requirement of another epic.
+	if v, err = s.MoveIssue("webshop", "f-203", "f-198", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, beside := find(v, "f-203"); !slices.Equal(beside, []string{"f-203", "f-198", "f-201", "f-202"}) {
+		t.Errorf("the epic lists %v", beside)
+	}
+	if v, err = s.MoveIssue("webshop", "f-203", "", "f-212"); err != nil {
+		t.Fatal(err)
+	}
+	moved, beside := find(v, "f-203")
+	after, _ := find(v, "f-212")
+	next, _ := find(v, "f-213")
+	if !slices.Equal(beside, []string{"f-198", "f-201", "f-202", "f-203"}) || moved.Rank != after.Rank+1 || next.Rank != moved.Rank+1 {
+		t.Errorf("the epic lists %v, and the ranks are %d, %d, %d", beside, after.Rank, moved.Rank, next.Rank)
+	}
+	// One written afterwards goes last.
+	v, _ = s.CreateIssue("webshop", NewIssue{Title: "New"})
+	if f := v.Epics[len(v.Epics)-1].Features[0]; f.Rank <= next.Rank {
+		t.Errorf("the new one has rank %d", f.Rank)
+	}
+	if _, err := s.MoveIssue("webshop", "f-203", "f-203", ""); !errors.Is(err, ErrInvalid) {
+		t.Errorf("before itself: err = %v", err)
+	}
+	if _, err := s.MoveIssue("webshop", "f-203", "f-0", ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("before an unknown one: err = %v", err)
 	}
 }

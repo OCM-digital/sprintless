@@ -145,13 +145,46 @@ main {
 /* Requirements: epics with their features */
 .epics { display: flex; flex-direction: column; gap: 12px; }
 .epic { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
-.epic-head { display: flex; align-items: baseline; gap: 10px; padding: 12px 14px; }
+.epic-head {
+  display: flex; align-items: baseline; gap: 10px; padding: 12px 14px;
+  width: 100%; border: 0; background: none; text-align: left;
+}
+.epic-head:hover { background: var(--sunken); }
+.twisty { align-self: center; width: 0; height: 0; border: 5px solid transparent; border-left-color: var(--muted); border-right-width: 0; }
+.epic-head[aria-expanded="true"] .twisty { transform: rotate(90deg); }
+/* The features hang on a line under their epic, as in a tree */
+.epic-features { margin: 0 0 8px 18px; border-left: 1px solid var(--line); }
 .epic-title { font-weight: 650; font-size: 1.05rem; }
 .epic-progress { margin-left: auto; color: var(--muted); font-size: 0.85rem; }
 .feature {
   display: grid; grid-template-columns: minmax(0, 1fr) auto 104px; gap: 12px; align-items: center;
-  padding: 9px 14px; border-top: 1px solid var(--line);
+  padding: 9px 14px 9px 22px; position: relative; cursor: pointer;
 }
+.feature::before { content: ""; position: absolute; left: 0; top: 50%; width: 14px; border-top: 1px solid var(--line); }
+.feature:hover, .board-card:hover { background: var(--sunken); }
+.feature:focus-visible, .board-card:focus-visible { outline: 2px solid var(--drop); outline-offset: -2px; }
+.feature.dragging, .board-card.dragging { opacity: 0.35; }
+/* Where what is dragged lands: above or below the one it is held over */
+.drop-before { box-shadow: 0 -2px 0 var(--drop); }
+.drop-after { box-shadow: 0 2px 0 var(--drop); }
+.requirements-head .tabs { margin-left: 0; }
+.pill.review { color: var(--review); background: var(--review-bg); }
+.dialog .pick.done-pick { display: inline-flex; margin-bottom: 12px; }
+
+/* Requirements as a board: four columns, the most pressing at the top */
+.board { display: grid; grid-template-columns: repeat(4, minmax(220px, 1fr)); gap: 12px; align-items: start; overflow-x: auto; }
+.board-column { background: var(--sunken); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; min-width: 0; }
+.board-column h2 { display: flex; align-items: baseline; gap: 8px; font-size: 0.95rem; margin: 2px 4px 10px; }
+.board-count { color: var(--muted); font-size: 0.8rem; font-weight: 400; }
+.board-cards { display: flex; flex-direction: column; gap: 8px; min-height: 60px; }
+.board-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 5px; cursor: pointer;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px;
+}
+.board-card .feature-tags { margin-top: 0; }
+.board-card-meta { display: flex; flex-wrap: wrap; gap: 2px 8px; color: var(--muted); font-size: 0.82rem; }
+.board-card-meta .item-ref { margin-left: 0; }
+.board-empty { margin: 4px; font-size: 0.85rem; }
 .feature-title { font-weight: 550; }
 .requirements-head { display: flex; align-items: baseline; gap: 12px; }
 .requirements-head .hint { flex: 1; }
@@ -591,6 +624,20 @@ code.catalog-command { font-family: var(--mono); }
 .task-title { font-weight: 600; font-size: 0.9rem; }
 .task small { grid-column: 2; margin: 0; }
 @media (max-width: 560px) { .task-columns { grid-template-columns: 1fr; } }
+/* Starting a change: a large window, with the requirements to pick from */
+.dialog:has(.change-form) { width: min(1080px, calc(100vw - 32px)); }
+.change-form .task-columns { gap: 16px; }
+.change-form .task-columns > div { display: flex; flex-direction: column; min-width: 0; }
+.change-form .task-box { height: min(380px, 42vh); overflow-y: auto; }
+.change-form .task { flex: 0 0 auto; padding: 7px 10px; }
+.change-form .chosen { flex: 1; height: auto; }
+.task-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; margin-bottom: 6px; }
+.task-head .form-label { margin: 0; }
+.change-form input[type="search"] { margin-bottom: 6px; }
+.scope { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.scope button { border: 0; background: var(--bg); color: var(--muted); font: inherit; font-size: 0.82rem; padding: 4px 12px; cursor: pointer; }
+.scope button + button { border-left: 1px solid var(--line); }
+.scope button[aria-pressed="true"] { background: var(--ink); color: var(--surface); font-weight: 600; }
 .form-note { color: var(--muted); font-size: 0.85rem; margin: 0 0 14px; }
 .form-error { color: var(--failed); font-size: 0.88rem; margin: 0 0 14px; }
 .form-buttons { display: flex; justify-content: flex-end; gap: 8px; }
@@ -667,6 +714,25 @@ main:has(> #front:not([hidden]))::before {
 .key-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .key-form input { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; min-width: 28ch; }
 .key-form button { border: 1px solid var(--line); background: none; border-radius: 8px; padding: 6px 14px; }
+.key-form input[type="number"] { min-width: 0; width: 9ch; }
+.key-form button:disabled { color: var(--muted); cursor: default; }
+/* The backups of the repositories: a row per day, with its repositories inside */
+.backup-days { margin-top: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.backup-day + .backup-day { border-top: 1px solid var(--line); }
+.backup-day summary, .backup-repo {
+  display: grid; grid-template-columns: minmax(12ch, 1fr) minmax(0, 2fr) 9ch 12ch; gap: 12px; align-items: baseline; padding: 8px 14px;
+}
+.backup-day summary { cursor: pointer; list-style: none; }
+.backup-day summary::-webkit-details-marker { display: none; }
+.backup-day summary .backup-name::before { content: "▸"; display: inline-block; width: 1.2em; color: var(--muted); }
+.backup-day[open] summary .backup-name::before { content: "▾"; }
+.backup-day summary:hover { background: var(--sunken); }
+.backup-repo { border-top: 1px solid var(--line); background: var(--bg); font-size: 0.92rem; }
+.backup-repo .backup-name { padding-left: 1.2em; }
+.backup-name { font-weight: 600; overflow-wrap: anywhere; }
+.backup-note { color: var(--muted); font-size: 0.88rem; overflow-wrap: anywhere; }
+.backup-note.failed { color: var(--failed); }
+.backup-get { justify-self: end; white-space: nowrap; }
 .key-state { color: var(--muted); margin-right: 8px; }
 .key-state.set { color: var(--passed); }
 .key-form + .key-form { margin-top: 8px; }
@@ -798,5 +864,15 @@ main:has(> #front:not([hidden]))::before {
 .page .projects-head { margin-top: 36px; }
 
 /* A new environment */
+/* Adding or changing an environment: two pages in a dialog that keeps its size */
+.dialog:has(.environment-form) { width: min(760px, calc(100vw - 32px)); }
+.environment-form { display: flex; flex-direction: column; height: min(600px, calc(100vh - 90px)); }
+.environment-form .env-page { flex: 1; min-height: 0; overflow: auto; border: 0; margin: 0 -4px; padding: 0 4px; min-width: 0; }
+.environment-form .env-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
+.environment-form .form-buttons { margin-top: 14px; }
+.environment-form input:disabled { color: var(--muted); background: var(--sunken); }
+.address-pick { display: grid !important; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 6px; align-items: center; font-weight: 400 !important; }
+.address-pick b { font-size: 1.1rem; }
+.card-edit { font-size: 0.8rem; }
 .environment-form .choice { margin-bottom: 14px; }
 .environment-form .task-columns { margin-bottom: 0; }

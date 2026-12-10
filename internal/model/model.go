@@ -117,6 +117,8 @@ type Step struct {
 	Branch string `json:"branch,omitempty"`
 	// Environments: what one that is a subsite on Netlify remembers.
 	Subsite *Subsite `json:"subsite,omitempty"`
+	// Environments: what one that is a site of its own on Netlify remembers.
+	Site *HostedSite `json:"site,omitempty"`
 	Builds  bool     `json:"builds,omitempty"` // actions: makes a build and gives it the next version
 	Merges  bool     `json:"merges,omitempty"` // actions: merges the pull request on GitHub
 }
@@ -234,6 +236,10 @@ type Feature struct {
 	Labels    []Label  `json:"labels,omitempty"`
 	Type      string   `json:"type,omitempty"`     // the organization's issue type, such as Bug
 	Priority  string   `json:"priority,omitempty"` // the organization's issue field Priority
+	Body      string   `json:"body,omitempty"`     // what is written under the title
+	// Its place among the project's requirements, the most pressing first.
+	// The order is something only Sprintless knows. 0 is not placed yet.
+	Rank int `json:"rank,omitempty"`
 }
 
 // AssignedTo reports whether the feature is one of the person's.
@@ -308,6 +314,8 @@ type Forge interface {
 	IssueOptions(name string) (IssueOptions, error)
 	// CreateIssue makes an issue in a repository and returns it.
 	CreateIssue(name string, issue NewIssue) (Feature, error)
+	// UpdateIssue changes an issue in a repository and returns it.
+	UpdateIssue(name string, number int, edit IssueEdit) (Feature, error)
 }
 
 // File is a file in a repository at one commit. Two files hold the same when
@@ -741,6 +749,7 @@ type Store struct {
 	// The key AI reviews and agents are paid with. Only an administrator
 	// sets it, and it is never shown again.
 	anthropicKey string
+	backupDays   int // how many days backups of the repositories are kept; 0 is not set
 	// Hosting is Netlify, when the projects are real repositories.
 	Hosting Hosting
 	// The accounts on Netlify an administrator has added, with their tokens.
@@ -825,6 +834,26 @@ func (s *Store) SetAnthropicKey(key string) {
 	defer s.mu.Unlock()
 	s.anthropicKey = strings.TrimSpace(key)
 	s.save()
+}
+
+// BackupDays returns how many days the backups of the repositories are kept,
+// or 0 when nobody has said.
+func (s *Store) BackupDays() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.backupDays
+}
+
+// SetBackupDays says how many days the backups are kept.
+func (s *Store) SetBackupDays(days int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if days < 1 || days > 3650 {
+		return fmt.Errorf("Backups are kept for at least one day, and at most ten years: %w", ErrInvalid)
+	}
+	s.backupDays = days
+	s.save()
+	return nil
 }
 
 // SignIn records that the person has signed in and returns them. The first
@@ -1035,8 +1064,6 @@ func (s *Store) Start(projectID string, c Change) (ProjectView, error) {
 			return ProjectView{}, fmt.Errorf("feature %q: %w", id, ErrNotFound)
 		case f.ItemID != "" || f.Status == "done":
 			return ProjectView{}, fmt.Errorf("%s %q is already done or part of another change: %w", f.Ref, f.Title, ErrInvalid)
-		case !f.AssignedTo(c.Owner):
-			return ProjectView{}, fmt.Errorf("%s %q is not assigned to %s: %w", f.Ref, f.Title, c.Owner, ErrInvalid)
 		}
 		features = append(features, f)
 	}
@@ -1083,6 +1110,26 @@ func (s *Store) Checkout(projectID, machine, itemID string) (ProjectView, error)
 	}
 	p.checkOut(machine, itemID)
 	return p.view(), nil
+}
+
+// Features returns the requirements of a project with the given ids, in the
+// order they are asked for.
+func (s *Store) Features(projectID string, ids []string) ([]Feature, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.project(projectID)
+	if err != nil {
+		return nil, err
+	}
+	var out []Feature
+	for _, id := range ids {
+		f := p.feature(id)
+		if f == nil {
+			return nil, fmt.Errorf("requirement %q: %w", id, ErrNotFound)
+		}
+		out = append(out, *f)
+	}
+	return out, nil
 }
 
 func (p *Project) feature(id string) *Feature {
