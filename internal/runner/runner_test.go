@@ -34,6 +34,8 @@ func (r repo) BranchHead(name, branch string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+func (r repo) MainBranch(name string) string { return "main" }
+
 func (r repo) GitRemote(name string) (string, []string, error) { return r.dir, nil, nil }
 
 // store has a project whose gate before merge runs e2e on runner, and a
@@ -115,6 +117,41 @@ func TestOnServer(t *testing.T) {
 	// Passed, it is let through the gate and merged.
 	if items := s.Projects()[0].Items; len(items) != 1 || items[0].Commit != "c1" {
 		t.Fatalf("after a fix: %+v", items)
+	}
+}
+
+// What is merged is tested as the commit it was merged as, whatever the
+// main branch has got since.
+func TestMergedIsTestedAsItsCommit(t *testing.T) {
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("make is not here")
+	}
+	origin := t.TempDir()
+	git(t, origin, "init", "--quiet", "--initial-branch", "main")
+	commit := func(says string) string {
+		if err := os.WriteFile(filepath.Join(origin, "Makefile"), []byte("test-e2e:\n\t@echo "+says+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git(t, origin, "add", "Makefile")
+		git(t, origin, "commit", "--quiet", "-m", says)
+		head, _ := repo{origin}.BranchHead("shop", "main")
+		return head
+	}
+	merged := commit("merged")
+	commit("later")
+	r := &Runner{Source: repo{origin}, Dir: t.TempDir()}
+	job := model.Job{Project: "shop", Name: "e2e", Commit: merged}
+	if head := r.head(job, serverName); head != merged {
+		t.Fatalf("what is tested: %s, want %s", head, merged)
+	}
+	res := r.test(context.Background(), job, merged)
+	if res.Status != model.StatusPassed || res.Commit != merged || !strings.Contains(res.Log, "merged") || strings.Contains(res.Log, "later") {
+		t.Errorf("the test of what was merged: %+v", res)
+	}
+	// Run already on that commit, it is not run again.
+	job.Result = res
+	if head := r.head(job, serverName); head != "" {
+		t.Errorf("run again: %s", head)
 	}
 }
 

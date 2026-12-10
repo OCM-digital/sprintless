@@ -21,6 +21,8 @@ import (
 // Source is where the server fetches a change from: GitHub.
 type Source interface {
 	BranchHead(name, branch string) (string, error)
+	// MainBranch returns the name of a repository's main branch.
+	MainBranch(name string) string
 	GitRemote(name string) (address string, env []string, err error)
 }
 
@@ -89,7 +91,12 @@ func (r *Runner) report(j model.Job, res model.Result) {
 
 // head is the commit a test is run on, or "" when it has run on it already.
 func (r *Runner) head(j model.Job, machine string) string {
-	head, err := r.Source.BranchHead(j.Project, j.Branch)
+	head, err := j.Commit, error(nil)
+	// What is merged is the commit it was merged as; a change that is not
+	// is where its branch is now.
+	if head == "" {
+		head, err = r.Source.BranchHead(j.Project, j.Branch)
+	}
 	if err != nil || head == "" {
 		why := fmt.Sprintf("The branch %s is not on GitHub, so there is nothing to test. The sprintless tool pushes it with the change's first commit", j.Branch)
 		if err != nil && !errors.Is(err, model.ErrNotFound) {
@@ -156,11 +163,19 @@ func (r *Runner) test(ctx context.Context, j model.Job, head string) model.Resul
 	// installed, which saves it doing all of that again.
 	// The branch is fetched rather than the commit, which not every host
 	// hands out by itself; if it has moved on since, the newer commit is tested.
-	for _, args := range [][]string{
+	steps := [][]string{
 		{"fetch", "--quiet", "--depth", "1", address, "refs/heads/" + j.Branch},
 		{"checkout", "--quiet", "--force", "--detach", "FETCH_HEAD"},
-		{"clean", "-ffdxq", "-e", "node_modules"},
-	} {
+	}
+	if j.Commit != "" {
+		// What is merged is tested as the commit it became. A host that
+		// does not hand out a commit by itself gives it with the main branch.
+		steps[1] = []string{"checkout", "--quiet", "--force", "--detach", j.Commit}
+		if steps[0] = []string{"fetch", "--quiet", "--depth", "1", address, j.Commit}; git(steps[0]...) != nil {
+			steps[0] = []string{"fetch", "--quiet", "--depth", "200", address, "refs/heads/" + r.Source.MainBranch(j.Project)}
+		}
+	}
+	for _, args := range append(steps, []string{"clean", "-ffdxq", "-e", "node_modules"}) {
 		if err := git(args...); err != nil {
 			return fail("Could not fetch the change", err)
 		}
@@ -206,6 +221,11 @@ func (r *Runner) OnGitHub(ctx context.Context) {
 		// The run is found again by a key made of the change, the test and
 		// the commit, so a restarted server does not start it twice.
 		key := fmt.Sprintf("%s/%s/%s", j.Item, j.Requirement, head[:min(12, len(head))])
+		// GitHub runs a workflow on a branch. What is merged is on the main
+		// branch, and its own branch may be gone.
+		if j.Commit != "" {
+			j.Branch = r.Source.MainBranch(j.Project)
+		}
 		run, found, err := r.Actions.TestRun(j.Project, j.Branch, key)
 		switch {
 		case err != nil:

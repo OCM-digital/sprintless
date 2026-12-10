@@ -10,11 +10,14 @@ import (
 // Job is a test a change waits for on a runner that is not a developer's
 // machine: the Sprintless server, or GitHub.
 type Job struct {
-	Project     string // the repository's name
-	Repo        string // owner/name
-	Item        string
-	Title       string
-	Branch      string
+	Project string // the repository's name
+	Repo    string // owner/name
+	Item    string
+	Title   string
+	Branch  string
+	// The commit on the main branch a change was merged as, once it is. From
+	// then on that commit is what is tested, not the branch.
+	Commit      string
 	Requirement string
 	Name        string // the test, as in make test-<name>
 	Catalog     string // the test Sprintless comes with, if it is one
@@ -30,8 +33,9 @@ func (s *Store) Jobs(runner string) []Job {
 	for _, p := range s.projects {
 		for _, it := range p.Items {
 			g := p.gate(it.Gate)
-			// A change that is merged has no branch to test any more.
-			if g == nil || g.Local || it.Branch == "" || it.Commit != "" {
+			// What is merged is tested as the commit it became on the main
+			// branch; before that, a change is tested on its branch.
+			if g == nil || g.Local || it.Branch == "" && it.Commit == "" {
 				continue
 			}
 			for _, r := range g.Requirements {
@@ -39,7 +43,7 @@ func (s *Store) Jobs(runner string) []Job {
 					continue
 				}
 				out = append(out, Job{
-					Project: p.ID, Repo: p.Repo, Item: it.ID, Title: it.Title, Branch: it.Branch,
+					Project: p.ID, Repo: p.Repo, Item: it.ID, Title: it.Title, Branch: it.Branch, Commit: it.Commit,
 					Requirement: r.ID, Name: r.Name, Catalog: r.Catalog, Result: it.Results[r.ID],
 				})
 			}

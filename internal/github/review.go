@@ -42,6 +42,9 @@ func (c *Client) text(path, accept string) (string, error) {
 }
 
 // BranchHead returns the commit a branch is at.
+// MainBranch returns the name of a repository's main branch.
+func (c *Client) MainBranch(name string) string { return c.branch(name) }
+
 func (c *Client) BranchHead(name, branch string) (string, error) {
 	head, err := c.head(name, branch)
 	return head, noBranch(branch, err)

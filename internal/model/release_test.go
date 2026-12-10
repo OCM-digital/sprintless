@@ -32,7 +32,7 @@ func TestFromZeroByDefault(t *testing.T) {
 func TestReleaseMain(t *testing.T) {
 	forge := &fakeForge{heads: map[string]string{"webshop": "abc1234def"}}
 	s := &Store{Forge: forge}
-	s.Apply([]string{"anna"}, []Repository{{Name: "webshop"}}, []Snapshot{{ID: "webshop", Name: "webshop", Repo: "org/webshop", Members: []string{"anna"}, Commands: []string{"setup", "up", "package"}}})
+	s.Apply([]string{"anna"}, []Repository{{Name: "webshop"}}, []Snapshot{{ID: "webshop", Name: "webshop", Repo: "org/webshop", Members: []string{"anna"}, Suites: []string{"smoke"}, Commands: []string{"setup", "up", "package"}}})
 
 	// With nowhere to release to, there is nothing to do.
 	if _, err := s.ReleaseMain("webshop", "anna"); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "no environment behind the merge") {
@@ -58,6 +58,9 @@ func TestReleaseMain(t *testing.T) {
 	if _, err = s.Move("webshop", v.Unassigned[len(v.Unassigned)-1].ID, gate, RunnerSprintless); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = s.Move("webshop", "smoke", gate, RunnerSprintless); err != nil {
+		t.Fatal(err)
+	}
 	forge.moved = nil
 	v, err = s.ReleaseMain("webshop", "anna")
 	if err != nil {
@@ -71,8 +74,17 @@ func TestReleaseMain(t *testing.T) {
 	if _, err := s.ReleaseMain("webshop", "anna"); !errors.Is(err, ErrInvalid) {
 		t.Errorf("sent twice: %v", err)
 	}
+	// The test of the gate is run for it, on the commit it is.
+	jobs := s.Jobs(RunnerSprintless)
+	if len(jobs) != 1 || jobs[0].Item != it.ID || jobs[0].Commit != "abc1234def" || jobs[0].Name != "smoke" {
+		t.Fatalf("what the server is to test: %+v", jobs)
+	}
+	if _, err = s.Report("webshop", it.ID, "smoke", Result{Status: StatusPassed, Commit: "abc1234def"}); err != nil {
+		t.Fatal(err)
+	}
 	// Approved, it is released: the environment's branch is moved to it.
-	if v, err = s.Approve("webshop", it.ID, it.Checks[0].RequirementID, "anna"); err != nil {
+	approval := it.Checks[len(it.Checks)-1].RequirementID
+	if v, err = s.Approve("webshop", it.ID, approval, "anna"); err != nil {
 		t.Fatal(err)
 	}
 	if len(forge.moved) != 1 || !strings.Contains(forge.moved[0], "production") || !strings.Contains(forge.moved[0], "abc1234def") {
