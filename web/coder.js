@@ -276,7 +276,7 @@ async function reloadFile(f, force) {
   if (!force && (f.dirty || f.saving || f.conflict)) return;
   let got;
   try {
-    got = await api("GET", coderAt(`/file?path=${encodeURIComponent(f.path)}`));
+    got = await api("GET", coderAt(`/file?path=${encodeURIComponent(f.path)}`), undefined, false);
   } catch {
     return;
   }
@@ -648,7 +648,7 @@ function drawSide() {
             // Everything typed is in the folder before it is committed.
             await Promise.all(coder.files.filter((f) => f.dirty).map((f) => saveFile(f, true)));
             try {
-              await api("POST", coderAt("/commit"), { message: message.value.trim() });
+              await api("POST", coderAt("/commit"), { message: message.value.trim() }, "Committing…");
               coder.message = "";
               toast("Committed. The sprintless tool pushes it and runs the checks.");
             } catch (err) {
@@ -832,7 +832,7 @@ function listen(key) {
 async function loadPreview() {
   const key = coder.key;
   try {
-    const got = await api("GET", coderAt("/preview"));
+    const got = await api("GET", coderAt("/preview"), undefined, false);
     if (coder.key !== key) return;
     coder.preview = got;
   } catch (err) {
@@ -1064,7 +1064,7 @@ function drawChat() {
 async function sendChat() {
   const { chatForm } = coder.el;
   if (coder.chat.running) {
-    return api("POST", coderAt("/chat/stop")).catch((err) => toast(err.message));
+    return api("POST", coderAt("/chat/stop"), undefined, false).catch((err) => toast(err.message));
   }
   const field = chatForm.elements.text;
   const text = field.value.trim();
@@ -1073,7 +1073,7 @@ async function sendChat() {
   // Claude reads the folder, so what was typed is written first.
   await Promise.all(coder.files.filter((f) => f.dirty).map((f) => saveFile(f, true)));
   try {
-    await api("POST", coderAt("/chat"), { engine: using.id, text });
+    await api("POST", coderAt("/chat"), { engine: using.id, text }, false);
     field.value = "";
   } catch (err) {
     toast(err.message);
@@ -1083,7 +1083,8 @@ async function sendChat() {
 // ---- An environment on the Sprintless server ----
 
 async function serverEnvironment(method) {
-  const got = await api(method, `/api/server-environment${asPerson()}`);
+  // Asked now and then while the environment starts: only a click shows the loader.
+  const got = await api(method, `/api/server-environment${asPerson()}`, undefined, method !== "GET" && "Working on it…");
   if (got.people) state.people = got.people;
   coder.box = got;
   return got;

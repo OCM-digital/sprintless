@@ -1207,3 +1207,22 @@ body.in-coder main { padding-bottom: 12px; overflow: hidden; }
 body.coder-solo .top, body.coder-solo #project-head, body.coder-solo .coder-bar { display: none; }
 body.coder-solo main { padding: 0; }
 body.coder-solo .coder { border: 0; border-radius: 0; }
+
+/* Waiting for the server: the S sprints round a track */
+.loading { border: 0; outline: 0; padding: 26px 34px 20px; border-radius: 16px; background: var(--surface); color: var(--ink); text-align: center; box-shadow: 0 20px 60px rgb(0 0 0 / 0.3); }
+.loading::backdrop { background: rgb(0 0 0 / 0.45); }
+.loading p { margin: 14px 0 0; font-weight: 600; }
+.lap { position: relative; width: 200px; height: 110px; margin: 0 auto; }
+.lap svg { position: absolute; inset: 0; width: 200px; height: 110px; overflow: visible; }
+.lap-track { fill: none; stroke: #d9623f; stroke-width: 22; opacity: 0.22; }
+.lap-lane { fill: none; stroke: #d9623f; stroke-width: 1.5; stroke-dasharray: 5 6; opacity: 0.7; }
+.lap-runner {
+  position: absolute; left: 0; top: 0; width: 34px; height: auto;
+  offset-rotate: 0deg; offset-anchor: center;
+  animation: lap 1.5s linear infinite;
+  filter: drop-shadow(0 2px 3px rgb(0 0 0 / 0.25));
+}
+@keyframes lap { from { offset-distance: 0%; } to { offset-distance: 100%; } }
+@media (prefers-reduced-motion: reduce) {
+  .lap-runner { animation: lamp-pulse 1s ease-in-out infinite alternate; offset-distance: 12%; }
+}

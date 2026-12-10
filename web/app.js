@@ -157,13 +157,25 @@ function named(data) {
   for (const i of Array.isArray(data.items) ? data.items : []) i.problem = words(i.problem);
 }
 
-async function api(method, path, body) {
-  const res = await fetch(path, {
-    method,
-    headers: body ? { "Content-Type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = await res.json().catch(() => ({}));
+// api asks the server one thing. When the answer takes more than a moment,
+// the loader covers the page until it is here, saying what is waited for:
+// wait is that text. Something asked in the background, which nobody
+// clicked for, passes false and never shows it.
+async function api(method, path, body, wait = method === "GET" ? "Fetching…" : "Working on it…") {
+  let done;
+  const slow = wait && setTimeout(() => (done = loading(wait)), 400);
+  let res, data;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: body ? { "Content-Type": "application/json" } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    data = await res.json().catch(() => ({}));
+  } finally {
+    clearTimeout(slow);
+    done?.();
+  }
   // Signed out since the page was opened, here or by the server.
   if (res.status === 401) showSignIn();
   if (!res.ok) throw new Error(words(data.error) || `The server answered ${res.status}`);
@@ -2416,7 +2428,7 @@ function openAddProject() {
   const dialog = document.getElementById("dialog");
   // The repositories are asked for right away and waited for when adding starts.
   let repos, templates;
-  const asked = can.add() ? api("GET", "/api/repositories") : null;
+  const asked = can.add() ? api("GET", "/api/repositories", undefined, false) : null;
   asked?.catch(() => {});
   const org = state.me.org ?? "the organization";
   // What has been answered so far; going back keeps it.
@@ -2766,7 +2778,7 @@ async function renderAdministration() {
   if (backups.running) {
     backupTimer = setTimeout(async () => {
       try {
-        backups = await api("GET", "/api/backups");
+        backups = await api("GET", "/api/backups", undefined, false);
       } catch {
         return;
       }
@@ -3004,15 +3016,64 @@ makeDropTarget(
 
 // ---- The template has moved on ----
 
+// The oval the Sprintless S runs round while something takes its time.
+const LAP = "M55 15 H145 A40 40 0 0 1 145 95 H55 A40 40 0 0 1 55 15 Z";
+
+// loading covers the page with the S sprinting round a track, and says what
+// is being waited for. It returns what takes it away again. Several things
+// can be waited for at once: there is one loader, saying the latest, until
+// the last of them is done. api shows it by itself for an answer that is slow.
+const waits = [];
+let loader = null;
+function loading(message) {
+  const wait = { message };
+  waits.push(wait);
+  if (!loader) {
+    const ns = "http://www.w3.org/2000/svg";
+    const track = document.createElementNS(ns, "svg");
+    track.setAttribute("viewBox", "0 0 200 110");
+    track.setAttribute("aria-hidden", "true");
+    for (const cls of ["lap-track", "lap-lane"]) {
+      const path = document.createElementNS(ns, "path");
+      path.setAttribute("d", LAP);
+      path.setAttribute("class", cls);
+      track.append(path);
+    }
+    loader = h(
+      "dialog",
+      { class: "loading" },
+      h("div", { class: "lap" }, track, h("img", { class: "lap-runner", src: "/mark.png", alt: "", style: `offset-path: path("${LAP}")` })),
+      h("p", { role: "status" })
+    );
+    // Nothing behind it can be clicked, and Escape does not take it away.
+    loader.addEventListener("cancel", (e) => e.preventDefault());
+    document.body.append(loader);
+    loader.showModal();
+  }
+  loader.querySelector("p").textContent = message;
+  return () => {
+    const at = waits.indexOf(wait);
+    if (at < 0) return;
+    waits.splice(at, 1);
+    if (waits.length) return void (loader.querySelector("p").textContent = waits.at(-1).message);
+    loader.remove();
+    loader = null;
+  };
+}
+
 // openTemplateUpdate shows what the template a project was started from has
 // changed since, and starts a change that brings it over.
 async function openTemplateUpdate(p) {
   const dialog = document.getElementById("dialog");
   let update;
+  // Three whole repositories are compared on GitHub, which takes a while.
+  let done = loading("Comparing the project with its template…");
   try {
-    update = await api("GET", `/api/projects/${p.id}/template-update`);
+    update = await api("GET", `/api/projects/${p.id}/template-update`, undefined, false);
   } catch (err) {
     return toast(err.message);
+  } finally {
+    done();
   }
   const WHAT = { added: "Added", changed: "Changed", removed: "Removed" };
   const STATE = {
@@ -3030,8 +3091,9 @@ async function openTemplateUpdate(p) {
       onsubmit: async (e) => {
         e.preventDefault();
         submit.disabled = true;
+        done = loading(count("take") ? "Starting a change with the updates…" : "Marking the project as up to date…");
         try {
-          const updated = await api("POST", `/api/projects/${p.id}/template-update`, { owner: state.user });
+          const updated = await api("POST", `/api/projects/${p.id}/template-update`, { owner: state.user }, false);
           state.projects = state.projects.map((x) => (x.id === updated.id ? updated : x));
           dialog.close();
           render();
@@ -3040,6 +3102,8 @@ async function openTemplateUpdate(p) {
           error.textContent = err.message;
           error.hidden = false;
           submit.disabled = false;
+        } finally {
+          done();
         }
       },
     },
@@ -4054,7 +4118,7 @@ async function openChange(id) {
   // The runs that are kept of it, the newest of each check first.
   const latest = new Map();
   try {
-    for (const run of await api("GET", `/api/projects/${projectId}/items/${encodeURIComponent(id)}/runs`)) {
+    for (const run of await api("GET", `/api/projects/${projectId}/items/${encodeURIComponent(id)}/runs`, undefined, false)) {
       if (!latest.has(run.requirementId)) latest.set(run.requirementId, run);
     }
   } catch (err) {
@@ -4349,7 +4413,7 @@ setInterval(async () => {
   const busy = () => state.drag || document.hidden || document.getElementById("dialog").open;
   if (busy() || !state.me.name && state.me.login) return;
   try {
-    const [projects, people] = await Promise.all([api("GET", "/api/projects"), api("GET", "/api/people")]);
+    const [projects, people] = await Promise.all([api("GET", "/api/projects", undefined, false), api("GET", "/api/people", undefined, false)]);
     if (busy() || JSON.stringify([projects, people]) === JSON.stringify([state.projects, state.people])) return;
     [state.projects, state.people] = [projects, people];
     render();
