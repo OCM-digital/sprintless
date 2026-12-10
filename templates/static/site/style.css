@@ -1,0 +1,9 @@
+body { font-family: system-ui, sans-serif; margin: 0; background: #f4f2ed; color: #1a1b1d; }
+a { color: inherit; }
+
+/* The page a new project starts with */
+.new { min-height: 100vh; display: grid; place-items: center; padding: 2rem; text-align: center; box-sizing: border-box; }
+.new .logo { display: flex; align-items: center; justify-content: center; gap: 0.9rem; }
+.new .tagline { margin: 0.9rem 0 0; color: #6b6f75; font-size: 1.1rem; }
+.new h1 { margin: 3rem 0 0; font-size: 1.6rem; font-weight: 600; }
+.new h1:first-child { margin-top: 0; }

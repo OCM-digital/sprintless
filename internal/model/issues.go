@@ -32,6 +32,13 @@ type NewIssue struct {
 	Labels    []string `json:"labels"`
 	Type      string   `json:"type"`
 	Priority  string   `json:"priority"`
+	// Epic is the epic it is written under, as the epic's ID. Empty is none.
+	Epic string `json:"epic"`
+	// AsEpic makes it an epic itself: an issue that requirements are written under.
+	AsEpic bool `json:"asEpic"`
+	// Parent is the number of the issue that is the epic it goes under, for
+	// GitHub, where it becomes a sub-issue of that issue.
+	Parent int `json:"-"`
 	// By is who wrote it. On GitHub the issue is made by the server, so the
 	// issue says who asked for it.
 	By string `json:"-"`
@@ -93,8 +100,9 @@ func (s *Store) IssueOptions(projectID string) (IssueOptions, error) {
 }
 
 // CreateIssue writes a requirement: an issue in the project's repository.
-// Anyone with access to the project can. It is shown right away, among the
-// ones that are not part of an epic.
+// Anyone with access to the project can. It is shown right away: under the
+// epic it was written under, as an epic of its own, or among the ones that
+// are not part of an epic.
 func (s *Store) CreateIssue(projectID string, n NewIssue) (ProjectView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -107,6 +115,14 @@ func (s *Store) CreateIssue(projectID string, n NewIssue) (ProjectView, error) {
 	if n.Title == "" {
 		return ProjectView{}, fmt.Errorf("A requirement needs a title: %w", ErrInvalid)
 	}
+	under := -1
+	if n.Epic != "" && !n.AsEpic {
+		under = slices.IndexFunc(p.Epics, func(e Epic) bool { return e.ID == n.Epic && e.ID != LooseEpic })
+		if under < 0 {
+			return ProjectView{}, fmt.Errorf("epic %q: %w", n.Epic, ErrNotFound)
+		}
+		n.Parent, _ = strconv.Atoi(strings.TrimPrefix(p.Epics[under].Ref, "#"))
+	}
 	var f Feature
 	if s.Forge != nil {
 		if f, err = s.Forge.CreateIssue(p.ID, n); err != nil {
@@ -116,6 +132,19 @@ func (s *Store) CreateIssue(projectID string, n NewIssue) (ProjectView, error) {
 		f = p.demoIssue(n)
 	}
 	defer s.save()
+	if under >= 0 {
+		p.Epics[under].Features = append(p.Epics[under].Features, f)
+		p.prioritize(p.ranked())
+		return p.view(), nil
+	}
+	if n.AsEpic {
+		// GitHub only knows an issue as an epic once it has sub-issues, so
+		// until then Sprintless remembers that this one is.
+		p.EpicRefs = append(p.EpicRefs, f.Ref)
+		p.Epics = append(p.Epics, Epic{ID: "e-" + strings.TrimPrefix(f.Ref, "#"), Title: f.Title, Ref: f.Ref, Features: []Feature{}})
+		p.orderEpics()
+		return p.view(), nil
+	}
 	i := slices.IndexFunc(p.Epics, func(e Epic) bool { return e.ID == LooseEpic })
 	if i < 0 {
 		p.Epics = append(p.Epics, Epic{ID: LooseEpic, Title: "Not part of an epic"})
@@ -242,6 +271,43 @@ func (p *Project) prioritize(order []*Feature) {
 	for e := range p.Epics {
 		slices.SortStableFunc(p.Epics[e].Features, func(a, b Feature) int { return byRank(a.Rank, b.Rank) })
 	}
+}
+
+// orderEpics puts the epics by their number, with what is part of none last.
+func (p *Project) orderEpics() {
+	number := func(e Epic) int {
+		if e.ID == LooseEpic {
+			return 1 << 30
+		}
+		n, _ := strconv.Atoi(strings.TrimPrefix(e.Ref, "#"))
+		return n
+	}
+	slices.SortStableFunc(p.Epics, func(a, b Epic) int { return number(a) - number(b) })
+}
+
+// keepEpics makes the issues that were written as epics in Sprintless epics
+// again after GitHub has been read: there, one without sub-issues is an issue
+// like any other. One that has got sub-issues, or is gone, is let go of.
+func (p *Project) keepEpics() {
+	kept := p.EpicRefs[:0]
+	for _, ref := range p.EpicRefs {
+		for e := range p.Epics {
+			if p.Epics[e].ID != LooseEpic {
+				continue
+			}
+			at := slices.IndexFunc(p.Epics[e].Features, func(f Feature) bool { return f.Ref == ref })
+			if at < 0 {
+				continue
+			}
+			f := p.Epics[e].Features[at]
+			p.Epics[e].Features = slices.Delete(p.Epics[e].Features, at, at+1)
+			p.Epics = append(p.Epics, Epic{ID: "e-" + strings.TrimPrefix(ref, "#"), Title: f.Title, Ref: ref, Features: []Feature{}})
+			kept = append(kept, ref)
+		}
+	}
+	p.EpicRefs = kept
+	p.Epics = slices.DeleteFunc(p.Epics, func(e Epic) bool { return e.ID == LooseEpic && len(e.Features) == 0 })
+	p.orderEpics()
 }
 
 // demoIssue is the issue a made-up project gets: the next number after the

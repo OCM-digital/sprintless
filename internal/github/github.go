@@ -156,6 +156,7 @@ func missing(err error) bool {
 }
 
 type issue struct {
+	ID        int64  `json:"id"`
 	Number    int    `json:"number"`
 	Title     string `json:"title"`
 	Body      string `json:"body"`
@@ -320,6 +321,9 @@ func (c *Client) IssueOptions(name string) (model.IssueOptions, error) {
 // CreateIssue makes an issue in a repository and returns it as GitHub has it.
 func (c *Client) CreateIssue(name string, n model.NewIssue) (model.Feature, error) {
 	base := "/repos/" + c.Org + "/" + url.PathEscape(name)
+	if c.Gitea && n.Parent > 0 {
+		return model.Feature{}, fmt.Errorf("Gitea has no sub-issues, so a requirement cannot be written under an epic here: %w", model.ErrInvalid)
+	}
 	text := n.Body
 	if n.By != "" {
 		// The server makes the issue, so the issue says who asked for it.
@@ -358,6 +362,12 @@ func (c *Client) CreateIssue(name string, n model.NewIssue) (model.Feature, erro
 			return model.Feature{}, fmt.Errorf("%w. Writing an issue takes the repository permission Issues, read and write", err)
 		}
 		return model.Feature{}, err
+	}
+	if n.Parent > 0 {
+		// Under an epic it is a sub-issue of the issue that is the epic.
+		if err := c.call("POST", fmt.Sprintf("%s/issues/%d/sub_issues", base, n.Parent), map[string]any{"sub_issue_id": made.ID}, nil); err != nil {
+			return model.Feature{}, fmt.Errorf("the issue #%d was written, but it was not put under #%d: %w", made.Number, n.Parent, err)
+		}
 	}
 	return made.feature(), nil
 }
@@ -875,20 +885,18 @@ func (c *Client) StartedFrom(name string) (template, commit string, err error) {
 	return repo.Template.Name, then[0].SHA, nil
 }
 
-// StartTemplate puts a template in an organization that has none made for
-// Sprintless, so there is always something to start a project from. It
-// reports whether it did. An organization that looks after templates of its
-// own is left as it is.
+// StartTemplate puts a template that comes with Sprintless in an
+// organization that has no repository of its name, so there is always
+// something to start a project from. It reports whether it did. A repository
+// of that name is left as it is, whatever it is: an organization that does
+// not want the template keeps the repository and takes the topic off it.
 func (c *Client) StartTemplate(name, about string, files fs.FS) (bool, error) {
 	_, repos, err := c.List()
 	if err != nil {
 		return false, err
 	}
-	if slices.ContainsFunc(repos, func(r model.Repository) bool { return r.Template && r.Sprintless }) {
-		return false, nil
-	}
 	if slices.ContainsFunc(repos, func(r model.Repository) bool { return r.Name == name }) {
-		return false, fmt.Errorf("there is already a repository called %s, and it is not a template with the topic %s. Give it that topic if projects are to be started from it, or remove it and start Sprintless again to have it made anew", name, model.TemplateTopic)
+		return false, nil
 	}
 	return true, c.CreateTemplate(name, about, files)
 }

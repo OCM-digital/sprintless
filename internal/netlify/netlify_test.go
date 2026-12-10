@@ -171,7 +171,9 @@ func TestStandaloneEdgeFunction(t *testing.T) {
 	if strings.Contains(alone, "npm install") || strings.Contains(alone, `from "@netlify/blobs"`) || !strings.Contains(alone, `from "https://esm.sh/@netlify/blobs"`) || !strings.Contains(alone, "Sprintless put this file here") {
 		t.Errorf("the edge function for a repository:\n%s", alone)
 	}
-	if in, err := fs.ReadFile(templates.Files(), EdgeFunctionPath); err != nil || string(in) != alone {
-		t.Errorf("the template has another edge function than the one Sprintless adds: %v", err)
+	for _, tmpl := range templates.All {
+		if in, err := fs.ReadFile(tmpl.Files(), EdgeFunctionPath); err != nil || string(in) != alone {
+			t.Errorf("the template %s has another edge function than the one Sprintless adds: %v", tmpl.Name, err)
+		}
 	}
 }

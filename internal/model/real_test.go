@@ -251,6 +251,17 @@ func TestAddProject(t *testing.T) {
 		t.Fatalf("readme = %q, asked for %v; want it read once", templates[0].Readme, forge.read)
 	}
 
+	// When only templates made for Sprintless may be used, the others are
+	// neither offered nor taken.
+	s.SetSprintlessTemplatesOnly(true)
+	if _, templates := s.Repositories(); len(templates) != 0 {
+		t.Fatalf("templates offered: %v, want none: starter is not made for Sprintless", templates)
+	}
+	if _, err := s.AddProject("portal", "starter"); !errors.Is(err, ErrInvalid) || len(forge.created) != 0 {
+		t.Fatalf("a project from a template not made for Sprintless: %v, created %v", err, forge.created)
+	}
+	s.SetSprintlessTemplatesOnly(false)
+
 	v, err := s.AddProject("intranet", "")
 	if err != nil || len(v.Missing) != 4 {
 		t.Fatalf("add intranet: %v, missing %v", err, v.Missing)
@@ -512,8 +523,31 @@ func TestWriteRequirementOnGitHub(t *testing.T) {
 	if f := v.Epics[0].Features; v.Epics[0].ID != LooseEpic || len(f) != 1 || f[0].Ref != "#9" || f[0].Priority != "High" {
 		t.Errorf("epics = %+v", v.Epics)
 	}
+	// An epic is an issue too. It stays an epic when GitHub is read again,
+	// though GitHub lists it as an issue like any other until it has sub-issues.
+	if v, err = s.CreateIssue("webshop", NewIssue{Title: "Deliveries", AsEpic: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Epics) != 2 || v.Epics[0].Ref != "#9" || v.Epics[0].Title != "Deliveries" || len(v.Epics[0].Features) != 0 || v.Epics[1].ID != LooseEpic {
+		t.Fatalf("epics after one was written = %+v", v.Epics)
+	}
+	loose := Epic{ID: LooseEpic, Title: "Not part of an epic", Features: []Feature{{ID: "f-8", Title: "Track a parcel", Ref: "#8"}, {ID: "f-9", Title: "Deliveries", Ref: "#9"}}}
+	s.Apply([]string{"anna"}, []Repository{{Name: "webshop"}}, []Snapshot{{ID: "webshop", Name: "Webshop", Repo: "org/webshop", Members: []string{"anna"}, Epics: []Epic{loose}}})
+	if v = s.Projects()[0]; len(v.Epics) != 2 || v.Epics[0].ID != "e-9" || len(v.Epics[1].Features) != 1 {
+		t.Fatalf("epics after GitHub was read = %+v", v.Epics)
+	}
+	// A requirement written under it is a sub-issue of the epic's issue.
+	if v, err = s.CreateIssue("webshop", NewIssue{Title: "Pick a time slot", Epic: "e-9"}); err != nil {
+		t.Fatal(err)
+	}
+	if last := forge.issues[len(forge.issues)-1]; last.Parent != 9 || len(v.Epics[0].Features) != 1 || v.Epics[0].Features[0].Title != "Pick a time slot" {
+		t.Errorf("under the epic: GitHub was asked for %+v, epics = %+v", last, v.Epics)
+	}
+	if _, err := s.CreateIssue("webshop", NewIssue{Title: "Nowhere", Epic: "e-404"}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("under an epic that is not there: %v", err)
+	}
 	forge.refuse = errors.New("GitHub says: no")
-	if v, err := s.CreateIssue("webshop", NewIssue{Title: "Refused"}); err == nil || len(s.Projects()[0].Epics[0].Features) != 1 {
+	if v, err := s.CreateIssue("webshop", NewIssue{Title: "Refused"}); err == nil || len(s.Projects()[0].Epics[1].Features) != 1 {
 		t.Errorf("refused by GitHub: %+v, %v", v.Epics, err)
 	}
 }

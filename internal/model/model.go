@@ -281,7 +281,10 @@ type Project struct {
 	Unassigned     []Requirement // requirements that exist but are in no gate
 	Items          []Item
 	Epics          []Epic
-	Checkouts      map[string]string // which change is checked out on which developer machine
+	// The issues written as epics in Sprintless that have no sub-issues yet,
+	// as "#12". GitHub does not tell them from other issues until they have.
+	EpicRefs  []string          `json:",omitempty"`
+	Checkouts map[string]string // which change is checked out on which developer machine
 	// Per developer machine: whether the project's local server, make up,
 	// is to run there, and whether it does.
 	DevServers map[string]DevServer `json:",omitempty"`
@@ -805,6 +808,9 @@ type Store struct {
 	// What a request for change is called everywhere people see one; empty
 	// is DefaultChangeTerm.
 	changeTerm string
+	// Only templates made for Sprintless can be started from, when an
+	// administrator has said so.
+	sprintlessOnly bool
 	// Hosting is Netlify, when the projects are real repositories.
 	Hosting Hosting
 	// The accounts on Netlify an administrator has added, with their tokens.
@@ -935,6 +941,23 @@ func (s *Store) SetChangeTerm(term string) error {
 	s.changeTerm = term
 	s.save()
 	return nil
+}
+
+// SprintlessTemplatesOnly reports whether a new project can only be started
+// from a template made for Sprintless: one that carries TemplateTopic.
+func (s *Store) SprintlessTemplatesOnly() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sprintlessOnly
+}
+
+// SetSprintlessTemplatesOnly is an administrator saying whether the other
+// templates can be started from too.
+func (s *Store) SetSprintlessTemplatesOnly(only bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sprintlessOnly = only
+	s.save()
 }
 
 // BackupDays returns how many days the backups of the repositories are kept,

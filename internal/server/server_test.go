@@ -315,6 +315,13 @@ func TestChangeTerm(t *testing.T) {
 	if got := term(); got != "merge request" {
 		t.Errorf("after it is named: %q", got)
 	}
+	// The same page says whether only templates made for Sprintless can be started from.
+	if rec := do(t, h, "PUT", "/api/settings/sprintless-templates-only", `{"only":true}`); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"sprintlessTemplatesOnly":true`) {
+		t.Fatalf("only templates made for Sprintless: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(t, h, "GET", "/api/repositories", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"sprintlessTemplatesOnly":true`) {
+		t.Fatalf("repositories: %d %s", rec.Code, rec.Body)
+	}
 }
 
 // The tool is handed out for the server's own kind of machine, with which

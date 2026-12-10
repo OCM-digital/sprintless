@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,5 +67,32 @@ func TestWriteEnv(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(filepath.Join(dir, ".env")); string(data) != "MINE=1\n" {
 		t.Errorf(".env = %q", data)
+	}
+}
+
+// A folder remembers that make setup went well, and only then.
+func TestSetupIsRemembered(t *testing.T) {
+	ws := Workspace{Dir: t.TempDir()}
+	if err := os.MkdirAll(filepath.Join(ws.Dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(makefile string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(ws.Dir, "Makefile"), []byte(makefile), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("setup:\n\t@echo broken && false\n")
+	if err := ws.Setup(context.Background()); err == nil || ws.IsSetUp() {
+		t.Fatalf("a setup that failed: err = %v, remembered = %v", err, ws.IsSetUp())
+	}
+	// What make prints when mise is not on the machine is told apart, so it can be installed.
+	write("setup:\n\t@echo 'make: mise: No such file or directory' && false\n")
+	if err := ws.Setup(context.Background()); !errors.Is(err, ErrNoMise) {
+		t.Fatalf("a setup without mise: %v, want ErrNoMise", err)
+	}
+	write("setup:\n\t@true\n")
+	if err := ws.Setup(context.Background()); err != nil || !ws.IsSetUp() {
+		t.Fatalf("a setup that went well: err = %v, remembered = %v", err, ws.IsSetUp())
 	}
 }

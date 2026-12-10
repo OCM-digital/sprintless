@@ -35,10 +35,16 @@ func TestCreateIssue(t *testing.T) {
 	mux.HandleFunc("POST /repos/acme/webshop/issues", func(w http.ResponseWriter, r *http.Request) {
 		json.NewDecoder(r.Body).Decode(&sent)
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprint(w, `{"number": 12, "title": "Track a parcel", "state": "open",
+		fmt.Fprint(w, `{"id": 9912, "number": 12, "title": "Track a parcel", "state": "open",
 			"assignees": [{"login": "ada"}, {"login": "grace"}], "labels": [{"name": "bug", "color": "d73a4a"}],
 			"type": {"name": "Bug"},
 			"issue_field_values": [{"issue_field_name": "Priority", "data_type": "single_select", "value": "High", "single_select_option": {"name": "High"}}]}`)
+	})
+	var under map[string]any
+	mux.HandleFunc("POST /repos/acme/webshop/issues/4/sub_issues", func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&under)
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{}`)
 	})
 	forge := httptest.NewServer(mux)
 	defer forge.Close()
@@ -62,6 +68,16 @@ func TestCreateIssue(t *testing.T) {
 	want := `{"assignees":["ada","grace"],"body":"So people know.\n\n_Written in Sprintless by @ada._","issue_field_values":[{"field_id":7,"value":"High"}],"labels":["bug"],"title":"Track a parcel","type":"Bug"}`
 	if got, _ := json.Marshal(sent); string(got) != want {
 		t.Errorf("GitHub was sent %s, want %s", got, want)
+	}
+	if under != nil {
+		t.Errorf("an issue under no epic was put under one: %v", under)
+	}
+	// Written under an epic, it becomes a sub-issue of the epic's issue.
+	if _, err := c.CreateIssue("webshop", model.NewIssue{Title: "Track a parcel", Parent: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := json.Marshal(under); string(got) != `{"sub_issue_id":9912}` {
+		t.Errorf("GitHub was told %s about the epic", got)
 	}
 }
 

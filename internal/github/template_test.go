@@ -137,16 +137,18 @@ func TestStartTemplate(t *testing.T) {
 		t.Errorf("repositories = %+v, want a template made for Sprintless", list)
 	}
 
-	// An organization's own template counts just as well, under any name.
-	repos = `[{"name": "our-way", "full_name": "acme/our-way", "is_template": true, "topics": ["sprintless-template"]}]`
+	// A repository of that name that is something else is left alone: that
+	// is how an organization puts a template that comes with Sprintless aside.
+	repos = `[{"name": "start", "full_name": "acme/start"}]`
 	if made, err := c.StartTemplate("start", "Start here", starter); made || err != nil || len(asked) != 0 {
-		t.Errorf("with the organization's own template: made = %v, %v, asked %q; want nothing done", made, err, asked)
+		t.Errorf("with the name taken: made = %v, %v, asked %q; want it left alone", made, err, asked)
 	}
 
-	// A repository of that name that is something else is left alone.
-	repos = `[{"name": "start", "full_name": "acme/start"}]`
-	if made, err := c.StartTemplate("start", "Start here", starter); made || err == nil || len(asked) != 0 {
-		t.Errorf("with the name taken: made = %v, %v, asked %q; want it left alone and said", made, err, asked)
+	// An organization's own template does not keep the ones that come with
+	// Sprintless out: each is there under its own name.
+	repos = `[{"name": "our-way", "full_name": "acme/our-way", "is_template": true, "topics": ["sprintless-template"]}]`
+	if made, err := c.StartTemplate("start", "Start here", starter); !made || err != nil {
+		t.Errorf("beside the organization's own template: made = %v, %v; want it made", made, err)
 	}
 }
 

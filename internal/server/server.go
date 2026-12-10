@@ -112,7 +112,7 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 			return
 		}
 		available, templates := store.Repositories()
-		writeJSON(w, http.StatusOK, map[string]any{"available": available, "templates": templates})
+		writeJSON(w, http.StatusOK, map[string]any{"available": available, "templates": templates, "sprintlessTemplatesOnly": store.SprintlessTemplatesOnly()})
 	})
 
 	// Add a project: a repository that is there already, or with a template
@@ -160,9 +160,10 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 			ending = key[len(key)-4:]
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"anthropicKey": map[string]any{"set": key != "", "ending": ending},
-			"netlify":      store.NetlifyAccounts(),
-			"changeTerm":   store.ChangeTerm(),
+			"anthropicKey":            map[string]any{"set": key != "", "ending": ending},
+			"netlify":                 store.NetlifyAccounts(),
+			"changeTerm":              store.ChangeTerm(),
+			"sprintlessTemplatesOnly": store.SprintlessTemplatesOnly(),
 		})
 	}
 	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) {
@@ -193,6 +194,19 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 			writeError(w, err)
 			return
 		}
+		settings(w)
+	})
+
+	// An administrator says whether a new project can only be started from a
+	// template made for Sprintless.
+	mux.HandleFunc("PUT /api/settings/sprintless-templates-only", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Only bool `json:"only"`
+		}
+		if !may(w, r) || !readJSON(w, r, &body) {
+			return
+		}
+		store.SetSprintlessTemplatesOnly(body.Only)
 		settings(w)
 	})
 

@@ -59,16 +59,33 @@ func (w Workspace) Setup(ctx context.Context) error {
 		trust.Run()
 	}
 	if exec.CommandContext(ctx, "make", "-C", w.Dir, "--dry-run", "setup").Run() != nil {
-		return nil // no setup target, so nothing to set up
+		// No setup target, so nothing to set up.
+		os.WriteFile(w.setUpMark(), []byte("there is no make setup here\n"), 0o644)
+		return nil
 	}
 	if out, err := exec.CommandContext(ctx, "make", "-C", w.Dir, "setup").CombinedOutput(); err != nil {
 		if missing := missingTool(string(out)); missing != "" {
+			if strings.HasPrefix(missing, "mise ") {
+				return fmt.Errorf("make setup could not run: %s: %w", missing, ErrNoMise)
+			}
 			return fmt.Errorf("make setup could not run: %s", missing)
 		}
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 		return fmt.Errorf("make setup failed: %s", strings.Join(lines[max(0, len(lines)-5):], " / "))
 	}
+	// Remembered in the folder, so a project is set up once and not at every start.
+	os.WriteFile(w.setUpMark(), []byte("make setup has run here\n"), 0o644)
 	return nil
+}
+
+// setUpMark is the file that says make setup has run in the folder. It is
+// kept with git's own files, so it is never committed.
+func (w Workspace) setUpMark() string { return filepath.Join(w.Dir, ".git", "sprintless-setup") }
+
+// IsSetUp reports whether make setup has run in the folder and gone well.
+func (w Workspace) IsSetUp() bool {
+	_, err := os.Stat(w.setUpMark())
+	return err == nil
 }
 
 // InitDemo makes the folder for a made-up project, which has no repository on

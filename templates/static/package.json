@@ -1,0 +1,15 @@
+{
+  "name": "website",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node serve.js",
+    "build": "node build.js",
+    "test:html": "node --test \"checks/**/*.test.js\"",
+    "test:e2e": "playwright test e2e/",
+    "test:links": "playwright test crawl/"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2"
+  }
+}

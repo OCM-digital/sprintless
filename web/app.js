@@ -1657,6 +1657,17 @@ function epicEl(epic, p) {
       h("span", { class: "item-ref" }, epic.ref),
       h("span", { class: "epic-progress" }, `${done} of ${epic.features.length} done`)
     ),
+    h(
+      "button",
+      {
+        type: "button",
+        class: "board-add epic-add",
+        title: epic.id === "e-none" ? "Add a requirement that is part of no epic" : `Add a requirement to ${epic.title}`,
+        "aria-label": epic.id === "e-none" ? "Add a requirement that is part of no epic" : `Add a requirement to ${epic.title}`,
+        onclick: () => openRequirementForm(null, epic.id === "e-none" ? {} : { epic }),
+      },
+      "+"
+    ),
     open &&
       sortableList(
         h(
@@ -1775,7 +1786,16 @@ function renderRequirements(p) {
   epics.hidden = board;
   boardBox.hidden = !board;
   if (board) return fill(boardBox, boardEl(p));
-  fill(epics, p.epics.length ? p.epics.map((e) => epicEl(e, p)) : h("p", { class: "muted" }, "No requirements yet. Write the first one."));
+  fill(
+    epics,
+    h(
+      "div",
+      { class: "epics-add" },
+      h("button", { type: "button", class: "primary", title: "An epic is an issue that requirements are written under", onclick: () => openRequirementForm(null, { asEpic: true }) }, "+ Epic"),
+      h("button", { type: "button", title: "A requirement that is part of no epic", onclick: () => openRequirementForm() }, "+ Requirement")
+    ),
+    p.epics.length ? p.epics.map((e) => epicEl(e, p)) : h("p", { class: "muted" }, "No requirements yet. Write the first one.")
+  );
 }
 
 // Who an issue is assigned to. One read before there could be several only
@@ -1791,7 +1811,9 @@ function labelEl(label) {
 // It is an issue in the project's repository on GitHub, with what GitHub lets
 // an issue carry there: assignees and labels, and the organization's types
 // and priorities.
-async function openRequirementForm(feature) {
+// With { epic } a new one is written under that epic, and with { asEpic }
+// it is an epic itself.
+async function openRequirementForm(feature, { epic, asEpic } = {}) {
   const dialog = document.getElementById("dialog");
   const projectId = state.projectId;
   let options;
@@ -1833,6 +1855,8 @@ async function openRequirementForm(feature) {
           type: data.has("type") ? data.get("type") : had.type || "",
           priority: data.has("priority") ? data.get("priority") : had.priority || "",
           done: data.has("done"),
+          epic: epic?.id ?? "",
+          asEpic: Boolean(asEpic),
         };
         submit.disabled = true;
         try {
@@ -1848,15 +1872,20 @@ async function openRequirementForm(feature) {
         submit.disabled = false;
       },
     },
-    h("h2", {}, feature ? ["Requirement", h("span", { class: "item-ref" }, feature.ref)] : "New requirement"),
-    h("label", {}, h("span", {}, "Title"), h("input", { name: "title", value: feature?.title, placeholder: "Pay with a gift card at checkout", required: true, autocomplete: "off" })),
+    h("h2", {}, feature ? ["Requirement", h("span", { class: "item-ref" }, feature.ref)] : asEpic ? "New epic" : epic ? ["New requirement in ", epic.title, h("span", { class: "item-ref" }, epic.ref)] : "New requirement"),
+    h("label", {}, h("span", {}, "Title"), h("input", { name: "title", value: feature?.title, placeholder: asEpic ? "Gift cards" : "Pay with a gift card at checkout", required: true, autocomplete: "off" })),
     h("label", {}, h("span", {}, "Description"), h("textarea", { name: "body", rows: feature ? "8" : "5", placeholder: "What is needed, and how to tell that it is done." }, feature?.body)),
     picks("assignees", "Assignees", options.assignees, (name) => name, "Nobody can be assigned to it."),
     picks("labels", "Labels", options.labels, labelEl, "The repository has no labels."),
     h("div", { class: "form-pair" }, one("type", "Type", options.types), one("priority", "Priority", options.priorities)),
     feature &&
       h("label", { class: "pick done-pick" }, h("input", { type: "checkbox", name: "done", checked: feature.status === "done" }), h("span", {}, "Done: the issue is closed")),
-    h("p", { class: "form-note" }, `It ${feature ? "is" : "becomes"} an issue in ${project().repo}${state.demo ? "" : " on GitHub"}.`),
+    h(
+      "p",
+      { class: "form-note" },
+      `It ${feature ? "is" : "becomes"} an issue in ${project().repo}${state.demo ? "" : " on GitHub"}`,
+      asEpic ? ", and the requirements written under it become its sub-issues." : epic ? `, as a sub-issue of ${epic.ref}.` : "."
+    ),
     error,
     h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), submit)
   );
@@ -2503,7 +2532,13 @@ function openAddProject() {
         "Pick a template",
         "Step 2 of 3",
         () => {},
-        h("p", { class: "form-note" }, `${org} has no template repositories. Mark a repository as a template in its settings on GitHub, and give it the topic ${TEMPLATE_TOPIC} when it has the make commands Sprintless calls.`),
+        h(
+          "p",
+          { class: "form-note" },
+          repos.sprintlessTemplatesOnly
+            ? `${org} has no template made for Sprintless, and an administrator has said only those can be started from. Mark a repository as a template in its settings on GitHub, and give it the topic ${TEMPLATE_TOPIC} when it has the make commands Sprintless calls.`
+            : `${org} has no template repositories. Mark a repository as a template in its settings on GitHub, and give it the topic ${TEMPLATE_TOPIC} when it has the make commands Sprintless calls.`
+        ),
         [back(start), cancel()]
       );
     }
@@ -2751,6 +2786,21 @@ async function renderAdministration() {
     }
     render();
   };
+  // Whether a new project can only be started from a template made for Sprintless.
+  const onlyBox = h("input", {
+    type: "checkbox",
+    id: "sprintless-templates-only",
+    checked: settings.sprintlessTemplatesOnly,
+    onchange: async () => {
+      onlyBox.disabled = true;
+      try {
+        settings = await api("PUT", "/api/settings/sprintless-templates-only", { only: onlyBox.checked });
+      } catch (err) {
+        toast(err.message);
+      }
+      render();
+    },
+  });
   const netlifyName = h("input", { name: "name", placeholder: "Name, such as Acme", autocomplete: "off", required: true });
   const netlifyToken = h("input", { type: "password", name: "token", placeholder: "Personal access token", autocomplete: "off", required: true });
   const netlifyAdd = h("button", { type: "submit", class: "primary" }, "Add");
@@ -2826,6 +2876,9 @@ async function renderAdministration() {
         state.people.map((person) => h("tr", {}, h("td", {}, person.name), Object.keys(ROLES).map((id) => box(person, id)), box(person, "admin")))
       )
     ),
+    h("h2", {}, "Templates"),
+    h("p", { class: "hint" }, `A new project can be started from any template repository in ${state.me.org || "the organization"}. One made for Sprintless carries the topic ${TEMPLATE_TOPIC} on GitHub, and its projects can be worked on right away.`),
+    h("label", { class: "setting-check", for: "sprintless-templates-only" }, onlyBox, "Only let new projects be started from templates made for Sprintless"),
     h("h2", {}, "Semantics"),
     h("p", { class: "hint" }, "The words Sprintless uses, on these pages and in the sprintless tool in the terminal."),
     h(

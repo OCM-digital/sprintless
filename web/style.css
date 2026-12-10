@@ -137,6 +137,14 @@ main {
 /* The features hang on a line under their epic, as in a tree */
 .epic-features { margin: 0 0 8px 18px; border-left: 1px solid var(--line); }
 .epic-title { font-weight: 650; font-size: 1.05rem; }
+/* The way to write an epic or a requirement, above the epics, and a
+   requirement under one epic, at the end of its head */
+.epics-add { display: flex; gap: 8px; }
+.epics-add button { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 5px 12px; font-weight: 600; }
+.epics-add .primary { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
+.epic { position: relative; }
+.epic-head { padding-right: 52px; }
+.epic-add { position: absolute; top: 10px; right: 12px; }
 .epic-progress { margin-left: auto; color: var(--muted); font-size: 0.85rem; }
 .feature {
   display: grid; grid-template-columns: minmax(0, 1fr) auto 104px; gap: 12px; align-items: center;
@@ -853,6 +861,8 @@ code.catalog-command { font-family: var(--mono); }
 .key-state { color: var(--muted); margin-right: 8px; }
 .key-state.set { color: var(--passed); }
 .key-form + .key-form { margin-top: 8px; }
+.setting-check { display: flex; align-items: center; gap: 8px; width: fit-content; cursor: pointer; }
+.setting-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .netlify-account { margin-bottom: 18px; }
 .netlify-domains { margin: 10px 0 0 16px; padding-left: 14px; border-left: 2px solid var(--line); }
 .netlify-domains .hint { margin: 2px 0 8px; }

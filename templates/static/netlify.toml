@@ -1,0 +1,6 @@
+# How Netlify builds the website when an environment is hosted there. The
+# build needs Node only; it copies site/ to dist/site, under BASE_PATH when
+# the website is served under a path of another one.
+[build]
+  command = "node build.js"
+  publish = "dist/site"

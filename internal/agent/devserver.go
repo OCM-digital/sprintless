@@ -124,7 +124,10 @@ func (a *Agent) devServer(p model.ProjectView, ws Workspace) {
 		now, log = !srv.exited(), srv.out.String()
 		if !now && !srv.stopped {
 			problem = "make up stopped by itself"
-			if last := srv.out.lastLine(); last != "" {
+			if missing := missingTool(log); missing != "" {
+				// Not the website that failed: a program it is run with is not on this machine.
+				problem = "make up could not run: " + missing
+			} else if last := srv.out.lastLine(); last != "" {
 				problem += ": " + last
 			}
 		}

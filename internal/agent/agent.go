@@ -18,6 +18,9 @@ type Agent struct {
 	// Reload, when set, reads the configuration again before every look, so
 	// a folder picked in the terminal is the one the agent works in.
 	Reload func() (Config, error)
+	// Tools has the agent install what Sprintless needs on the machine and
+	// is not there, before it starts on the projects.
+	Tools bool
 
 	known bool              // whether the server has been told about this machine
 	demo  *bool             // whether the server's projects are made up, once known
@@ -30,6 +33,10 @@ type Agent struct {
 	servers map[string]*devServer
 	// Per project and change: what the agent saw of it the last time.
 	glimpses map[string]map[string]glimpse
+	// Per project: whether make setup has been tried since this started.
+	setUp map[string]bool
+	// Whether installing mise has been tried since this started.
+	triedMise bool
 	// What the line the server asks things over answers from.
 	link linked
 }
@@ -58,6 +65,9 @@ func (a *Agent) Run(ctx context.Context) {
 			}
 		}
 	}(a.Config.User, a.Config.Machine)
+	if a.Tools {
+		EnsureTools(ctx, a.say)
+	}
 	// Sprintless Coder reaches this machine over a line of its own.
 	go a.Link(ctx)
 	failing := false
@@ -158,6 +168,12 @@ func (a *Agent) project(ctx context.Context, p model.ProjectView) error {
 			return err
 		}
 	}
+	// A folder that was never set up, as when a tool was missing the first
+	// time, is set up now: without it neither the website nor a test starts.
+	if !ws.IsSetUp() && !a.setUp[p.ID] {
+		a.say("%s: setting up %s with make setup", p.Name, ws.Dir)
+		a.setup(ctx, p, ws)
+	}
 	a.secrets(p, ws)
 	branch, err := ws.Branch()
 	if err != nil {
@@ -231,6 +247,35 @@ func (a *Agent) project(ctx context.Context, p model.ProjectView) error {
 	return a.check(ctx, p, ws, *onBranch)
 }
 
+// setup runs make setup in a project's folder, once each time this runs. A
+// machine without mise, which every project runs its tools through, gets it
+// first.
+func (a *Agent) setup(ctx context.Context, p model.ProjectView, ws Workspace) {
+	if a.setUp == nil {
+		a.setUp = map[string]bool{}
+	}
+	a.setUp[p.ID] = true
+	err := ws.Setup(ctx)
+	if errors.Is(err, ErrNoMise) && !a.triedMise {
+		a.triedMise = true
+		a.say("mise is not installed on this machine, and every project runs its tools through it. Installing it from https://mise.run")
+		installing, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		failed := InstallMise(installing)
+		cancel()
+		if failed != nil {
+			a.say("mise could not be installed: %v. Install it yourself (curl https://mise.run | sh, or brew install mise) and start sprintless again", failed)
+			return
+		}
+		a.say("mise is installed")
+		err = ws.Setup(ctx)
+	}
+	if err != nil {
+		a.say("%s: %v", p.Name, err)
+		return
+	}
+	a.say("%s: set up", p.Name)
+}
+
 // secrets writes the project's .env file from the secrets of the environment
 // that is local development, when they have changed and the developer may
 // see them. A .env file the developer wrote is left alone.
@@ -288,9 +333,7 @@ func (a *Agent) makeFolder(ctx context.Context, p model.ProjectView, ws Workspac
 		if err := ws.Clone(a.git, p.Repo); err != nil {
 			return err
 		}
-		if err := ws.Setup(ctx); err != nil {
-			a.say("%s: %v", p.Name, err)
-		}
+		a.setup(ctx, p, ws)
 		return nil
 	}
 	var suites []string

@@ -226,10 +226,14 @@ mise exec -- go run ./cmd/sprintless server -org your-org
 - Click a test to see its latest runs, passed or failed, and open one to read
   what it printed. The 30 latest runs of each test are kept, for the tests
   that run on a developer's machine. Runs on GitHub are not read yet.
-- When the server starts on an organization with no template made for
-  Sprintless, it puts the one it carries there, as the private repository
-  `sprintless-nextjs-template`. It is yours from then on: change it, or
-  remove the topic to put it aside. For this the app needs the repository
+- When the server starts, it puts the templates it carries in the
+  organization, as the private repositories `sprintless-nextjs-template` (a
+  Next.js website with a backend) and `sprintless-static-template` (a static
+  website with no backend), each where there is no repository of that name.
+  They are yours from then on: change them, or remove the topic from one to
+  put it aside. Deleting one only has it made anew.
+- An administrator can say, on the administration page, that new projects
+  can only be started from templates made for Sprintless. For this the app needs the repository
   permission Administration, read and write; without it the server says so
   when it starts and runs all the same.
 - A project whose Makefile lacks one of the commands in
@@ -344,8 +348,9 @@ This has been tried against a stand-in for Netlify, not against Netlify itself.
 ## The project contract
 
 Every Sprintless project has a Makefile with these targets. The
-[Next.js template](templates/nextjs) is a working example, and the one the
-server brings to an organization.
+[Next.js template](templates/nextjs) and the
+[static website template](templates/static) are working examples, and the
+ones the server brings to an organization.
 
 | Command | What it does |
 | --- | --- |
@@ -356,6 +361,12 @@ server brings to an organization.
 
 Tools are pinned per project with [mise](https://mise.jdx.dev), so every
 machine runs the same versions. Docker is not required.
+
+The sprintless tool installs what the contract needs on a developer's machine
+when it is not there: mise with mise's own installer, and git, make and curl
+the way the machine has of it. Where that takes a password, or a yes to macOS
+installing its command line developer tools, it says what to do. A folder
+whose `make setup` has not gone well yet is set up again when the tool starts.
 
 ## Working on Sprintless
 
@@ -379,7 +390,8 @@ stands in for it, and fills it the first time with what
 - the repositories `webshop` and `customer-portal`, which follow the project
   contract and have issues to start changes from, and `legacy-api`, which has
   no Makefile. Not everyone has access to every one of them. The server adds
-  `sprintless-nextjs-template` when it starts, as it does on GitHub.
+  `sprintless-nextjs-template` and `sprintless-static-template` when it
+  starts, as it does on GitHub.
 - the user `sprintless`, also with the password `sprintless`, which the server
   acts as and which sees everything in the Gitea.
 
@@ -410,7 +422,8 @@ Where things are:
   The Coder's editor is [Monaco](https://github.com/microsoft/monaco-editor),
   kept in `web/monaco.zip`; `dev/monaco.sh` fetches another version of it.
 - `templates/nextjs` is a starting point for a project: a Next.js website with a
-  backend. It is built into the binary; a file added to it is named in `templates/embed.go`.
+  backend. `templates/static` is another: a static website with no backend.
+  Both are built into the binary; a file added to one is named in `templates/embed.go`.
 
 ## License
 

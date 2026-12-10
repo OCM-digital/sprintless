@@ -52,8 +52,8 @@ On the server:
   sprintless server [-addr host:port]   Run the website with made-up projects
                     [-every 20s]        How often GitHub is asked what has changed
   sprintless server -org <name>         Run it on a GitHub organization. An administrator adds its repositories
-                                        as projects. An organization with no template made for Sprintless gets
-                                        the one that comes with it, as the repository sprintless-nextjs-template.
+                                        as projects. The organization gets the templates that come with it, as
+                                        the repositories sprintless-nextjs-template and sprintless-static-template.
                                         Reads these from the environment, or from a .env file where it is started:
                                           SPRINTLESS_GITHUB_APP_ID, SPRINTLESS_GITHUB_CLIENT_ID,
                                           SPRINTLESS_GITHUB_CLIENT_SECRET and SPRINTLESS_GITHUB_PRIVATE_KEY
@@ -204,19 +204,22 @@ func runServer(args []string) {
 		}
 		// SPRINTLESS_NETLIFY is set when something stands in for Netlify's API.
 		store.Hosting = &netlify.Client{API: os.Getenv("SPRINTLESS_NETLIFY")}
-		// An organization with no template made for Sprintless gets the one
-		// built into this binary, so there is always something to start a
-		// project from. Not being able to is no reason to stay down.
-		if made, err := gh.StartTemplate(templates.Name, templates.About, templates.Files()); err != nil {
-			log.Printf("The template that comes with Sprintless was not put in the organization: %v", err)
-		} else if made {
-			log.Printf("Put the template %s in the organization, which had none made for Sprintless", templates.Name)
-		} else if updated, err := gh.UpdateTemplate(templates.Name, templates.Files()); err != nil {
-			// A newer Sprintless carries a newer template. The projects
-			// started from it then offer to take what has changed.
-			log.Printf("The template %s was not brought up to date: %v", templates.Name, err)
-		} else if updated {
-			log.Printf("Brought the template %s up to what this Sprintless carries. Projects started from it can take the update", templates.Name)
+		// An organization gets the templates built into this binary, each
+		// where it has no repository of that name, so there is always
+		// something to start a project from. Not being able to is no reason
+		// to stay down.
+		for _, t := range templates.All {
+			if made, err := gh.StartTemplate(t.Name, t.About, t.Files()); err != nil {
+				log.Printf("The template %s that comes with Sprintless was not put in the organization: %v", t.Name, err)
+			} else if made {
+				log.Printf("Put the template %s in the organization, which had no repository of that name", t.Name)
+			} else if updated, err := gh.UpdateTemplate(t.Name, t.Files()); err != nil {
+				// A newer Sprintless carries a newer template. The projects
+				// started from it then offer to take what has changed.
+				log.Printf("The template %s was not brought up to date: %v", t.Name, err)
+			} else if updated {
+				log.Printf("Brought the template %s up to what this Sprintless carries. Projects started from it can take the update", t.Name)
+			}
 		}
 		// GitHub is asked now and then, not told to call back: that needs a
 		// GitHub App, which comes before this runs on a real organization.
@@ -489,7 +492,9 @@ func newAgent(cfg agent.Config, say func(string)) *agent.Agent {
 		say(line)
 		activity.Add(line)
 	}
-	return &agent.Agent{Config: cfg, Client: agent.NewClient(cfg.Server, cfg.Token), Log: log, Reload: agent.LoadConfig}
+	return &agent.Agent{Config: cfg, Client: agent.NewClient(cfg.Server, cfg.Token), Log: log, Reload: agent.LoadConfig,
+		// A development environment the server keeps comes with what it needs.
+		Tools: !agent.Managed()}
 }
 
 func runAgent() error {
