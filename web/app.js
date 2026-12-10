@@ -856,7 +856,7 @@ function renderPipeline(whole) {
     parts.push(
       h(
         "button",
-        { class: "env new-env", style: at(tracks.length + 1, ENV_ROW), onclick: openEnvironmentForm },
+        { class: "env new-env", style: at(tracks.length + 1, ENV_ROW), onclick: () => openEnvironmentForm() },
         h("span", { class: "env-name" }, "+ New environment"),
         h("span", { class: "env-url" }, "A place to release to, behind a gate")
       )
