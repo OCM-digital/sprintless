@@ -308,6 +308,9 @@ type Project struct {
 
 // Forge is what Sprintless asks of GitHub.
 type Forge interface {
+	// Ahead counts the commits a branch has that the main branch does not,
+	// and reports whether the branch is in the repository at all.
+	Ahead(repo, branch string) (commits int, pushed bool, err error)
 	// OpenPullRequest opens a pull request for a pushed branch and returns its number.
 	OpenPullRequest(repo, branch, title, body string) (int, error)
 	// ClosePullRequest closes a pull request without merging it. Its branch stays.
@@ -343,6 +346,11 @@ type Forge interface {
 	// CommitBranch makes a branch in a repository from a commit on its main
 	// branch, with one commit on it that makes the changes.
 	CommitBranch(name, branch, from, message string, changes []FileChange) error
+	// Commit makes one commit of the changes on a repository's main branch,
+	// on top of from, which must be its latest commit.
+	Commit(name, from, message string, changes []FileChange) error
+	// Organization returns the organization the repositories are in.
+	Organization() string
 	// IssueOptions returns what an issue in a repository can be given.
 	IssueOptions(name string) (IssueOptions, error)
 	// CreateIssue makes an issue in a repository and returns it.
@@ -1548,15 +1556,16 @@ func (s *Store) OpenPullRequest(projectID, itemID string, draft bool) (ProjectVi
 		}
 		return ProjectView{}, fmt.Errorf("%q has not passed the checks before a pull request yet: %s: %w", it.Title, strings.Join(missing, ", "), ErrInvalid)
 	}
-	// What is submitted is what GitHub has. A branch only gets there with
+	// What is submitted is what GitHub has, and there is nothing to submit
+	// until something has been changed: a branch only gets to GitHub with
 	// its first commit, which a draft needs too, to have anything to test.
-	if p.forge != nil && draft {
-		names, _, err := p.forge.Branches(p.ID)
+	if p.forge != nil {
+		commits, pushed, err := p.forge.Ahead(p.Repo, it.Branch)
 		if err != nil {
 			return ProjectView{}, err
 		}
-		if !slices.Contains(names, it.Branch) {
-			return ProjectView{}, fmt.Errorf("%q has nothing on GitHub yet. Commit your work: the sprintless tool pushes the branch %s with its first commit: %w", it.Title, it.Branch, ErrInvalid)
+		if !pushed || commits == 0 {
+			return ProjectView{}, fmt.Errorf("%q has no changes to submit yet. Change something and commit it: the sprintless tool pushes the branch %s, and then it can be submitted: %w", it.Title, it.Branch, ErrInvalid)
 		}
 	}
 	// A draft stays a Sprintless thing; anything else becomes a pull request on GitHub.

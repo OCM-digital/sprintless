@@ -155,6 +155,8 @@ type site struct {
 	Build       struct {
 		Provider     string `json:"provider"`
 		RepoPath     string `json:"repo_path"`
+		RepoBranch   string `json:"repo_branch"`
+		Base         string `json:"base"`
 		Installation int    `json:"installation_id"`
 	} `json:"build_settings"`
 }
@@ -168,6 +170,7 @@ func (s site) host() model.HostSite {
 		ID: s.ID, Name: s.Name, URL: strings.TrimRight(address, "/"),
 		Account: s.AccountID, AccountSlug: s.AccountSlug,
 		Repo: s.Build.RepoPath, Installation: s.Build.Installation,
+		Provider: s.Build.Provider, Branch: s.Build.RepoBranch, Base: s.Build.Base,
 	}
 }
 

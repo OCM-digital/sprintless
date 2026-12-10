@@ -698,6 +698,15 @@ func (c *Client) CommitBranch(name, branch, from, message string, changes []mode
 	return c.commitOn(name, branch, from, message, changes)
 }
 
+// Commit makes one commit of the changes on a repository's main branch, on
+// top of from, which must be its latest commit.
+func (c *Client) Commit(name, from, message string, changes []model.FileChange) error {
+	return c.commitOn(name, "", from, message, changes)
+}
+
+// Organization returns the organization the repositories are in.
+func (c *Client) Organization() string { return c.Org }
+
 // commitOn makes one commit of the changes on top of from: on a new branch
 // when one is named, and otherwise on the repository's main branch, which
 // from must be the head of.
@@ -1115,6 +1124,30 @@ func (c *Client) Snapshot(name string) (model.Snapshot, error) {
 		}
 	}
 	return snap, nil
+}
+
+// Ahead counts the commits a branch has that the main branch does not, and
+// reports whether the branch is in the repository at all.
+func (c *Client) Ahead(repo, branch string) (commits int, pushed bool, err error) {
+	c.mu.Lock()
+	main := c.mainOf[repo]
+	c.mu.Unlock()
+	if main == "" {
+		main = "main"
+	}
+	// GitHub and Gitea count them under different names.
+	var has struct {
+		AheadBy int `json:"ahead_by"`
+		Total   int `json:"total_commits"`
+	}
+	err = c.call("GET", "/repos/"+repo+"/compare/"+url.PathEscape(main)+"..."+url.PathEscape(branch), nil, &has)
+	if e, ok := err.(*Error); ok && e.Status == http.StatusNotFound {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return max(has.AheadBy, has.Total), true, nil
 }
 
 // OpenPullRequest opens a pull request from a pushed branch into the main branch.

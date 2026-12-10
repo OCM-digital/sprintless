@@ -67,12 +67,25 @@ type HostSite struct {
 	// It is the site of an environment here, so it will be able to host
 	// subsites once it is deployed.
 	Ours bool `json:"ours,omitempty"`
+	// It is not ready, but Sprintless can make it so: its code is in the
+	// organization on GitHub, in the repository Source. Otherwise Why says
+	// what keeps Sprintless from it.
+	Enable bool   `json:"enable,omitempty"`
+	Source string `json:"source,omitempty"`
+	Why    string `json:"why,omitempty"`
+	// The file it needs is in its repository; Netlify has yet to deploy it.
+	Deploying bool `json:"deploying,omitempty"`
 	// The account it is in, the repository it is built from and the
 	// connection to GitHub it is built through. A subsite is made with the same.
 	Account      string `json:"-"`
 	AccountSlug  string `json:"-"`
 	Repo         string `json:"-"`
 	Installation int    `json:"-"`
+	// Where Netlify gets the code: github, the branch it deploys, and the
+	// folder of the repository the site is in, when it is not all of it.
+	Provider string `json:"-"`
+	Branch   string `json:"-"`
+	Base     string `json:"-"`
 }
 
 // Netlify is an account on Netlify that an administrator has added, with the
@@ -193,9 +206,115 @@ func (s *Store) HostSites(id string) ([]HostSite, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range sites {
-		sites[i].Ours = s.ours(sites[i].ID)
+		s.judge(&sites[i])
 	}
 	return sites, nil
+}
+
+// judge says of a site whether it is the site of an environment here and,
+// when it cannot host subsites yet, whether Sprintless can make it ready.
+// The caller holds the lock.
+func (s *Store) judge(site *HostSite) {
+	site.Ours = s.ours(site.ID)
+	if site.Ready || site.Ours {
+		return
+	}
+	if _, why := s.sourceOf(*site); why != "" {
+		site.Why = why
+		return
+	}
+	site.Enable, site.Source = true, site.Repo
+}
+
+// sourceOf returns the repository in the organization a site on Netlify is
+// built from, or why Sprintless cannot change what the site is built from.
+func (s *Store) sourceOf(site HostSite) (name, why string) {
+	if s.Forge == nil {
+		return "", "Sprintless has no organization on GitHub here"
+	}
+	org := s.Forge.Organization()
+	owner, name, ok := strings.Cut(site.Repo, "/")
+	switch {
+	case site.Repo == "":
+		return "", "it is not built from a repository"
+	case site.Provider != "" && site.Provider != "github":
+		return "", "its code is not on GitHub"
+	case !ok || !strings.EqualFold(owner, org):
+		return "", "its code is not in " + org + " on GitHub"
+	}
+	return name, ""
+}
+
+// HostSite returns one site in an account on Netlify as it is right now.
+func (s *Store) HostSite(account, siteID string) (HostSite, error) {
+	s.mu.Lock()
+	n, err := s.netlifyAccount(account)
+	hosting := s.Hosting
+	s.mu.Unlock()
+	if err != nil {
+		return HostSite{}, err
+	}
+	site, err := hosting.Site(n.Token, siteID)
+	if err != nil {
+		return HostSite{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.judge(&site)
+	return site, nil
+}
+
+// MakeHost makes a site on Netlify ready to host subsites, when it is suited
+// for it: built from the main branch of a repository in the organization.
+// The file the site needs is committed there, and Netlify deploys the site
+// with it by itself. The site is returned as deploying; it is ready when
+// Netlify is done.
+func (s *Store) MakeHost(account, siteID string) (HostSite, error) {
+	site, err := s.HostSite(account, siteID)
+	if err != nil || site.Ready {
+		return site, err
+	}
+	if site.Ours {
+		return site, fmt.Errorf("%s is the site of an environment here. It hosts subsites once a change is released to it: %w", site.Name, ErrInvalid)
+	}
+	if !site.Enable {
+		return site, fmt.Errorf("Sprintless cannot make %s ready for subsites: %s: %w", site.Name, site.Why, ErrInvalid)
+	}
+	s.mu.Lock()
+	forge, hosting := s.Forge, s.Hosting
+	name, _ := s.sourceOf(site)
+	s.mu.Unlock()
+	_, main, err := forge.Branches(name)
+	if err != nil {
+		return site, fmt.Errorf("Sprintless cannot read %s on GitHub, which %s is built from: %w", site.Repo, site.Name, err)
+	}
+	// Only the main branch is committed to, and Netlify only deploys the
+	// branch the site is set to.
+	if site.Branch != "" && site.Branch != main {
+		return site, fmt.Errorf("%s is deployed from the branch %s of %s, not from its main branch %s, so Sprintless leaves it alone. Put the edge function in that branch by hand: %w", site.Name, site.Branch, site.Repo, main, ErrInvalid)
+	}
+	head, err := forge.Head(name)
+	if err != nil {
+		return site, err
+	}
+	tree, err := forge.Tree(name, head)
+	if err != nil {
+		return site, err
+	}
+	path, data := hosting.HostFile()
+	if base := strings.Trim(site.Base, "/"); base != "" {
+		path = base + "/" + path
+	}
+	site.Deploying = true
+	// It is there already: the site only has to be deployed with it.
+	if _, there := tree[path]; there {
+		return site, nil
+	}
+	message := "Let the site host subsites\n\nAdds the edge function from Sprintless, so that environments can be subsites of " + site.Name + " on Netlify. Nothing else changes: until a subsite is added, the site answers as it did."
+	if err := forge.Commit(name, head, message, []FileChange{{Path: path, Mode: "100644", Data: data}}); err != nil {
+		return site, fmt.Errorf("the edge function could not be committed to %s of %s: %w", main, site.Repo, err)
+	}
+	return site, nil
 }
 
 // ours reports whether a site on Netlify is the site of an environment here.

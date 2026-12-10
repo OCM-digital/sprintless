@@ -27,6 +27,19 @@ type fakeForge struct {
 	branches []string
 	moved    []string
 	ahead    bool // the branch already has what it is moved to
+	// Branches that are not on GitHub, and branches with nothing main lacks.
+	unpushed, unchanged []string
+}
+
+// Ahead finds one commit on every branch but those in unpushed and unchanged.
+func (f *fakeForge) Ahead(repo, branch string) (int, bool, error) {
+	if slices.Contains(f.unpushed, branch) {
+		return 0, false, nil
+	}
+	if slices.Contains(f.unchanged, branch) {
+		return 0, true, nil
+	}
+	return 1, true, nil
 }
 
 func (f *fakeForge) OpenPullRequest(repo, branch, title, body string) (int, error) {
@@ -68,6 +81,13 @@ func (f *fakeForge) Tree(name, commit string) (map[string]File, error) {
 func (f *fakeForge) Blob(name, sha string) ([]byte, error) {
 	return []byte("what " + sha + " holds"), f.refuse
 }
+
+func (f *fakeForge) Commit(name, from, message string, changes []FileChange) error {
+	f.branch, f.changes = name+" main from "+from, changes
+	return f.refuse
+}
+
+func (f *fakeForge) Organization() string { return "org" }
 
 func (f *fakeForge) CommitBranch(name, branch, from, message string, changes []FileChange) error {
 	f.branch, f.changes = name+" "+branch+" from "+from, changes
@@ -190,11 +210,19 @@ func TestRealRepository(t *testing.T) {
 		t.Fatalf("after a restart: %+v (%s), features %+v", got.Item, got.State, got.Features)
 	}
 
-	// A draft needs its branch on GitHub, to have something to test.
-	if _, err := s.OpenPullRequest("webshop", id, true); !errors.Is(err, ErrInvalid) {
-		t.Errorf("a draft with nothing on GitHub: %v", err)
+	// Nothing is submitted until something is changed and on GitHub, as a
+	// draft or not, and GitHub is not asked to open anything.
+	forge.unpushed = []string{"wishlist-page"}
+	for _, draft := range []bool{true, false} {
+		if _, err := s.OpenPullRequest("webshop", id, draft); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "has no changes to submit yet") {
+			t.Errorf("with nothing on GitHub, draft %v: %v", draft, err)
+		}
 	}
-	forge.branches = append(forge.branches, "webshop wishlist-page")
+	forge.unpushed, forge.unchanged = nil, []string{"wishlist-page"}
+	if _, err := s.OpenPullRequest("webshop", id, false); !errors.Is(err, ErrInvalid) || len(forge.opened) != 0 {
+		t.Errorf("with nothing changed: %v, GitHub was asked %v", err, forge.opened)
+	}
+	forge.unchanged = nil
 
 	// A draft does not reach GitHub.
 	v, err = s.OpenPullRequest("webshop", id, true)

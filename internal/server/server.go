@@ -394,6 +394,31 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 		writeJSON(w, http.StatusOK, sites)
 	})
 
+	// One site as it is right now, and making one ready to host subsites:
+	// the file it needs is committed to its repository in the organization.
+	mux.HandleFunc("GET /api/netlify/{account}/sites/{site}", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r, model.RoleDevOps) {
+			return
+		}
+		site, err := store.HostSite(r.PathValue("account"), r.PathValue("site"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, site)
+	})
+	mux.HandleFunc("POST /api/netlify/{account}/sites/{site}/host-subsites", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r, model.RoleDevOps) {
+			return
+		}
+		site, err := store.MakeHost(r.PathValue("account"), r.PathValue("site"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, site)
+	})
+
 	// The domains a site of its own on Netlify can get an address under.
 	mux.HandleFunc("GET /api/netlify/{account}/domains", func(w http.ResponseWriter, r *http.Request) {
 		if !may(w, r, model.RoleDevOps) {

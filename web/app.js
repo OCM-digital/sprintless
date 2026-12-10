@@ -3441,13 +3441,66 @@ async function openEnvironmentForm(step) {
   // of it has to wait until it is.
   let hosts = [];
   const waits = h("small", { class: "form-error", hidden: true });
+  // A site that is not ready, but whose code is in the organization, is
+  // made ready here: Sprintless commits the edge function to its
+  // repository, and Netlify deploys the site with it.
+  const makeReady = h("button", { type: "button", class: "make-host", hidden: true });
+  const hostLabel = (x) =>
+    `${x.name} · ${x.ready ? x.url.replace(/^https?:\/\//, "") : x.ours ? "needs to be deployed first" : x.enable ? "can be made ready" : `not ready: ${x.why || "it cannot be made ready here"}`}`;
+  const drawHosts = (keep) => {
+    // The ones that can host a subsite now, then the sites of our own
+    // environments that are yet to be deployed, then the ones Sprintless
+    // can make ready, then the rest.
+    const rank = (x) => (x.ready ? 0 : x.ours ? 1 : x.enable ? 2 : 3);
+    hosts.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+    fill(
+      site,
+      !hosts.some((x) => x.ready || x.ours || x.enable) && h("option", { value: "" }, "No site here is ready for subsites"),
+      hosts.map((x) => h("option", { value: x.id, disabled: !x.ready && !x.ours && !x.enable, title: x.why || null }, hostLabel(x)))
+    );
+    if (keep) site.value = keep;
+  };
   const checkHost = () => {
     const host = hosts.find((x) => x.id === site.value);
     const wait = kind === "netlify-subsite" && Boolean(host) && !host.ready;
+    const can = wait && host.enable;
     waits.hidden = !wait;
-    waits.textContent = wait ? `${host.name} needs to be deployed first. Release a change to it, and add the subsite when it is live.` : "";
+    waits.textContent = !wait
+      ? ""
+      : can
+        ? `${host.name} cannot host subsites yet. Its code is in ${host.source}, so Sprintless can make it ready: it commits one file, the edge function, to the main branch there, and Netlify deploys the site with it. The site answers as before.`
+        : `${host.name} needs to be deployed first. Release a change to it, and add the subsite when it is live.`;
+    makeReady.hidden = !can;
+    makeReady.textContent = can ? `Make ${host.name} ready for subsites` : "";
     if (page === 2) submit.disabled = wait;
   };
+  makeReady.addEventListener("click", async () => {
+    const host = hosts.find((x) => x.id === site.value);
+    if (!host) return;
+    const at = `/api/netlify/${encodeURIComponent(account.value)}/sites/${encodeURIComponent(host.id)}`;
+    error.hidden = true;
+    let done = loading(`Putting the edge function in ${host.source}…`);
+    try {
+      let now = await api("POST", `${at}/host-subsites`, undefined, false);
+      done();
+      done = loading(`Waiting for Netlify to deploy ${host.name}…`);
+      // Netlify builds the site by itself; it is asked until it answers.
+      for (const until = Date.now() + 8 * 60_000; !now.ready && Date.now() < until; ) {
+        await new Promise((r) => setTimeout(r, 5000));
+        now = await api("GET", at, undefined, false).catch(() => now);
+      }
+      if (!now.ready) throw new Error(`The edge function is in ${host.source}, but Netlify has not deployed ${host.name} with it yet. Look at its deploys on Netlify, and pick the site here again when it is live.`);
+      Object.assign(host, now);
+      drawHosts(host.id);
+      checkHost();
+      toast(`${host.name} is ready for subsites`);
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+    } finally {
+      done();
+    }
+  });
   if (!editing) site.addEventListener("change", checkHost);
   // A site of its own: the first part of its address, and the domain it is under.
   const subdomain = h("input", { name: "subdomain", placeholder: "shop", required: true, autocomplete: "off", maxlength: 60, pattern: "[a-z0-9]([a-z0-9\\-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9\\-]*[a-z0-9])?)*" });
@@ -3482,22 +3535,8 @@ async function openEnvironmentForm(step) {
   const askNetlify = () => {
     if (kind === "netlify-subsite") {
       ask(site, "sites", (sites) => {
-        // The ones that can host a subsite now, then the sites of our own
-        // environments that are yet to be deployed, then the rest.
-        const rank = (x) => (x.ready ? 0 : x.ours ? 1 : 2);
-        sites.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
         hosts = sites;
-        fill(
-          site,
-          !sites.some((x) => x.ready || x.ours) && h("option", { value: "" }, "No site here is ready for subsites"),
-          sites.map((x) =>
-            h(
-              "option",
-              { value: x.id, disabled: !x.ready && !x.ours },
-              `${x.name} · ${x.ready ? x.url.replace(/^https?:\/\//, "") : x.ours ? "needs to be deployed first" : "not ready"}`
-            )
-          )
-        );
+        drawHosts();
         checkHost();
       });
     }
@@ -3521,7 +3560,7 @@ async function openEnvironmentForm(step) {
       h(
         "div",
         { class: "task-columns" },
-        h("label", {}, h("span", {}, "Site"), site, waits, h("small", {}, "The site it is served under a path of.")),
+        h("label", {}, h("span", {}, "Site"), site, waits, makeReady, h("small", {}, "The site it is served under a path of.")),
         h("label", {}, h("span", {}, "Path"), path, h("small", {}, "One word after a slash. The site must have no page there."))
       ),
       !editing && h("div", { class: "form-note" }, subsitesHelp())

@@ -18,6 +18,7 @@ type forge struct{ model.Forge }
 
 func (forge) EnsureBranch(name, branch string) (string, error) { return "m1", nil }
 func (forge) Merge(repo string, number int) (string, error)    { return "c1", nil }
+func (forge) Ahead(repo, branch string) (int, bool, error)     { return 1, true, nil }
 func (forge) OpenPullRequest(repo, branch, title, body string) (int, error) {
 	return 7, nil
 }
