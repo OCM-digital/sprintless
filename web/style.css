@@ -1280,3 +1280,4 @@ body.coder-solo .coder { border: 0; border-radius: 0; }
 .env-deploy.failed { color: var(--failed); align-items: flex-start; }
 .env-deploy.sent { color: var(--muted); font-weight: 400; }
 .env-deploy-link { color: inherit; font-weight: 650; }
+.working-on.offline { border-style: dotted; }

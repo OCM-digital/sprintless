@@ -1163,8 +1163,8 @@ function openPickChange(p, changes, working) {
       {
         type: "button",
         class: `pick-change${working?.id === i.id ? " current" : ""}`,
-        disabled: !machine() || working?.id === i.id,
-        title: working?.id === i.id ? `${machine()} is working on it` : `Work on ${i.title} on ${machine()}`,
+        disabled: !online(machine()) || working?.id === i.id,
+        title: working?.id === i.id ? `${machine()} is working on it` : online(machine()) ? `Work on ${i.title} on ${machine()}` : `${machine() || "Your machine"} is not connected`,
         onclick: async () => {
           dialog.close();
           await workOn(p, i.id, working);
@@ -1304,7 +1304,7 @@ function othersEl(others, all, more) {
   );
   makeDropTarget(
     list,
-    (drag) => drag.kind === "change" && Boolean(machine()),
+    (drag) => drag.kind === "change" && online(machine()),
     () => change("POST", "/checkouts", { machine: machine(), itemId: "" })
   );
   return list;
@@ -1316,7 +1316,7 @@ function othersEl(others, all, more) {
 function workingEl(working) {
   const zone = h(
     "div",
-    { class: `working-on${working ? "" : " idle"}`, title: machine() ? `What ${machine()} has checked out` : null },
+    { class: `working-on${working ? "" : " idle"}${machine() && !online(machine()) ? " offline" : ""}`, title: machine() ? (online(machine()) ? `What ${machine()} has checked out` : `${machine()} is not connected`) : null },
     h("span", { class: "step-label" }, "Working on"),
     working
       ? [
@@ -1335,11 +1335,21 @@ function workingEl(working) {
               h("button", { type: "button", title: "Do not submit it after all", onclick: () => cancelSubmit(working.id) }, "Cancel")
             ),
         ]
-      : h("div", { class: "local-empty" }, machine() ? "Drag a change here to start working on it" : "Choose the machine you are at under Dev environment first")
+      : h(
+          "div",
+          { class: "local-empty" },
+          !machine()
+            ? "Choose the machine you are at under Dev environment first"
+            : online(machine())
+              ? "Drag a change here to start working on it"
+              : machine() === serverMachine()
+                ? `${machine()} is stopped. Start it under Dev environment to work on a change.`
+                : `${machine()} is not connected. Start sprintless on it to work on a change.`
+        )
   );
   makeDropTarget(
     zone,
-    (drag) => drag.kind === "local" && Boolean(machine()),
+    (drag) => drag.kind === "local" && online(machine()),
     (drag) => workOn(project(), drag.id, working)
   );
   return zone;
@@ -1439,7 +1449,10 @@ function localEl(p, gate, runner, env) {
   // Only a developer has a machine of their own here. Everyone else sees
   // what is being worked on, by whom.
   const developer = can.start();
-  const here = p.checkouts[machine()]; // the change checked out on this machine
+  // The change checked out on this machine. A machine that is not connected
+  // is working on nothing as far as anyone can tell, so its change is shown
+  // among the others until the sprintless tool on it is heard from again.
+  const here = online(machine()) ? p.checkouts[machine()] : undefined;
   // Yours, and other people's you picked to work on with them.
   const mine = yourChanges(p, changes);
   const working = developer ? changes.find((i) => i.id === here) : null;
