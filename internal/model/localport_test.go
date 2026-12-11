@@ -48,3 +48,35 @@ func TestLocalPorts(t *testing.T) {
 		t.Errorf("after reading: %s %s %s", a, b, c)
 	}
 }
+
+// A project that is added while GitHub is being asked stays: the list that
+// comes back was made before it was, and does not decide what is gone.
+func TestProjectAddedDuringSyncStays(t *testing.T) {
+	forge := &fakeForge{}
+	s, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), forge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := []Repository{{Name: "webshop"}, {Name: "starter", Template: true}}
+	s.Apply([]string{"anna"}, old, nil)
+	if _, err := s.AddProject("webshop", ""); err != nil {
+		t.Fatal(err)
+	}
+	// The list was asked for, and then a project is made from a template.
+	if _, err := s.AddProject("cheesetest", "starter"); err != nil {
+		t.Fatal(err)
+	}
+	s.ApplyAsked([]string{"anna"}, old, []Snapshot{{ID: "webshop", Name: "Webshop", Repo: "org/webshop"}}, nil)
+	if ids := s.ProjectIDs(); len(ids) != 2 {
+		t.Fatalf("the project that was just made is gone: %v", ids)
+	}
+	// Its name stays taken, too.
+	if _, err := s.AddProject("cheesetest", "starter"); err == nil {
+		t.Error("the same project was made twice")
+	}
+	// One GitHub says is gone goes.
+	s.ApplyAsked([]string{"anna"}, old, nil, []string{"cheesetest"})
+	if ids := s.ProjectIDs(); len(ids) != 1 || ids[0] != "webshop" {
+		t.Errorf("after its repository was deleted: %v", ids)
+	}
+}

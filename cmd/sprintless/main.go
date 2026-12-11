@@ -289,13 +289,15 @@ func runServer(args []string) {
 			// lacks is asked for by name before it is taken to be gone: the
 			// list can be behind, as it is for a repository made a moment
 			// ago, and a project's pipeline and release log are nowhere else.
+			var gone []string
 			for _, id := range store.ProjectIDs() {
 				if slices.ContainsFunc(all, func(r model.Repository) bool { return r.Name == id }) {
 					continue
 				}
-				if gone, err := gh.Gone(id); err != nil || !gone {
+				if is, err := gh.Gone(id); err != nil || !is {
 					all = append(all, model.Repository{Name: id})
 				} else {
+					gone = append(gone, id)
 					log.Printf("The repository %s is no longer in %s, or the server may no longer see it. Its project goes with it", id, *org)
 				}
 			}
@@ -310,7 +312,9 @@ func runServer(args []string) {
 				}
 				repos = append(repos, snap)
 			}
-			store.Apply(people, all, repos)
+			// Only what GitHub said is gone goes: a project that was added
+			// while this was asked is not on the list, and stays.
+			store.ApplyAsked(people, all, repos, gone)
 			// A project made from a template on GitHub before Sprintless
 			// remembered that is asked about once.
 			for _, id := range store.Untemplated() {

@@ -552,9 +552,30 @@ func (s *Store) TakeTemplateUpdate(projectID, owner string) (ProjectView, error)
 // does not know makes it a project. What Sprintless itself decides is left
 // alone: the pipeline, what is in which gate, the changes and their results.
 func (s *Store) Apply(people []string, all []Repository, repos []Snapshot) {
+	s.sync(people, all, repos, func(id string) bool {
+		return !slices.ContainsFunc(all, func(r Repository) bool { return r.Name == id })
+	})
+}
+
+// ApplyAsked is Apply for a server that asked GitHub a while ago: a project only
+// goes when its repository is named in gone, which GitHub has said for each
+// by name. The list of repositories does not decide it. It was made before
+// the snapshots were, which takes a while, and a project that was added in
+// the meantime is not on it: it would be gone again the moment it was made.
+func (s *Store) ApplyAsked(people []string, all []Repository, repos []Snapshot, gone []string) {
+	s.sync(people, all, repos, func(id string) bool { return slices.Contains(gone, id) })
+}
+
+func (s *Store) sync(people []string, all []Repository, repos []Snapshot, gone func(id string) bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	defer s.save()
+	// A repository that was made here since the list was asked for is kept on it.
+	for _, p := range s.projects {
+		if !gone(p.ID) && !slices.ContainsFunc(all, func(r Repository) bool { return r.Name == p.ID }) {
+			all = append(all, Repository{Name: p.ID})
+		}
+	}
 	s.members, s.repos = people, all
 	for _, login := range people {
 		if !slices.ContainsFunc(s.people, func(p Person) bool { return p.Name == login }) {
@@ -562,9 +583,7 @@ func (s *Store) Apply(people []string, all []Repository, repos []Snapshot) {
 		}
 	}
 	// A repository that is gone takes its project with it.
-	s.projects = slices.DeleteFunc(s.projects, func(p *Project) bool {
-		return !slices.ContainsFunc(all, func(r Repository) bool { return r.Name == p.ID })
-	})
+	s.projects = slices.DeleteFunc(s.projects, func(p *Project) bool { return gone(p.ID) })
 	for _, r := range repos {
 		if !slices.ContainsFunc(all, func(a Repository) bool { return a.Name == r.ID }) {
 			continue
