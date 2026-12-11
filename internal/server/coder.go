@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/OCM-digital/sprintless/internal/offsite"
 	"io"
 	"net"
 	"net/http"
@@ -28,6 +29,9 @@ import (
 // Options is what a server can have besides the projects: the parts of
 // Sprintless Coder that depend on where the server runs.
 type Options struct {
+	// Offsite keeps a copy of the server's own setup in an object store.
+	// Nil, it is not kept anywhere else.
+	Offsite *offsite.Keeper
 	// PreviewDomain is the domain the local servers of projects are shown
 	// under, each on a name of its own in front of it: with
 	// preview.example.com, a project is seen at

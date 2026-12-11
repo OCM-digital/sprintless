@@ -1281,3 +1281,22 @@ body.coder-solo .coder { border: 0; border-radius: 0; }
 .env-deploy.sent { color: var(--muted); font-weight: 400; }
 .env-deploy-link { color: inherit; font-weight: 650; }
 .working-on.offline { border-style: dotted; }
+
+/* The backup of the server's own setup, above those of the repositories. */
+.backup-setup { padding: 14px 16px; margin-bottom: 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.backup-setup h3 { margin: 0 0 6px; font-size: 1rem; }
+.backup-setup .hint { margin: 0 0 12px; }
+.backup-setup-state { margin: 0 0 12px; font-weight: 600; }
+.backup-setup .form-error { margin: 0 0 12px; }
+.backup-setup-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+.backup-setup-form .wide { grid-column: 1 / -1; }
+.backup-setup-form label > span { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 4px; }
+.backup-setup-form input, .backup-setup-form textarea { width: 100%; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+.backup-setup-form textarea { font-family: var(--mono); font-size: 0.85rem; resize: vertical; }
+.backup-setup-form small { display: block; color: var(--muted); font-size: 0.8rem; margin-top: 4px; }
+.backup-setup-form .form-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.backup-passphrase { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; align-items: center; margin: 0 0 14px; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--waiting, var(--line)); background: color-mix(in srgb, var(--waiting, #b7791f) 12%, transparent); }
+.backup-passphrase b, .backup-passphrase p, .backup-passphrase .wide { grid-column: 1 / -1; margin: 0; }
+.backup-passphrase button { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 6px 14px; }
+.backup-passphrase code { font-family: var(--mono); font-size: 1.05rem; user-select: all; overflow-wrap: anywhere; }
+@media (max-width: 640px) { .backup-setup-form { grid-template-columns: minmax(0, 1fr); } }

@@ -24,6 +24,7 @@ import (
 	"github.com/OCM-digital/sprintless/internal/backup"
 	"github.com/OCM-digital/sprintless/internal/model"
 	"github.com/OCM-digital/sprintless/internal/netlify"
+	"github.com/OCM-digital/sprintless/internal/offsite"
 	"github.com/OCM-digital/sprintless/internal/review"
 	"github.com/OCM-digital/sprintless/internal/vault"
 	"github.com/OCM-digital/sprintless/web"
@@ -307,11 +308,15 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 	// The backups of the organization's repositories: which there are, how
 	// long they are kept, making one now and fetching one. Only for an
 	// administrator. Without real repositories there are none.
-	backedUp := func(w http.ResponseWriter) {
+	backedUpWith := func(w http.ResponseWriter, passphrase string) {
 		out := struct {
 			Enabled bool `json:"enabled"`
 			Keep    int  `json:"keep"` // how many days they are kept
 			backup.Status
+			Offsite *offsite.Status        `json:"offsite,omitempty"`
+			Setup   *model.SetupBackupView `json:"setup,omitempty"`
+			// The passphrase, the one time it is told: when it was just made.
+			Passphrase string `json:"passphrase,omitempty"`
 		}{Keep: store.BackupDays()}
 		if out.Keep == 0 {
 			out.Keep = backup.DefaultDays
@@ -319,8 +324,70 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 		if out.Status.Days = []backup.Day{}; backups != nil {
 			out.Enabled, out.Status = true, backups.Status()
 		}
+		// The server's own setup, kept in an object store once an
+		// administrator has said which.
+		if opts.Offsite != nil {
+			status, settings := opts.Offsite.Status(), store.SetupBackupSettings()
+			out.Offsite, out.Setup, out.Passphrase = &status, &settings, passphrase
+		}
 		writeJSON(w, http.StatusOK, out)
 	}
+	backedUp := func(w http.ResponseWriter) { backedUpWith(w, "") }
+	noSetup := func(w http.ResponseWriter) bool {
+		if opts.Offsite == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Made-up projects have no setup to back up."})
+		}
+		return opts.Offsite == nil
+	}
+	// Where the setup is backed up to. Saved, a backup is made right away,
+	// so what is wrong with it shows now and not the day it is needed. The
+	// passphrase is made here and told this once.
+	mux.HandleFunc("PUT /api/backups/setup", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Endpoint  string   `json:"endpoint"`
+			Region    string   `json:"region"`
+			Bucket    string   `json:"bucket"`
+			AccessKey string   `json:"accessKey"`
+			SecretKey string   `json:"secretKey"`
+			Days      int      `json:"days"`
+			Files     []string `json:"files"`
+		}
+		if !may(w, r) || !readJSON(w, r, &body) || noSetup(w) {
+			return
+		}
+		passphrase, err := store.SetSetupBackup(model.SetupBackup{Endpoint: body.Endpoint, Region: body.Region, Bucket: body.Bucket,
+			AccessKey: body.AccessKey, SecretKey: body.SecretKey, Days: body.Days, Files: body.Files})
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if store.SetupBackup().Ready() {
+			opts.Offsite.Backup(true) // how it went is in the status
+		}
+		backedUpWith(w, passphrase)
+	})
+	mux.HandleFunc("POST /api/backups/setup/passphrase", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r) || noSetup(w) {
+			return
+		}
+		passphrase, err := store.NewSetupPassphrase()
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		opts.Offsite.Backup(true)
+		backedUpWith(w, passphrase)
+	})
+	mux.HandleFunc("POST /api/backups/setup", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r) || noSetup(w) {
+			return
+		}
+		if _, err := opts.Offsite.Backup(true); err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "The server's setup could not be backed up: " + err.Error()})
+			return
+		}
+		backedUp(w)
+	})
 	mux.HandleFunc("GET /api/backups", func(w http.ResponseWriter, r *http.Request) {
 		if may(w, r) {
 			backedUp(w)

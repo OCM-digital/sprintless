@@ -29,6 +29,8 @@ type stored struct {
 	SprintlessTemplatesOnly bool `json:",omitempty"`
 	// How many changes are shown running at a time; 0 is not set.
 	PreviewMax int `json:",omitempty"`
+	// Where the server's own setup is backed up to.
+	SetupBackup SetupBackup `json:",omitzero"`
 }
 
 // OpenStore returns a store for real repositories, with what the file at
@@ -48,7 +50,7 @@ func OpenStore(path string, forge Forge) (*Store, error) {
 	}
 	s.projects, s.people, s.nextID, s.anthropicKey, s.netlify = v.Projects, v.People, v.NextID, v.AnthropicKey, v.Netlify
 	s.backupDays, s.changeTerm = v.BackupDays, v.ChangeTerm
-	s.sprintlessOnly, s.previewMax = v.SprintlessTemplatesOnly, v.PreviewMax
+	s.sprintlessOnly, s.previewMax, s.setupBackup = v.SprintlessTemplatesOnly, v.PreviewMax, v.SetupBackup
 	for _, p := range s.projects {
 		p.withPreview()
 		p.withFromZero()
@@ -71,7 +73,7 @@ func (s *Store) save() {
 	if s.Path == "" {
 		return
 	}
-	data, err := json.MarshalIndent(stored{s.projects, s.people, s.nextID, s.anthropicKey, s.netlify, s.backupDays, s.changeTerm, s.sprintlessOnly, s.previewMax}, "", "  ")
+	data, err := json.MarshalIndent(stored{s.projects, s.people, s.nextID, s.anthropicKey, s.netlify, s.backupDays, s.changeTerm, s.sprintlessOnly, s.previewMax, s.setupBackup}, "", "  ")
 	if err == nil {
 		if err = os.MkdirAll(filepath.Dir(s.Path), 0o755); err == nil {
 			// Written beside the file and moved over it, so a crash leaves the old one.

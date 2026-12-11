@@ -2966,6 +2966,7 @@ function openAddProject() {
 // The administration page: what each person may do, and the server's keys.
 let settings = null; // what the server says is set, asked for when the page opens
 let backups = null; // the backups of the repositories, asked for when the page opens
+let setupPassphrase = ""; // the passphrase of the setup's backups, shown from when it is made until it is put away
 let backupTimer; // asks again while a backup is being made
 let netlifyDomains = {}; // the domains of each account on Netlify, asked for when the page shows the account
 const openBackups = new Set(); // the days whose repositories are shown
@@ -2985,11 +2986,129 @@ function backupsEl() {
   const act = async (method, path, body) => {
     try {
       backups = await api(method, `/api/backups${path}`, body);
+      if (backups.passphrase) setupPassphrase = backups.passphrase;
     } catch (err) {
       toast(err.message);
     }
     render();
   };
+  // The server's own setup, which is kept somewhere else than the server:
+  // where to, set here, and how the last backup went.
+  const setup = backups.offsite || {};
+  const set = backups.setup || { files: [] };
+  const field = (name, label, attrs, hint) =>
+    h("label", {}, h("span", {}, label), h("input", { name, autocomplete: "off", spellcheck: "false", ...attrs }), hint && h("small", {}, hint));
+  const setupForm = h(
+    "form",
+    {
+      class: "backup-setup-form",
+      onsubmit: (e) => {
+        e.preventDefault();
+        const f = new FormData(e.target);
+        act("PUT", "/setup", {
+          endpoint: f.get("endpoint"),
+          region: f.get("region"),
+          bucket: f.get("bucket"),
+          accessKey: f.get("accessKey"),
+          secretKey: f.get("secretKey"),
+          days: Number(f.get("days")) || 0,
+          files: String(f.get("files")).split("\n"),
+        });
+      },
+    },
+    field("endpoint", "Address of the object store", { type: "url", value: set.endpoint || "", placeholder: "https://fsn1.your-objectstorage.com", required: true }, "Any store that speaks S3."),
+    field("bucket", "Bucket", { value: set.bucket || "", required: true }),
+    field("region", "Region", { value: set.region || "", placeholder: "Only if the store wants one" }),
+    field("accessKey", "Access key", { value: set.accessKey || "", required: true }),
+    field(
+      "secretKey",
+      "Secret key",
+      { type: "password", autocomplete: "new-password", required: !set.secretKeySet, placeholder: set.secretKeySet ? "Set. Type a new one to replace it" : "" },
+      "Kept on the server and never shown again."
+    ),
+    field("days", "Days a backup is kept", { type: "number", min: "1", max: "3650", value: String(set.days || 30), required: true }, "The ten newest are kept however old."),
+    h(
+      "label",
+      { class: "wide" },
+      h("span", {}, "More files of the server to take along"),
+      h("textarea", { name: "files", rows: "2", spellcheck: "false", placeholder: "/etc/systemd/system/sprintless.service" }, (set.files || []).join("\n")),
+      h("small", {}, "One whole path on each line: the unit the service is started by, the settings of the proxy in front of it. The server's own files are always taken.")
+    ),
+    h(
+      "div",
+      { class: "form-buttons wide" },
+      set.ready && h("button", { type: "button", onclick: () => act("POST", "/setup") }, "Back up now"),
+      set.ready &&
+        h(
+          "button",
+          {
+            type: "button",
+            title: "For when the passphrase is lost or someone else has seen it. The backups that are there stay locked with the one they were made with.",
+            onclick: () => act("POST", "/setup/passphrase"),
+          },
+          "Make a new passphrase"
+        ),
+      set.bucket &&
+        h(
+          "button",
+          {
+            type: "button",
+            class: "danger-quiet",
+            title: "The server forgets where the backups go, the keys and the passphrase. The backups that are there stay.",
+            onclick: () => confirm("Stop backing up the server's setup? The server forgets where the backups go, the keys and the passphrase. The backups that are there stay, locked with the passphrase you kept.") && act("PUT", "/setup", {}),
+          },
+          "Stop backing up"
+        ),
+      h("button", { type: "submit", class: "primary" }, set.bucket ? "Save and back up" : "Save and make the first backup")
+    )
+  );
+  const setupEl = h(
+    "div",
+    { class: "backup-setup" },
+    h("h3", {}, "The server's setup"),
+    h(
+      "p",
+      { class: "hint" },
+      "What is nowhere else than on this server: the pipelines, the changes and release logs, the roles, the tokens set on this page, the vault with the secrets of the environments, the settings and the key of the GitHub App. A copy is kept in a bucket of an object store, as one file locked with a passphrase, and a new one is made whenever something has changed. With it, sprintless restore sets a new server up where this one was."
+    ),
+    // Told once, when it was just made.
+    setupPassphrase &&
+      h(
+        "div",
+        { class: "backup-passphrase", role: "alert" },
+        h("b", {}, "The passphrase the backups are locked with"),
+        h("code", {}, setupPassphrase),
+        h("button", { type: "button", onclick: () => navigator.clipboard.writeText(setupPassphrase).then(() => good("Copied the passphrase")) }, "Copy"),
+        h(
+          "p",
+          {},
+          "Keep it somewhere else than this server now, such as a password manager, with the address, the bucket and the two keys. It is not shown again, and without it no backup can be opened."
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "wide",
+            onclick: () => {
+              setupPassphrase = "";
+              render();
+            },
+          },
+          "I have kept it. Put it away"
+        )
+      ),
+    setup.on &&
+      h(
+        "p",
+        { class: setup.problem ? "form-error" : "backup-setup-state", role: setup.problem ? "alert" : null },
+        setup.problem
+          ? `The last backup to ${setup.where} could not be made: ${setup.problem}`
+          : setup.name
+            ? `The last backup was made ${ago(setup.last)}, to ${setup.where} (${size(setup.size)}).`
+            : `No backup has been made to ${setup.where} yet.`
+      ),
+    setupForm
+  );
   const days = h("input", { type: "number", name: "days", min: "1", max: "3650", value: String(backups.keep), required: true, "aria-label": "Days backups are kept" });
   const repoRow = (day, r) =>
     h(
@@ -3011,6 +3130,7 @@ function backupsEl() {
       r.from ? h("a", { class: "backup-get", href: `/api/backups/${day.date}/${encodeURIComponent(r.name)}.zip`, download: "" }, "Download") : h("span", {})
     );
   return [
+    setupEl,
     h(
       "form",
       {

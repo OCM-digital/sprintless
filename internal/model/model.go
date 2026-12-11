@@ -859,6 +859,7 @@ type Store struct {
 	anthropicKey string
 	backupDays   int // how many days backups of the repositories are kept; 0 is not set
 	previewMax   int // how many changes are shown running at a time; 0 is not set
+	setupBackup  SetupBackup
 	// What a request for change is called everywhere people see one; empty
 	// is DefaultChangeTerm.
 	changeTerm string

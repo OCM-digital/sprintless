@@ -28,6 +28,7 @@ import (
 	"github.com/OCM-digital/sprintless/internal/github"
 	"github.com/OCM-digital/sprintless/internal/model"
 	"github.com/OCM-digital/sprintless/internal/netlify"
+	"github.com/OCM-digital/sprintless/internal/offsite"
 	"github.com/OCM-digital/sprintless/internal/review"
 	"github.com/OCM-digital/sprintless/internal/runner"
 	"github.com/OCM-digital/sprintless/internal/server"
@@ -76,6 +77,15 @@ On the server:
                                           SPRINTLESS_PREVIEW_IDLE, how long one runs with nobody looking (3h);
                                           the rest sleep until someone opens them. SPRINTLESS_PREVIEW_MEMORY
                                           and SPRINTLESS_PREVIEW_CPUS, what one may use, as Docker writes them
+  sprintless backup -org <name>         Make a backup of the server's setup now, where the server is started:
+                                        the settings, the state, the vault with its key and the key of the
+                                        GitHub App, as one file locked with a passphrase, in the bucket an
+                                        administrator has named on the administration page. The server makes
+                                        one by itself whenever something has changed
+  sprintless restore -org <name>        Put the newest backup's files back, in the folder the server is to be
+                    [-to folder]        started in. It asks where the backups are and for the passphrase.
+                    [-list]             -list shows the backups there are, -from takes another than the
+                    [-from name] [-force]   newest, and -force writes over the files that are there
 
 To develop Sprintless itself, "make up" runs the server on a Gitea in a container in place of GitHub.
 
@@ -131,6 +141,10 @@ func main() {
 		}
 	case "server":
 		runServer(os.Args[2:])
+	case "backup":
+		err = runBackup(os.Args[2:])
+	case "restore":
+		err = runRestore(os.Args[2:])
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
@@ -344,6 +358,16 @@ func runServer(args []string) {
 		backups = &backup.Keeper{Dir: *backupDir, Source: gh, Days: store.BackupDays, Log: log.Printf}
 		log.Printf("The repositories are backed up every day to %s", *backupDir)
 		go backups.Loop(context.Background(), 30*time.Minute)
+		// The server's own setup is kept in an object store, once an
+		// administrator has said which: what a new server needs to be where
+		// this one is.
+		opts.Offsite = &offsite.Keeper{Config: offsiteConfig(store, *org), Files: setupFiles(store, *env, *data), Org: *org, Log: log.Printf}
+		if status := opts.Offsite.Status(); status.On {
+			log.Printf("The server's setup is backed up to %s whenever it has changed, looked at every hour", status.Where)
+		} else {
+			log.Print("The server's setup is not backed up anywhere yet: an administrator says where on the administration page")
+		}
+		go opts.Offsite.Run(context.Background(), time.Hour)
 	}
 	// A project's local server is shown on a name of its own under a domain.
 	// Unless another is set, that is the address people reach the server

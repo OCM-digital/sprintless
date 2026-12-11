@@ -256,6 +256,53 @@ mise exec -- go run ./cmd/sprintless server -org your-org
 
 Use a test organization for now. Sprintless opens and merges real pull requests.
 
+### Backing up the server's setup
+
+The code is on GitHub, but the server holds things that are nowhere else: the
+pipelines, the changes and release logs, the roles, the tokens an
+administrator added, the vault with the secrets of the environments and its
+key, the settings and the private key of the GitHub App. The server keeps a
+copy of all of that in a bucket of an object store that speaks S3, once an
+administrator has said which on the administration page, under Backups: the
+address of the store, the bucket, the access key and the secret key.
+
+- A backup is one file, `sprintless-<org>/<time>.sprintless-backup`, locked
+  with a passphrase: it holds every token and key of the server, so it is
+  never kept as it is. Sprintless makes the passphrase and shows it once,
+  when the settings are first saved. **Keep it somewhere else than the
+  server**, such as a password manager, with the address, the bucket and the
+  two keys. Without the passphrase no backup can be opened. A new one can be
+  made on the same page; the backups that are there stay locked with the one
+  they were made with.
+- Saving the settings makes a backup right away, so what is wrong with them
+  shows then and not the day the backup is needed. After that a new one is
+  made when the server starts and whenever something has changed since the
+  last, looked at every hour. They are kept for 30 days, or as many as the
+  page says; the ten newest are kept however old.
+- More files of the server can be named to be taken along: the unit the
+  service is started by, the settings of the proxy in front of it.
+- The page shows when the last one was made and why one failed, and has a
+  button that makes one now. So does `sprintless backup -org <name>`, run
+  where the server is started.
+- The secret key and the passphrase are never shown again once they are set.
+
+To set the server up again on a new machine: install `sprintless`, and in the
+folder the server is to be started in run
+
+```
+sprintless restore -org <name>
+```
+
+It asks for the address of the store, the bucket, the two keys and the
+passphrase, and puts every file back where it was: the ones beside the server
+in this folder (or the one named with `-to`), the others at their own place.
+`-list` shows the backups there are and `-from` takes another than the newest.
+Then start the server as before; where it is backed up to comes back with the
+rest. What a new machine needs besides is Docker for the previews, the proxy
+in front of the server and the DNS that points at it. The daily backups of the
+repositories are not part of this: they are copies of what GitHub has, and
+start anew.
+
 ## Sprintless Coder
 
 Every project has a **Coder** tab, set apart from the others: a code editor
