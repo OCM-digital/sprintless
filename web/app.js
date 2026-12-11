@@ -409,7 +409,7 @@ function card(req, check, where = "gate") {
           !check.later &&
           mayApprove(check) && [
             // What is approved can be looked at first, where it runs.
-            shownItem() && previewLink(project(), shownItem(), "card-preview"),
+            shownItem() && previewButton(project(), shownItem(), check, "card-preview"),
             h(
               "button",
               { class: "approve", onclick: () => change("POST", `/items/${state.itemId}/approvals`, { requirementId: req.id }) },
@@ -746,6 +746,32 @@ function previewLink(p, i, cls = "env-link") {
     },
     "See it running ↗",
     note && h("span", { class: "preview-note" }, ` · ${note}`)
+  );
+}
+
+// previewButton opens a change for whoever is to approve it, beside the
+// button that approves it: at the address the approval names, or else where
+// Sprintless runs the change in a container of its own. There the page says
+// that it is being spun up until the website answers.
+function previewButton(p, i, check, cls = "") {
+  const own = check?.previewUrl;
+  const at = own ? null : previewOf(p, i);
+  if (!own && !at) return null;
+  const note = at && PREVIEW_NOTE[at.state];
+  return h(
+    "a",
+    {
+      class: `preview-button ${cls} ${at?.state ?? ""}`,
+      href: own ? link(own) : at.url,
+      target: "_blank",
+      rel: "noopener",
+      title: own
+        ? `Look at “${i.title}” at ${own}, the address this approval names`
+        : [`Look at “${i.title}” running on the Sprintless server`, at.commit && `on the commit ${at.commit.slice(0, 7)}`, at.problem || at.doing, note && `It is ${note}`].filter(Boolean).join(" · "),
+      onclick: (e) => e.stopPropagation(),
+    },
+    h("span", { class: "preview-button-mark", "aria-hidden": "true" }, "▶"),
+    "Preview"
   );
 }
 
@@ -2391,7 +2417,7 @@ function taskEl({ p, i, c }) {
         rest.length > 0 ? ` · Not met yet: ${rest.map((x) => x.name).join(", ")}` : i.draft ? " · A draft, so it waits until it is marked ready" : " · Everything else is met"
       )
     ),
-    previewLink(p, i, "my-task-preview"),
+    previewButton(p, i, c, "my-task-preview"),
     approve
   );
 }
@@ -3722,6 +3748,47 @@ function openForm(kind, existing) {
   const form = FORMS[kind];
   const error = h("p", { class: "form-error", role: "alert", hidden: true });
   const who = kind === "approval" && whoApproves(project(), existing);
+  // Where whoever approves looks at the change first: where Sprintless runs
+  // it, or at an address of one's own.
+  const ownAddress = h("input", {
+    type: "text",
+    name: "previewUrl",
+    value: existing?.previewUrl ?? "",
+    placeholder: "https://staging.example.com",
+    autocomplete: "off",
+    spellcheck: "false",
+    "aria-label": "The address to preview at",
+  });
+  const previewKind = (value, title, text) =>
+    h(
+      "label",
+      { class: "preview-kind" },
+      h("input", {
+        type: "radio",
+        name: "previewKind",
+        value,
+        checked: value === (existing?.previewUrl ? "own" : "sprintless"),
+        onchange: () => {
+          ownAddress.hidden = value !== "own";
+          ownAddress.required = value === "own";
+          if (value === "own") ownAddress.focus();
+        },
+      }),
+      h("span", {}, h("b", {}, title), h("small", {}, text))
+    );
+  ownAddress.hidden = !existing?.previewUrl;
+  ownAddress.required = Boolean(existing?.previewUrl);
+  const preview =
+    kind === "approval" &&
+    h(
+      "fieldset",
+      { class: "preview-kinds" },
+      h("legend", {}, "What the Preview button opens"),
+      previewKind("sprintless", "The change, run by Sprintless", "Sprintless spins the change up in a container of its own on this server and shows it. It sleeps again when the change is approved, or when nobody has looked at it for a while."),
+      previewKind("own", "An address of your own", "A website that is there already, such as a staging one. {branch} and {number} in the address become the change’s branch and its pull request’s number."),
+      ownAddress
+    );
+  const read = () => ({ ...(who ? who.read() : {}), ...(preview ? { previewUrl: el.elements.previewKind.value === "own" ? ownAddress.value : "" } : {}) });
   const el = h(
     "form",
     {
@@ -3730,8 +3797,8 @@ function openForm(kind, existing) {
         try {
           const at = `/api/projects/${state.projectId}/requirements`;
           const updated = existing
-            ? await api("PUT", `${at}/${encodeURIComponent(existing.id)}/approver`, who.read())
-            : await api("POST", at, { kind, ...Object.fromEntries(new FormData(el)), ...(who ? who.read() : {}) });
+            ? await api("PUT", `${at}/${encodeURIComponent(existing.id)}/approver`, read())
+            : await api("POST", at, { kind, name: el.elements.name.value, detail: el.elements.detail?.value, ...read() });
           state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
           dialog.close();
           render();
@@ -3760,6 +3827,7 @@ function openForm(kind, existing) {
         who,
         h("small", {}, "Anyone with the role, or the one person you pick. Whoever it is sees the change under “Your tasks” when it waits for them.")
       ),
+    preview,
     !existing && h("p", { class: "form-note" }, "It lands under “Tests not in pipeline”. Drag it to a gate from there."),
     error,
     h(
@@ -4709,6 +4777,7 @@ async function openChange(id) {
         h(
           "div",
           { class: "journey-act" },
+          previewButton(project(), item, c),
           h(
             "button",
             {

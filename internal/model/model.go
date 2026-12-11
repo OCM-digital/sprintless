@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -84,6 +85,39 @@ type Requirement struct {
 	User string `json:"user,omitempty"`
 	// The test Sprintless comes with that this is, when it is one of them.
 	Catalog string `json:"catalog,omitempty"`
+	// Approvals: where whoever approves looks at the change first, when
+	// that is an address of one's own, such as a staging website. {branch}
+	// in it is the change's branch and {number} its pull request's number.
+	// Empty, it is where Sprintless runs the change itself.
+	PreviewURL string `json:"previewUrl,omitempty"`
+}
+
+// previewURL checks an address to look at a change at, and returns it as it
+// is kept. Empty is none: the change is looked at where Sprintless runs it.
+func previewURL(address string) (string, error) {
+	address = strings.TrimSpace(address)
+	if address == "" {
+		return "", nil
+	}
+	if !strings.Contains(address, "://") {
+		address = "https://" + address
+	}
+	// What is filled in later is not what makes it an address.
+	u, err := url.Parse(strings.NewReplacer("{branch}", "branch", "{number}", "1").Replace(address))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || strings.ContainsAny(address, " \t\n") {
+		return "", fmt.Errorf("The address to preview at is written as https://staging.example.com. {branch} and {number} in it become the change's branch and its pull request's number: %w", ErrInvalid)
+	}
+	return address, nil
+}
+
+// previewAt is the address an approval's own preview is at for a change.
+func (r Requirement) previewAt(it Item) string {
+	if r.PreviewURL == "" {
+		return ""
+	}
+	// A branch is made fit for a host name, the way those who deploy branches do.
+	branch := strings.Trim(regexp.MustCompile(`[^a-z0-9-]+`).ReplaceAllString(strings.ToLower(it.Branch), "-"), "-")
+	return strings.NewReplacer("{branch}", branch, "{number}", strings.TrimPrefix(it.Ref, "#")).Replace(r.PreviewURL)
 }
 
 // approver returns who gives an approval: the person, or else the role.
@@ -224,6 +258,9 @@ type Check struct {
 	// Approvals: the tests and reviews of the gate have not all passed yet,
 	// so it cannot be given. A person approves what has passed everything else.
 	Later bool `json:"later,omitempty"`
+	// Approvals: the address of one's own to look at the change at, when
+	// the approval names one.
+	PreviewURL string `json:"previewUrl,omitempty"`
 	// The test Sprintless comes with that this is, when it is one of them.
 	Catalog string `json:"catalog,omitempty"`
 }
@@ -462,6 +499,7 @@ func Evaluate(p *Project, it Item) ItemView {
 		if r.Kind == KindApproval {
 			c.Role, c.User = r.approver()
 			c.By = res.By
+			c.PreviewURL = r.previewAt(it)
 			if res.Status != StatusPassed && !checked {
 				c.Later = true
 				c.Summary = "Given when the tests have passed"
@@ -1474,7 +1512,7 @@ func (s *Store) approval(p *Project, role, user string) (string, string, error) 
 
 // SetApprover changes who gives an approval, wherever the approval is. What
 // has been approved already stays approved.
-func (s *Store) SetApprover(projectID, reqID, role, user string) (ProjectView, error) {
+func (s *Store) SetApprover(projectID, reqID, role, user, preview string) (ProjectView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	defer s.save()
@@ -1504,7 +1542,10 @@ func (s *Store) SetApprover(projectID, reqID, role, user string) (ProjectView, e
 	if role, user, err = s.approval(p, role, user); err != nil {
 		return ProjectView{}, err
 	}
-	req.Role, req.User = role, user
+	if preview, err = previewURL(preview); err != nil {
+		return ProjectView{}, err
+	}
+	req.Role, req.User, req.PreviewURL = role, user, preview
 	return p.view(), nil
 }
 
@@ -1550,10 +1591,12 @@ func (s *Store) Add(projectID string, r Requirement) (ProjectView, error) {
 	r = Requirement{
 		Kind: r.Kind, Name: strings.TrimSpace(r.Name),
 		Detail: strings.TrimSpace(r.Detail), Duration: strings.TrimSpace(r.Duration),
-		Role: r.Role, User: r.User,
+		Role: r.Role, User: r.User, PreviewURL: r.PreviewURL,
 	}
 	if r.Kind != KindApproval {
-		r.Role, r.User = "", ""
+		r.Role, r.User, r.PreviewURL = "", "", ""
+	} else if r.PreviewURL, err = previewURL(r.PreviewURL); err != nil {
+		return ProjectView{}, err
 	} else if r.Role, r.User, err = s.approval(p, r.Role, r.User); err != nil {
 		return ProjectView{}, err
 	}

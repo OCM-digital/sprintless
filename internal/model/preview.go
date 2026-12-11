@@ -23,6 +23,9 @@ type Preview struct {
 	// changed: a preview runs with them, and is started again when they do.
 	Environment string
 	Secrets     int
+	// Every approval the change waits for at its gate has been given, so
+	// nobody needs to look at it right now.
+	Approved bool
 }
 
 // Previews returns the changes that are to be shown running. A made-up
@@ -44,9 +47,19 @@ func (s *Store) Previews() []Preview {
 			if it.Kind != "pr" || it.Branch == "" {
 				continue
 			}
+			asked, given := 0, 0
+			for _, c := range Evaluate(p, it).Checks {
+				if c.Kind == KindApproval {
+					asked++
+					if c.Status == StatusPassed {
+						given++
+					}
+				}
+			}
 			out = append(out, Preview{
 				Project: p.ID, Repo: p.Repo, Item: it.ID, Title: it.Title, Branch: it.Branch,
 				Environment: env.Name, Secrets: p.SecretVersions[PreviewID],
+				Approved: asked > 0 && given == asked,
 			})
 		}
 	}

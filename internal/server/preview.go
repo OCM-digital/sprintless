@@ -55,7 +55,7 @@ func (c *coderServer) showChange(w http.ResponseWriter, r *http.Request, project
 		if doing == "" {
 			doing = "Its website does not answer yet."
 		}
-		previewPage(w, r, fmt.Sprintf("“%s” is being started", title), doing, "", true, false)
+		startingPage(w, r, title, doing)
 	}
 	switch {
 	case !ok:

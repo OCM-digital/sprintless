@@ -442,8 +442,15 @@ the server, and the log says what is missing.
 
 A change that is submitted, as a draft or ready, is shown running on the
 Sprintless server until it is merged: wherever its approval is asked for,
-**See it running** opens it. The server needs Docker for it, and the same
-domain local servers are shown under (see Sprintless Coder below).
+**Preview** opens it, beside the button that approves. While the change is
+being spun up the page says so, and gives way to the website the moment it
+answers. The server needs Docker for it, and the same domain local servers
+are shown under (see Sprintless Coder below).
+
+An approval can instead name an address of its own for **Preview** to open,
+such as a staging website: click the approval in the pipeline and pick it.
+`{branch}` and `{number}` in the address become the change's branch and its
+pull request's number, as in `https://{branch}--shop.netlify.app`.
 
 Each change gets a container of its own, made from the image development
 environments are made from. The `sprintless` tool in it fetches the
@@ -455,8 +462,9 @@ it runs while it is developed, not what `make package` builds.
 - The secrets of the environment **Pull request preview** are its `.env`.
 - The previews of a project share a volume, so the tools and packages one
   installed are there for the next.
-- A preview nobody has opened for three hours is put to sleep, and woken by
-  the next who opens it. Four run at a time; the ones looked at longest ago
+- A preview is put to sleep when every approval its change waits for has
+  been given, and when nobody has opened it for three hours. The next who
+  opens it wakes it. Four run at a time; the ones looked at longest ago
   sleep. An administrator says how many run at a time on the
   administration page, under **Previews**; `SPRINTLESS_PREVIEW_MAX` is what
   holds until then. `SPRINTLESS_PREVIEW_IDLE` (such as `1h`) says how long

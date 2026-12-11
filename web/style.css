@@ -1300,3 +1300,25 @@ body.coder-solo .coder { border: 0; border-radius: 0; }
 .backup-passphrase button { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 6px 14px; }
 .backup-passphrase code { font-family: var(--mono); font-size: 1.05rem; user-select: all; overflow-wrap: anywhere; }
 @media (max-width: 640px) { .backup-setup-form { grid-template-columns: minmax(0, 1fr); } }
+
+/* The button that opens a change for whoever is to approve it, beside Approve. */
+.preview-button {
+  display: inline-flex; align-items: center; gap: 5px; flex: none; margin-left: auto;
+  border: 1px solid var(--accent); border-radius: 6px; padding: 1px 10px;
+  color: var(--accent); background: var(--surface); font-size: 0.8rem; font-weight: 600; text-decoration: none; white-space: nowrap;
+}
+.preview-button:hover { background: var(--accent); color: var(--accent-ink); }
+.preview-button-mark { font-size: 0.6rem; }
+.preview-button.failed { border-color: var(--failed); color: var(--failed); }
+.preview-button + .approve { margin-left: 6px; }
+.my-task .preview-button { padding: 5px 14px; font-size: 0.9rem; border-radius: 8px; }
+.journey-act .preview-button { margin-left: 0; margin-right: 6px; padding: 2px 10px; }
+
+/* Choosing what the Preview button of an approval opens. */
+.preview-kinds { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0 0 12px; display: grid; gap: 8px; }
+.preview-kinds legend { font-size: 0.85rem; font-weight: 600; padding: 0 4px; }
+.dialog .preview-kind { display: flex; align-items: flex-start; gap: 8px; margin: 0; cursor: pointer; }
+.dialog .preview-kind input { width: auto; margin-top: 3px; flex: none; }
+.dialog .preview-kind span { display: block; margin: 0; font-weight: 400; font-size: 0.9rem; }
+.dialog .preview-kind b { display: block; }
+.dialog .preview-kind small { margin-top: 1px; }

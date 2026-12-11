@@ -537,7 +537,7 @@ func (c *Client) List() (people []string, repos []model.Repository, err error) {
 	for _, m := range members {
 		people = append(people, m.Login)
 	}
-	var list []struct {
+	type listed struct {
 		Name          string   `json:"name"`
 		FullName      string   `json:"full_name"`
 		Description   string   `json:"description"`
@@ -547,8 +547,18 @@ func (c *Client) List() (people []string, repos []model.Repository, err error) {
 		DefaultBranch string   `json:"default_branch"`
 		Topics        []string `json:"topics"`
 	}
-	if err := c.call("GET", "/orgs/"+c.Org+"/repos?per_page=100&sort=full_name", nil, &list); err != nil {
-		return nil, nil, err
+	// An organization with more than a hundred repositories has them on
+	// several pages.
+	var list []listed
+	for page := 1; ; page++ {
+		var got []listed
+		if err := c.call("GET", fmt.Sprintf("/orgs/%s/repos?per_page=100&sort=full_name&page=%d", c.Org, page), nil, &got); err != nil {
+			return nil, nil, err
+		}
+		list = append(list, got...)
+		if len(got) < 100 {
+			break
+		}
 	}
 	repos = []model.Repository{}
 	for _, r := range list {
@@ -567,6 +577,18 @@ func (c *Client) List() (people []string, repos []model.Repository, err error) {
 		})
 	}
 	return people, repos, nil
+}
+
+// Gone reports whether a repository is no longer in the organization, or no
+// longer one the server may see: asked for by name, it is not there. A list
+// of the repositories can lack one for other reasons, such as a repository
+// that was made a moment ago, so only this says that one is gone.
+func (c *Client) Gone(name string) (bool, error) {
+	err := c.call("GET", "/repos/"+c.Org+"/"+url.PathEscape(name), nil, nil)
+	if missing(err) {
+		return true, nil
+	}
+	return false, err
 }
 
 // Create makes a new private repository in the organization from a template there.

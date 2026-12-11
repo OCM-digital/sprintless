@@ -806,11 +806,14 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 		var body struct {
 			Role string `json:"role"`
 			User string `json:"user"`
+			// An address of one's own to look at the change at. Empty,
+			// it is looked at where Sprintless runs it.
+			PreviewURL string `json:"previewUrl"`
 		}
 		if !readJSON(w, r, &body) {
 			return
 		}
-		reply(w)(store.SetApprover(r.PathValue("project"), r.PathValue("requirement"), body.Role, body.User))
+		reply(w)(store.SetApprover(r.PathValue("project"), r.PathValue("requirement"), body.Role, body.User, body.PreviewURL))
 	})
 
 	// Create a test, an AI review or an approval, outside the pipeline.
@@ -819,18 +822,19 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 			return
 		}
 		var body struct {
-			Kind     string `json:"kind"`
-			Name     string `json:"name"`
-			Detail   string `json:"detail"`
-			Duration string `json:"duration"`
-			Role     string `json:"role"`
-			User     string `json:"user"`
+			Kind       string `json:"kind"`
+			Name       string `json:"name"`
+			Detail     string `json:"detail"`
+			Duration   string `json:"duration"`
+			Role       string `json:"role"`
+			User       string `json:"user"`
+			PreviewURL string `json:"previewUrl"`
 		}
 		if !readJSON(w, r, &body) {
 			return
 		}
 		reply(w)(store.Add(r.PathValue("project"), model.Requirement{
-			Kind: body.Kind, Name: body.Name, Detail: body.Detail, Duration: body.Duration, Role: body.Role, User: body.User,
+			Kind: body.Kind, Name: body.Name, Detail: body.Detail, Duration: body.Duration, Role: body.Role, User: body.User, PreviewURL: body.PreviewURL,
 		}))
 	})
 

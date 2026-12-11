@@ -329,10 +329,16 @@ func (p *Previews) reconcile(ctx context.Context) {
 			delete(p.now, k)
 		}
 	}
-	for k := range byKey {
+	for k, w := range byKey {
 		// A change that is submitted gets its preview at once.
 		if _, ok := p.seen[k]; !ok {
 			p.seen[k] = time.Now()
+		}
+		// Once it is approved nobody needs to look at it: it sleeps, and
+		// wakes when someone opens it all the same.
+		if was, known := p.wanted[k]; w.Approved && (!known || !was.Approved) && !p.asleep[k] {
+			p.asleep[k] = true
+			p.logf("Put the preview of %q in %s to sleep: the change is approved", w.Title, w.Project)
 		}
 	}
 	p.wanted = byKey
