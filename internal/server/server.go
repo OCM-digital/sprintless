@@ -664,6 +664,8 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 		reply(w)(store.TakeTemplateUpdate(r.PathValue("project"), body.Owner))
 	})
 
+	compatibilityRoutes(mux, store, may)
+
 	// Switch a developer's machine to another of their changes.
 	mux.HandleFunc("POST /api/projects/{project}/checkouts", func(w http.ResponseWriter, r *http.Request) {
 		if !may(w, r, model.RoleDeveloper) {
@@ -790,6 +792,17 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 			return
 		}
 		reply(w)(store.UpdateEnvironment(r.PathValue("project"), r.PathValue("environment"), body))
+	})
+	// Who can see an environment on Netlify: everyone, the people in the
+	// account there, or nobody.
+	mux.HandleFunc("PUT /api/projects/{project}/environments/{environment}/access", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Access string `json:"access"`
+		}
+		if !may(w, r, model.RoleDevOps) || !readJSON(w, r, &body) {
+			return
+		}
+		reply(w)(store.SetAccess(r.PathValue("project"), r.PathValue("environment"), body.Access))
 	})
 	mux.HandleFunc("DELETE /api/projects/{project}/environments/{environment}", func(w http.ResponseWriter, r *http.Request) {
 		if !may(w, r, model.RoleDevOps) {

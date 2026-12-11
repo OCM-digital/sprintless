@@ -586,6 +586,24 @@ func (c *coderServer) routes(mux *http.ServeMux, may func(http.ResponseWriter, *
 		writeJSON(w, http.StatusOK, map[string]string{"url": c.under(r, name)})
 	})
 
+	// The latest picture of a project's website, as a preview of one of its
+	// changes showed it. The address carries when it was taken, so it can be
+	// kept by the browser.
+	mux.HandleFunc("GET /api/projects/{project}/shot", func(w http.ResponseWriter, r *http.Request) {
+		if c.opts.Previews == nil {
+			http.NotFound(w, r)
+			return
+		}
+		path, _, ok := c.opts.Previews.Shot(r.PathValue("project"))
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+		http.ServeFile(w, r, path)
+	})
+
 	// The previews of the changes that are submitted: where each can be
 	// seen running, and how it is. For the projects the asker has access to.
 	mux.HandleFunc("GET /api/previews", func(w http.ResponseWriter, r *http.Request) {
@@ -593,7 +611,20 @@ func (c *coderServer) routes(mux *http.ServeMux, may func(http.ResponseWriter, *
 			// Why no change is shown running on this server, when none can be.
 			Problem  string                    `json:"problem,omitempty"`
 			Previews map[string]map[string]any `json:"previews"`
-		}{Previews: map[string]map[string]any{}}
+			// Per project: when the latest picture of its website was taken.
+			// It is fetched from /api/projects/<project>/shot.
+			Shots map[string]int64 `json:"shots"`
+		}{Previews: map[string]map[string]any{}, Shots: map[string]int64{}}
+		if c.opts.Previews != nil {
+			for _, p := range c.store.Projects() {
+				if user(r) != "" && !slices.Contains(p.Members, user(r)) {
+					continue
+				}
+				if _, taken, ok := c.opts.Previews.Shot(p.ID); ok {
+					out.Shots[p.ID] = taken.UnixMilli()
+				}
+			}
+		}
 		switch {
 		case c.opts.Previews == nil:
 			out.Problem = "This server has made-up projects, which have no code to run."

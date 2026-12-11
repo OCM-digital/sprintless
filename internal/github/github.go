@@ -15,7 +15,6 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -471,9 +470,6 @@ func (c *Client) UpdateIssue(name string, number int, e model.IssueEdit) (model.
 	}
 	return f, nil
 }
-
-// A command is a Makefile target; a test is one called test-<name>.
-var makeTarget = regexp.MustCompile(`(?m)^([a-z0-9][a-z0-9-]*):`)
 
 // Repositories returns the names of every repository of the organization,
 // the archived ones too.
@@ -1081,13 +1077,7 @@ func (c *Client) Snapshot(name string) (model.Snapshot, error) {
 		return snap, err
 	}
 	if text, err := decode(makefile.Content); err == nil {
-		for _, m := range makeTarget.FindAllStringSubmatch(text, -1) {
-			if suite, ok := strings.CutPrefix(m[1], "test-"); ok {
-				snap.Suites = append(snap.Suites, suite)
-			} else {
-				snap.Commands = append(snap.Commands, m[1])
-			}
-		}
+		snap.Commands, snap.Suites = model.MakeTargets(text)
 	}
 
 	// What the project is made of shows in the files at the top of it.

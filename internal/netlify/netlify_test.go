@@ -74,6 +74,15 @@ func fake(t *testing.T) (*Client, *[]string, *string) {
 				map[string]any{"id": "d1", "state": "error", "commit_ref": "aaa", "error_message": "Build script returned non-zero exit code: 2"},
 				map[string]any{"id": "d0", "state": "ready", "commit_ref": nil},
 			})
+		case "PUT /api/sites/sub/disable", "PUT /api/sites/sub/enable":
+			w.WriteHeader(http.StatusNoContent)
+		case "PATCH /api/sites/sub":
+			var asked map[string]any
+			json.Unmarshal(body, &asked)
+			json.NewEncoder(w).Encode(map[string]any{"id": "sub", "sso_login": asked["sso_login"]})
+		case "PATCH /api/sites/main":
+			// A plan without private sites: the setting is not taken.
+			json.NewEncoder(w).Encode(map[string]any{"id": "main"})
 		case "GET /seen/about":
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -195,5 +204,32 @@ func TestDeploy(t *testing.T) {
 	}
 	if d, err := c.Deploy("good", "sub", "ccc"); err != nil || d.Found {
 		t.Errorf("one Netlify has not heard of: %+v, %v", d, err)
+	}
+}
+
+// A site is made private, taken offline and put back for everyone to see.
+func TestSetAccess(t *testing.T) {
+	c, calls, _ := fake(t)
+	if err := c.SetAccess("good", "sub", model.AccessPublic, model.AccessPrivate); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetAccess("good", "sub", model.AccessPrivate, model.AccessOffline); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetAccess("good", "sub", model.AccessOffline, model.AccessPublic); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`PATCH /api/sites/sub {"sso_login":true,"sso_login_context":"all"}`,
+		"PUT /api/sites/sub/disable?reason=Taken+offline+in+Sprintless",
+		"PUT /api/sites/sub/enable",
+		`PATCH /api/sites/sub {"sso_login":false,"sso_login_context":"all"}`,
+	}
+	if !reflect.DeepEqual(*calls, want) {
+		t.Errorf("Netlify was asked:\n%s", strings.Join(*calls, "\n"))
+	}
+	// Nothing is called private that Netlify did not make so.
+	if err := c.SetAccess("good", "main", model.AccessPublic, model.AccessPrivate); err == nil {
+		t.Error("a site Netlify left open was taken as private")
 	}
 }

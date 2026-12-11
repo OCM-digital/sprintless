@@ -10,3 +10,4 @@ sprintless-*.vault-key
 dev/.bin/
 internal/tools/builds/
 sprintless-*-run/
+sprintless-*-shots/

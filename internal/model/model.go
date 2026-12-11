@@ -152,8 +152,10 @@ type Step struct {
 	// Environments: what one that is a subsite on Netlify remembers.
 	Subsite *Subsite `json:"subsite,omitempty"`
 	// Environments: what one that is a site of its own on Netlify remembers.
-	Site   *HostedSite `json:"site,omitempty"`
-	Builds bool        `json:"builds,omitempty"` // actions: makes a build and gives it the next version
+	Site *HostedSite `json:"site,omitempty"`
+	// Environments on Netlify: who can see it, when that is not everyone.
+	Access string `json:"access,omitempty"`
+	Builds bool   `json:"builds,omitempty"` // actions: makes a build and gives it the next version
 	// Environments: how the latest release to it is going.
 	Deploy *Deploy `json:"deploy,omitempty"`
 	Merges bool    `json:"merges,omitempty"` // actions: merges the pull request on GitHub
@@ -177,6 +179,10 @@ type Result struct {
 	Commit  string `json:"commit,omitempty"`
 	Machine string `json:"machine,omitempty"`
 	By      string `json:"by,omitempty"`
+	// The number of the latest time the test was asked to run again, if it
+	// was. It stays with the result until the change moves on, so a runner
+	// can tell the run that was asked for from the ones before it.
+	Again int `json:"again,omitempty"`
 }
 
 // Run is one time a test was run for a change, passed or failed. A project
@@ -1742,6 +1748,9 @@ func (s *Store) Report(projectID, itemID, reqID string, res Result) (ProjectView
 	if len(res.Log) > LogKept {
 		res.Log = "…" + strings.ToValidUTF8(res.Log[len(res.Log)-LogKept:], "")
 	}
+	if res.Again == 0 {
+		res.Again = it.Results[reqID].Again
+	}
 	it.Results[reqID] = res
 	if res.Status == StatusPassed || res.Status == StatusFailed {
 		p.record(*it, g.Requirements[slices.IndexFunc(g.Requirements, func(r Requirement) bool { return r.ID == reqID })], res)
@@ -1750,9 +1759,11 @@ func (s *Store) Report(projectID, itemID, reqID string, res Result) (ProjectView
 	return p.view(), nil
 }
 
-// Rerun asks for a test of local development to be run again for a change.
-// What is known of how it went is let go, so the sprintless tool on the
-// machine the change is checked out on runs it the next time it looks.
+// Rerun asks for a test to be run again for a change, on the commit it has
+// run on already: after a secret was put right, say. What is known of how it
+// went is let go, so the runner runs it the next time it looks: the
+// sprintless tool on the machine the change is checked out on, the
+// Sprintless server, or GitHub, which is asked for a new run.
 func (s *Store) Rerun(projectID, itemID, reqID, by string) (ProjectView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1773,18 +1784,14 @@ func (s *Store) Rerun(projectID, itemID, reqID, by string) (ProjectView, error) 
 	if at < 0 {
 		return ProjectView{}, fmt.Errorf("%q is not a test %q waits for: %w", reqID, it.Title, ErrInvalid)
 	}
-	// On a developer's machine and on the Sprintless server a test is run
-	// again when its result is let go. A run on GitHub is GitHub's to rerun.
-	if !g.Local && g.Requirements[at].RunsOn != RunnerSprintless {
-		return ProjectView{}, fmt.Errorf("%s runs on GitHub for %q. Run it again there: %w", g.Requirements[at].Name, it.Title, ErrInvalid)
-	}
 	if it.Results[reqID].Status == StatusRunning {
 		return ProjectView{}, fmt.Errorf("the test is running already: %w", ErrInvalid)
 	}
 	if it.Results == nil {
 		it.Results = map[string]Result{}
 	}
-	it.Results[reqID] = Result{Status: StatusWaiting, Summary: "Asked to run again", By: by}
+	s.nextID++
+	it.Results[reqID] = Result{Status: StatusWaiting, Summary: "Asked to run again", By: by, Again: s.nextID}
 	return p.view(), nil
 }
 

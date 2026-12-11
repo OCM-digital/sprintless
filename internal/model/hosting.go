@@ -33,9 +33,82 @@ type Hosting interface {
 	// Deploy returns what the host says about its deploy of a commit to a
 	// site: whether there is one yet, and how far it has got.
 	Deploy(token, siteID, commit string) (HostDeploy, error)
+	// SetAccess changes who can see a site: from what it was to everyone,
+	// to the people in the account only, or to nobody.
+	SetAccess(token, siteID, from, to string) error
 	// HostFile returns the file a site's repository needs for the site to
 	// host subsites, and where it goes in the repository.
 	HostFile() (path string, data []byte)
+}
+
+// Who can see an environment that is a site on Netlify.
+const (
+	// AccessPublic: everyone, as a site is when it is made.
+	AccessPublic = ""
+	// AccessPrivate: the people in the account on Netlify and the ones
+	// invited to the site there. Netlify asks a visitor to log in.
+	AccessPrivate = "private"
+	// AccessOffline: nobody. The site is disabled on Netlify, with what it
+	// is set up with kept, and a subsite's path is taken back by its host.
+	AccessOffline = "offline"
+)
+
+// SetAccess changes who can see an environment that is a site or a subsite
+// on Netlify. Nothing in the pipeline changes with it: changes are released
+// to a site that is private as to any other.
+func (s *Store) SetAccess(projectID, envID, access string) (ProjectView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.project(projectID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	at := slices.IndexFunc(p.Steps, func(st Step) bool { return st.Kind == StepEnvironment && st.ID == envID })
+	if at < 0 {
+		return ProjectView{}, fmt.Errorf("environment %q: %w", envID, ErrNotFound)
+	}
+	if access != AccessPublic && access != AccessPrivate && access != AccessOffline {
+		return ProjectView{}, fmt.Errorf("An environment is public, private or offline, not %q: %w", access, ErrInvalid)
+	}
+	env := p.Steps[at]
+	account, site := "", ""
+	switch {
+	case env.Subsite != nil:
+		account, site = env.Subsite.Netlify, env.Subsite.Site
+	case env.Site != nil:
+		account, site = env.Site.Netlify, env.Site.Site
+	default:
+		return ProjectView{}, fmt.Errorf("%s is not a site Sprintless made on Netlify, so who can see it is set where it is hosted: %w", env.Name, ErrInvalid)
+	}
+	if env.Access == access {
+		return p.view(), nil
+	}
+	n, err := s.netlifyAccount(account)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	if err := s.Hosting.SetAccess(n.Token, site, env.Access, access); err != nil {
+		return ProjectView{}, err
+	}
+	was := env.Access
+	p.Steps = slices.Clone(p.Steps)
+	p.Steps[at].Access = access
+	s.save()
+	// A subsite that is offline has no path at its host, so the host
+	// answers there as if the subsite had never been.
+	if sub := env.Subsite; sub != nil && (was == AccessOffline || access == AccessOffline) {
+		if err := s.Hosting.SetRoutes(n.Token, sub.Host, s.routes(sub.Host)); err != nil {
+			return ProjectView{}, fmt.Errorf("%s is %s on Netlify now, but %s could not be told about %s: %w", env.Name, accessName(access), sub.HostName, sub.Path, err)
+		}
+	}
+	return p.view(), nil
+}
+
+func accessName(access string) string {
+	if access == AccessPublic {
+		return "public"
+	}
+	return access
 }
 
 // HostDomain is a domain whose DNS is on Netlify, such as example.com. A
@@ -561,12 +634,12 @@ func (s *Store) netlifyAccount(id string) (Netlify, error) {
 }
 
 // routes is what a host site hands to subsites: each path with the address
-// of the subsite, over every project.
+// of the subsite, over every project. One that is offline has no path.
 func (s *Store) routes(host string) map[string]string {
 	routes := map[string]string{}
 	for _, p := range s.projects {
 		for _, st := range p.Steps {
-			if st.Subsite != nil && st.Subsite.Host == host {
+			if st.Subsite != nil && st.Subsite.Host == host && st.Access != AccessOffline {
 				routes[st.Subsite.Path] = st.Subsite.Target
 			}
 		}
@@ -602,8 +675,13 @@ func (s *Store) planSubsite(p *Project, e Environment) (Netlify, HostSite, error
 	case strings.EqualFold(host.Repo, p.Repo):
 		return Netlify{}, HostSite{}, fmt.Errorf("%s is built from this repository itself: %w", host.Name, ErrInvalid)
 	}
-	if _, taken := s.routes(host.ID)[e.Path]; taken {
-		return Netlify{}, HostSite{}, fmt.Errorf("%s is a subsite of %s already: %w", e.Path, host.Name, ErrInvalid)
+	for _, other := range s.projects {
+		for _, st := range other.Steps {
+			// One that is offline keeps its path, for when it is back.
+			if st.Subsite != nil && st.Subsite.Host == host.ID && st.Subsite.Path == e.Path {
+				return Netlify{}, HostSite{}, fmt.Errorf("%s is a subsite of %s already: %w", e.Path, host.Name, ErrInvalid)
+			}
+		}
 	}
 	// A subsite takes its path over, so a page of the site itself would be gone.
 	answers, err := s.Hosting.Answers(host.URL + e.Path)

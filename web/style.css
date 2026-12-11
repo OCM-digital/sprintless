@@ -349,6 +349,7 @@ code.catalog-command { font-family: var(--mono); }
 .at-check { margin: -2px 0 2px 14px; position: relative; }
 .at-check::before { content: ""; position: absolute; left: -9px; top: -4px; bottom: 50%; width: 8px; border-left: 1.5px solid var(--line); border-bottom: 1.5px solid var(--line); border-radius: 0 0 0 6px; }
 .at-check .gate-item { box-shadow: 0 1px 3px rgb(0 0 0 / 0.12); }
+.at-check .rerun { margin: 4px 0 0; }
 .sync.running { color: var(--running); }
 .sync.waiting { color: var(--waiting); }
 /* An action the developer carries out by pressing it */
@@ -817,6 +818,10 @@ code.catalog-command { font-family: var(--mono); }
 /* The start of the project's README, at half size and cut off where the card ends */
 .project-shot { display: block; position: relative; width: 100%; aspect-ratio: 16 / 10; overflow: hidden; pointer-events: none; }
 .project-shot::after { content: ""; position: absolute; inset: auto 0 0; height: 36%; background: linear-gradient(transparent, var(--surface)); }
+/* A picture of the website itself fills the frame from its top, and is not faded out */
+.project-shot.taken { background: var(--sunken); border-bottom: 1px solid var(--line); }
+.project-shot.taken::after { content: none; }
+.project-shot.taken img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top center; }
 .project-shot-page {
   position: absolute; top: 0; left: 0; width: 200%; transform: scale(0.5); transform-origin: 0 0;
   border: 0; border-radius: 0; overflow: visible; padding: 28px 32px; color: var(--ink); font-weight: 400;
@@ -840,6 +845,38 @@ code.catalog-command { font-family: var(--mono); }
 .contract li + li { border-top: 1px solid var(--line); }
 .contract-mark { font-size: 0.8rem; font-weight: 600; color: var(--passed); }
 .contract .lacking .contract-mark { color: var(--failed); }
+/* Making a project ready: what Claude suggests, to be read and approved */
+.compat { margin: 24px 0 40px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.compat h3 { font-size: 1rem; margin: 0 0 8px; }
+.compat p { margin: 0 0 12px; }
+.compat-note { display: grid; gap: 6px; margin: 0 0 14px; font-size: 0.88rem; font-weight: 600; }
+.compat-note textarea {
+  font: inherit; font-weight: 400; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 10px; resize: vertical; width: 100%;
+}
+.compat-note textarea:focus { outline: 2px solid var(--drop); outline-offset: -1px; }
+.compat-working { display: flex; align-items: center; gap: 10px; font-weight: 600; overflow-wrap: anywhere; }
+.compat-spinner {
+  flex: none; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--running);
+  animation: turn 0.8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) { .compat-spinner { animation: none; } }
+.compat-notes { margin: 0 0 14px; padding: 10px 14px; border-radius: 8px; background: var(--waiting-bg); font-size: 0.9rem; }
+.compat-notes ul { margin: 6px 0 0; padding-left: 18px; }
+.compat-notes li + li { margin-top: 4px; }
+.compat-file { margin: 0 0 12px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.compat-file summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; padding: 8px 12px; cursor: pointer; background: var(--bg); }
+.compat-file summary code { font-family: var(--mono); font-size: 0.85rem; font-weight: 600; }
+.compat-file summary .muted { font-size: 0.85rem; }
+.diff {
+  margin: 0; padding: 8px 0; max-height: 460px; overflow: auto; border-top: 1px solid var(--line);
+  font-family: var(--mono); font-size: 0.8rem; line-height: 1.5; tab-size: 4;
+}
+.diff span { display: block; padding: 0 12px; white-space: pre; min-width: max-content; }
+.diff-add { background: var(--passed-bg); }
+.diff-del { background: var(--failed-bg); }
+.diff-same { color: var(--muted); }
+.diff-gap { color: var(--muted); font-style: italic; background: var(--bg); }
 .people { border-collapse: collapse; width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
 .people th, .people td { padding: 8px 14px; border-bottom: 1px solid var(--line); text-align: center; }
 .people th { font-size: 0.85rem; color: var(--muted); font-weight: 600; }
@@ -1274,6 +1311,8 @@ body.coder-solo .coder { border: 0; border-radius: 0; }
 .release-list a { margin-right: 6px; }
 
 /* How the latest release to an environment is going. */
+.env-access { align-self: flex-start; padding: 0 6px; border: 1px solid currentColor; border-radius: 999px; font-size: 0.72rem; font-weight: 650; color: var(--muted); }
+.env-access.offline { color: var(--failed); }
 .env-deploy { display: flex; align-items: center; gap: 5px; font-size: 0.78rem; font-weight: 600; overflow-wrap: anywhere; }
 .env-deploy.deploying { color: var(--running); }
 .env-deploy.done { color: var(--passed); }

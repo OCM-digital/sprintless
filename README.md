@@ -243,6 +243,15 @@ mise exec -- go run ./cmd/sprintless server -org your-org
 - A project whose Makefile lacks one of the commands in
   [the project contract](#the-project-contract) is listed, but no change can
   be started in it until they are there.
+- On such a project, a developer or DevOps can let Claude add what is
+  missing. Claude reads the files it needs from the repository and suggests
+  a Makefile, and what else it takes, that wraps what the project already
+  has. The suggestion is shown as a diff with what Claude assumed and could
+  not verify, and can be asked for again with a note on what to do
+  differently. Nothing is changed until someone approves it: that makes one
+  commit on the main branch, and the project opens. This takes the
+  Anthropic key from the administration page. A main branch that only takes
+  pull requests refuses the commit, and the page says so.
 - A project is only shown to people with access to its repository.
 - On the administration page, an administrator hands out the roles
   (developer, DevOps, product owner, administrator) and sets the Anthropic API
@@ -397,6 +406,16 @@ and is not deployed again when a subsite comes or goes.
   and Netlify shows each pull request on an address of its own.
 - Taking the environment out of the pipeline gives the path back. The
   subsite's site on Netlify is left as it is.
+- Who can see a site or a subsite on Netlify is set on the environment, and
+  can be changed at any time: public, private or offline. Private is what
+  Netlify calls a private project: a visitor logs in on Netlify, and has to
+  be in the account or invited to the site. It is asked for with a setting
+  Netlify's API does not document, so the answer is read, and nothing is
+  called private that Netlify did not make so. Someone who logs in to a
+  private subsite sees it at its own address on Netlify, not under the path.
+  Offline disables the site on Netlify, which keeps what it is set up with,
+  and a subsite's path goes back to its host until the subsite is public or
+  private again.
 
 This has been tried against a stand-in for Netlify, not against Netlify itself.
 
@@ -459,6 +478,13 @@ what is asked to the website on `PORT`. So what is shown is the website as
 it runs while it is developed, not what `make package` builds.
 
 - A new commit on the change starts its preview again on that commit.
+- When a preview answers, the server takes a picture of its front page, and
+  that picture is the project's on the front page of Sprintless from then
+  on, in place of the start of its README. Each preview that starts takes a
+  new one, so it shows the project's latest change that is submitted. The
+  browser that takes it runs in a container of its own, from an image the
+  server builds the first time. A front page that answers with an error is
+  not pictured.
 - The secrets of the environment **Pull request preview** are its `.env`.
 - The previews of a project share a volume, so the tools and packages one
   installed are there for the next.

@@ -243,6 +243,7 @@ func runServer(args []string) {
 		previews.Idle, _ = time.ParseDuration(os.Getenv("SPRINTLESS_PREVIEW_IDLE"))
 		previews.Max, _ = strconv.Atoi(os.Getenv("SPRINTLESS_PREVIEW_MAX"))
 		previews.MaxSet = store.PreviewMax
+		previews.Shots = beside + "-shots"
 		// The secrets of environments are kept in a vault beside the state.
 		// Its key is kept apart: in SPRINTLESS_VAULT_KEY, or else in a file
 		// of its own that is made the first time.

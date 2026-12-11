@@ -220,7 +220,11 @@ func (r *Runner) OnGitHub(ctx context.Context) {
 		}
 		// The run is found again by a key made of the change, the test and
 		// the commit, so a restarted server does not start it twice.
+		// A test that was asked to run again gets a run of its own.
 		key := fmt.Sprintf("%s/%s/%s", j.Item, j.Requirement, head[:min(12, len(head))])
+		if j.Result.Again > 0 {
+			key += fmt.Sprintf("/again-%d", j.Result.Again)
+		}
 		// GitHub runs a workflow on a branch. What is merged is on the main
 		// branch, and its own branch may be gone.
 		if j.Commit != "" {

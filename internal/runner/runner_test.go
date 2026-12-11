@@ -222,4 +222,17 @@ func TestOnGitHub(t *testing.T) {
 	if len(gh.started) != 1 {
 		t.Errorf("started again: %q", gh.started)
 	}
+	// Asked to run again, it gets a new run on the same commit, and that
+	// run is the one that counts.
+	if _, err := s.Rerun("shop", id, c.RequirementID, "anna"); err != nil {
+		t.Fatal(err)
+	}
+	r.OnGitHub(context.Background())
+	r.OnGitHub(context.Background())
+	if len(gh.started) != 2 || !strings.HasPrefix(gh.started[1], gh.started[0]+"/again-") {
+		t.Fatalf("after it was asked to run again: %q", gh.started)
+	}
+	if c := check(t, s, id); c.Status != model.StatusRunning {
+		t.Errorf("while it runs again: %+v", c)
+	}
 }

@@ -336,8 +336,13 @@ func TestReportAndSync(t *testing.T) {
 	if _, err := s.Rerun("webshop", "suggestions", "file-review", "anna"); !errors.Is(err, ErrInvalid) {
 		t.Errorf("running a review again: err = %v, want ErrInvalid", err)
 	}
+	// The request has a number, which stays while the test runs again.
+	again := item(t, v, "suggestions").Results["unit"].Again
+	if v, _ = s.Report("webshop", "suggestions", "unit", Result{Status: StatusRunning}); again == 0 || item(t, v, "suggestions").Results["unit"].Again != again {
+		t.Errorf("asked again as number %d, and while it runs: %+v", again, item(t, v, "suggestions").Results["unit"])
+	}
 	if _, err := s.Rerun("webshop", "v2.7.3", "unit", "anna"); !errors.Is(err, ErrInvalid) {
-		t.Errorf("running a test again for a change that has left local development: err = %v, want ErrInvalid", err)
+		t.Errorf("running a test again that the change does not wait for: err = %v, want ErrInvalid", err)
 	}
 	if _, err := s.Report("webshop", "suggestions", "e2e-full", Result{Status: StatusPassed}); !errors.Is(err, ErrInvalid) {
 		t.Errorf("a check its gate does not ask for: err = %v, want ErrInvalid", err)

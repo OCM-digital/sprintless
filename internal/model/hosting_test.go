@@ -17,6 +17,7 @@ type fakeHosting struct {
 	refuse  error                        // what the token is met with
 	routing error                        // what handing paths over is met with
 	deploys map[string]HostDeploy        // per site and commit, what is said of the deploy
+	access  map[string]string            // per site, who it was last said can see it
 }
 
 func (f *fakeHosting) Deploy(token, siteID, commit string) (HostDeploy, error) {
@@ -56,6 +57,17 @@ func (f *fakeHosting) Domains(token string) ([]HostDomain, error) {
 func (f *fakeHosting) CreateSite(token string, domain HostDomain, name, address, repo, branch string) (HostSite, error) {
 	f.made = append(f.made, name+" "+address+" "+repo+" "+branch)
 	return HostSite{ID: "id-" + name, Name: name, URL: "https://" + address}, nil
+}
+
+func (f *fakeHosting) SetAccess(token, siteID, from, to string) error {
+	if f.refuse != nil {
+		return f.refuse
+	}
+	if f.access == nil {
+		f.access = map[string]string{}
+	}
+	f.access[siteID] = to
+	return nil
 }
 
 func (f *fakeHosting) HostFile() (string, []byte) { return "netlify/host.js", []byte("host") }
@@ -364,5 +376,64 @@ func TestNetlifySite(t *testing.T) {
 	v, err = s.UpdateEnvironment("shop", "staging", Environment{Name: "Staging", URL: "staging.example"})
 	if err != nil || v.Steps[len(v.Steps)-1].URL != "staging.example" {
 		t.Errorf("the address: %+v %v", v.Steps[len(v.Steps)-1], err)
+	}
+}
+
+// A subsite that is taken offline has no path at its host until it is back,
+// and keeps the path meanwhile.
+func TestSetAccess(t *testing.T) {
+	forge := &fakeForge{heads: map[string]string{"podcast": "p1"}, trees: map[string]map[string]File{"podcast@p1": {"netlify.toml": {}}}}
+	hosting := &fakeHosting{sites: map[string]HostSite{
+		"main": {ID: "main", Name: "acme", URL: "https://acme.example", Ready: true, Installation: 7, Repo: "org/website", AccountSlug: "acme"},
+	}}
+	s, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), forge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Hosting = hosting
+	s.Apply([]string{"anna"}, []Repository{{Name: "podcast"}}, []Snapshot{{ID: "podcast", Name: "podcast", Repo: "org/podcast", Members: []string{"anna"}, Suites: []string{"unit"}, Commands: []string{"setup", "up", "package"}}})
+	if err := s.AddNetlify("Acme", "nfp_0123456789"); err != nil {
+		t.Fatal(err)
+	}
+	env := Environment{Kind: EnvNetlifySubsite, Name: "Production", Branch: "release", Netlify: "acme", Site: "main", Path: "/podcast"}
+	if _, err := s.AddEnvironment("podcast", env); err != nil {
+		t.Fatal(err)
+	}
+	last := func(v ProjectView) Step { return v.Steps[len(v.Steps)-1] }
+
+	v, err := s.SetAccess("podcast", "production", AccessPrivate)
+	if err != nil || last(v).Access != AccessPrivate || hosting.access["id-acme-podcast"] != AccessPrivate {
+		t.Fatalf("made private: %v, %+v, %v", err, last(v), hosting.access)
+	}
+	if len(hosting.routes["main"]) != 1 {
+		t.Errorf("a private subsite lost its path: %v", hosting.routes)
+	}
+	v, err = s.SetAccess("podcast", "production", AccessOffline)
+	if err != nil || last(v).Access != AccessOffline || hosting.access["id-acme-podcast"] != AccessOffline {
+		t.Fatalf("taken offline: %v, %+v, %v", err, last(v), hosting.access)
+	}
+	if len(hosting.routes["main"]) != 0 {
+		t.Errorf("a subsite that is offline kept its path: %v", hosting.routes)
+	}
+	// The path is still its own.
+	env.Name, env.Branch = "Other", "other"
+	if _, err := s.AddEnvironment("podcast", env); !errors.Is(err, ErrInvalid) {
+		t.Errorf("the path of a subsite that is offline was given away: %v", err)
+	}
+	v, err = s.SetAccess("podcast", "production", AccessPublic)
+	if err != nil || last(v).Access != AccessPublic || hosting.routes["main"]["/podcast"] != "https://acme-podcast.netlify.app" {
+		t.Fatalf("put back: %v, %+v, %v", err, last(v), hosting.routes)
+	}
+	// What Netlify refuses is not written down.
+	hosting.refuse = errors.New("no")
+	if v, err = s.SetAccess("podcast", "production", AccessPrivate); err == nil || s.Projects()[0].Steps[len(s.Projects()[0].Steps)-1].Access != AccessPublic {
+		t.Errorf("a refusal was written down: %v", err)
+	}
+	hosting.refuse = nil
+	if _, err := s.SetAccess("podcast", "production", "secret"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a made-up kind of access was taken: %v", err)
+	}
+	if _, err := s.SetAccess("podcast", "local", AccessOffline); !errors.Is(err, ErrInvalid) {
+		t.Errorf("an environment that is not on Netlify was taken offline: %v", err)
 	}
 }

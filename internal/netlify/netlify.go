@@ -319,6 +319,35 @@ func (c *Client) CreateSubsite(token string, host model.HostSite, name, repo, br
 	return made.host(), nil
 }
 
+// SetAccess changes who can see a site. Offline is the site disabled on
+// Netlify, which keeps everything it is set up with. Private is what Netlify
+// calls a private project, or team login protection on its older plans: a
+// visitor logs in on Netlify, and has to be in the account or invited.
+func (c *Client) SetAccess(token, siteID, from, to string) error {
+	at := "/sites/" + url.PathEscape(siteID)
+	if from == model.AccessOffline {
+		if err := c.call(token, "PUT", at+"/enable", nil, nil); err != nil {
+			return err
+		}
+	}
+	if to == model.AccessOffline {
+		return c.call(token, "PUT", at+"/disable?reason="+url.QueryEscape("Taken offline in Sprintless"), nil, nil)
+	}
+	private := to == model.AccessPrivate
+	var now struct {
+		Private *bool `json:"sso_login"`
+	}
+	if err := c.call(token, "PATCH", at, map[string]any{"sso_login": private, "sso_login_context": "all"}, &now); err != nil {
+		return err
+	}
+	// Netlify takes a setting it does not have without a word, so the
+	// answer is read: nothing is called private that is not.
+	if private && (now.Private == nil || !*now.Private) {
+		return fmt.Errorf("Netlify did not make the site private. Its plan may not have private sites; look under Access & security in the site's configuration on Netlify: %w", model.ErrInvalid)
+	}
+	return nil
+}
+
 // zone is a domain whose DNS is on Netlify, the way Netlify tells it.
 type zone struct {
 	ID          string   `json:"id"`

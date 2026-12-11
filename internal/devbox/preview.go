@@ -55,18 +55,22 @@ type Previews struct {
 	MaxSet func() int
 	// What a preview may use of the host, as Docker writes it. Empty is no limit.
 	Memory, CPUs string
-	Log          func(format string, args ...any)
+	// Shots is the folder the latest picture of each project's website is
+	// kept in, taken when a preview of it first answers. Empty, none is taken.
+	Shots string
+	Log   func(format string, args ...any)
 
-	mu     sync.Mutex
-	wanted map[string]model.Preview
-	seen   map[string]time.Time     // when each was last looked at
-	asleep map[string]bool          // put to sleep, until someone asks for it
-	gaveUp map[string]string        // what could not be started, so it is not tried over and over
-	again  map[string]bool          // asked to be started again
-	up     map[string]string        // the container whose website has answered
-	now    map[string]PreviewStatus // how each is, as last seen
-	swept  time.Time
-	kick   chan struct{}
+	shooting sync.Mutex // one picture is taken at a time
+	mu       sync.Mutex
+	wanted   map[string]model.Preview
+	seen     map[string]time.Time     // when each was last looked at
+	asleep   map[string]bool          // put to sleep, until someone asks for it
+	gaveUp   map[string]string        // what could not be started, so it is not tried over and over
+	again    map[string]bool          // asked to be started again
+	up       map[string]string        // the container whose website has answered
+	now      map[string]PreviewStatus // how each is, as last seen
+	swept    time.Time
+	kick     chan struct{}
 }
 
 // The states of a preview.
@@ -474,6 +478,10 @@ func (p *Previews) statusOf(ctx context.Context, k string, c container) PreviewS
 			p.mu.Lock()
 			p.up[k] = c.id
 			p.mu.Unlock()
+			// The project's picture is the website as it runs here now.
+			if project, _, ok := strings.Cut(k, "/"); ok && p.Shots != "" {
+				go p.shoot(context.WithoutCancel(ctx), project, c)
+			}
 		}
 	}
 	if answered {

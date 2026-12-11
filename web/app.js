@@ -597,6 +597,7 @@ function environmentEl(step, column, drafts = []) {
     { class: `env${step.detail ? " many" : ""}${drafts.length ? " shows" : ""}`, style: at(column, ENV_ROW) },
     h("span", { class: "env-top" }, h("span", { class: "env-name" }, step.name), edit),
     step.detail && h("span", { class: "env-url" }, step.detail),
+    step.access && h("span", { class: `env-access ${step.access}`, title: ACCESS.find((x) => x.id === step.access)?.text }, step.access === "offline" ? "Offline" : "Private"),
     h("span", { class: "env-buttons" }, secretsButton(step), releasesButton(step)),
     deployEl(step),
     step.version && h("span", { class: "env-version", title: step.branch ? `The commit the branch ${step.branch} is at` : null }, step.version),
@@ -1062,7 +1063,7 @@ function actionEls(action, column, p) {
 
 // itemEl draws a change where it is waiting: its name, then what it is right
 // now (branch, pull request or version), who owns it and what it covers.
-const AT_CHECK = { failed: ["problem", "Failed here: click to see why"], running: ["running", "Running now"], waiting: ["waiting", "Waiting"] };
+const AT_CHECK = { failed: ["problem", "Failed here: click to see why, or drag it back to Working on"], running: ["running", "Running now"], waiting: ["waiting", "Waiting"] };
 // dragOf says what dragging a change does, if anything: the one being worked
 // on is submitted on the action, another of yours is worked on in its place
 // when it is dropped on Working on, and one that is submitted and not merged is
@@ -1072,6 +1073,26 @@ function dragOf(i) {
   if (i.kind === "branch" && i.owner === state.user && can.start() && machine()) return { kind: "local", id: i.id };
   if (i.kind === "pr" && (i.owner === state.user ? can.start() : state.me.admin)) return { kind: "submitted", id: i.id };
   return null;
+}
+
+// A test that failed can be run again on the same commit by a developer,
+// wherever it runs.
+const mayRerun = (check) => check?.kind === "suite" && check.status === "failed" && can.start();
+
+function rerunButton(item, check, then) {
+  return h(
+    "button",
+    {
+      type: "button",
+      class: "approve rerun",
+      title: words(`Run ${check.name} again for “${item.title}”, on the same commit`),
+      onclick: async () => {
+        await change("POST", `/items/${item.id}/rerun`, { requirementId: check.requirementId });
+        then?.();
+      },
+    },
+    "▶ Run again"
+  );
 }
 
 function itemEl(i, check) {
@@ -1373,10 +1394,19 @@ function workingEl(working) {
                 : `${machine()} is not connected. Start sprintless on it to work on a change.`
         )
   );
+  // A submitted change dropped here is taken back to development and
+  // checked out, to be worked on right away.
   makeDropTarget(
     zone,
-    (drag) => drag.kind === "local" && online(machine()),
-    (drag) => workOn(project(), drag.id, working)
+    (drag) => (drag.kind === "local" || drag.kind === "submitted") && online(machine()),
+    async (drag) => {
+      if (drag.kind === "submitted") {
+        await change("POST", `/items/${drag.id}/back`);
+        // It stays where it was when it could not be taken back.
+        if (project().items.find((i) => i.id === drag.id)?.kind !== "branch") return;
+      }
+      await workOn(project(), drag.id, working);
+    }
   );
   return zone;
 }
@@ -1628,7 +1658,7 @@ function gateEls(gate, column, p) {
       lowered && i === first && head,
       requirements
         .filter((r) => r.runsOn === runner.id)
-        .map((r) => [card(r, checks[r.id]), places.filter((x) => x.check?.requirementId === r.id).map((x) => h("div", { class: "at-check" }, itemEl(x.i, x.check)))])
+        .map((r) => [card(r, checks[r.id]), places.filter((x) => x.check?.requirementId === r.id).map((x) => h("div", { class: "at-check" }, itemEl(x.i, x.check), mayRerun(x.check) && rerunButton(x.i, x.check)))])
     );
     if (usable) {
       makeDropTarget(
@@ -2437,10 +2467,20 @@ async function readReadmes(projects) {
   if (!state.page && !state.projectId) renderFront();
 }
 
-// shotEl is the picture on a project's card: the start of its README, drawn
-// small like a page seen from a distance. A project without one gets its
-// first letter. It is only to look at, so nothing in it can be reached.
+// shotEl is the picture on a project's card: its website as a preview of
+// one of its changes last showed it. Until there has been a preview, it is
+// the start of its README, drawn small like a page seen from a distance, and
+// a project without one gets its first letter. It is only to look at, so
+// nothing in it can be reached.
 function shotEl(p) {
+  const taken = state.shown?.shots?.[p.id];
+  if (taken) {
+    return h(
+      "span",
+      { class: "project-shot taken", "aria-hidden": "true" },
+      h("img", { src: `/api/projects/${encodeURIComponent(p.id)}/shot?v=${taken}`, alt: "", loading: "lazy", width: 1280, height: 800 })
+    );
+  }
   const text = (state.readmes?.[p.id] ?? "")
     // A line that is only HTML, as badges and centred logos are, draws as noise.
     .replace(/<!--[\s\S]*?-->/g, "")
@@ -2506,7 +2546,8 @@ function renderFront() {
 
 // A project whose Makefile lacks one of the commands cannot be worked on yet.
 function renderNotReady(p) {
-  document.getElementById("not-ready").replaceChildren(
+  fill(
+    document.getElementById("not-ready"),
     h("h2", {}, `${p.name} is not ready for Sprintless yet`),
     h(
       "p",
@@ -2528,7 +2569,209 @@ function renderNotReady(p) {
         )
       )
     ),
-    h("p", { class: "muted" }, "Add them to the Makefile and merge it. Sprintless looks again by itself and opens the project when they are all there.")
+    h("p", { class: "muted" }, "Add them to the Makefile and merge it. Sprintless looks again by itself and opens the project when they are all there."),
+    compatibilityEl(p)
+  );
+}
+
+// ---- Making a project ready, with Claude ----
+//
+// Claude reads the repository and suggests the files to add or change. Whoever
+// may work on the project reads the suggestion, and approving it commits it.
+
+// What is suggested for the project that is open. The box is kept between
+// redraws of the page, so what is typed in it stays.
+const compat = { projectId: null, job: null, drawn: null, timer: null, box: null, note: "", asked: 0 };
+const mayMakeReady = () => !state.demo && has("developer", "devops");
+
+function compatibilityEl(p) {
+  if (!mayMakeReady()) return null;
+  compat.box ??= h("section", { class: "compat" });
+  if (compat.projectId !== p.id) {
+    Object.assign(compat, { projectId: p.id, job: null, drawn: null, note: "" });
+    askCompatibility(p.id);
+  } else if (compat.job?.state !== "working" && Date.now() - compat.asked > 5000) {
+    // Someone else may have asked in the meantime.
+    askCompatibility(p.id);
+  }
+  drawCompatibility();
+  return compat.box;
+}
+
+// askCompatibility fetches what is suggested, and again in a while as long
+// as Claude is at it and the project is still the one looked at.
+async function askCompatibility(id) {
+  clearTimeout(compat.timer);
+  compat.asked = Date.now();
+  try {
+    const job = await api("GET", `/api/projects/${id}/compatibility`, undefined, false);
+    if (compat.projectId !== id) return;
+    compat.job = job;
+  } catch {
+    // The next round will tell.
+  }
+  if (compat.projectId !== id) return;
+  drawCompatibility();
+  const open = state.projectId === id && project()?.missing.length > 0;
+  if (open && compat.job?.state === "working") compat.timer = setTimeout(() => askCompatibility(id), 1500);
+  else if (!open) compat.projectId = null;
+}
+
+// lineDiff tells what became of each line of a file: kept, added or removed.
+function lineDiff(before, after) {
+  const a = before === "" ? [] : before.replace(/\n$/, "").split("\n");
+  const b = after === "" ? [] : after.replace(/\n$/, "").split("\n");
+  // Two long files are shown as one taken out and one put in.
+  if (a.length * b.length > 4_000_000) return [...a.map((text) => ["-", text]), ...b.map((text) => ["+", text])];
+  const w = b.length + 1;
+  const lcs = new Uint32Array((a.length + 1) * w);
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      lcs[i * w + j] = a[i] === b[j] ? lcs[(i + 1) * w + j + 1] + 1 : Math.max(lcs[(i + 1) * w + j], lcs[i * w + j + 1]);
+    }
+  }
+  const out = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      out.push([" ", a[i++]]);
+      j++;
+    } else if (i < a.length && (j === b.length || lcs[(i + 1) * w + j] >= lcs[i * w + j + 1])) out.push(["-", a[i++]]);
+    else out.push(["+", b[j++]]);
+  }
+  return out;
+}
+
+// diffEl shows a file as it would be: what is added and removed, with a few
+// lines around it. A new file is shown whole.
+function diffEl(file) {
+  const lines = lineDiff(file.before, file.after);
+  const near = 3;
+  const shown = lines.map(() => file.new);
+  lines.forEach(([kind], at) => {
+    if (kind === " ") return;
+    for (let k = Math.max(0, at - near); k <= Math.min(lines.length - 1, at + near); k++) shown[k] = true;
+  });
+  const rows = [];
+  let skipped = 0;
+  const gap = () => {
+    if (skipped) rows.push(h("span", { class: "diff-gap" }, `${skipped} ${skipped === 1 ? "line" : "lines"} as before\n`));
+    skipped = 0;
+  };
+  lines.forEach(([kind, text], at) => {
+    if (!shown[at]) return skipped++;
+    gap();
+    rows.push(h("span", { class: kind === "+" ? "diff-add" : kind === "-" ? "diff-del" : "diff-same" }, `${kind} ${text}\n`));
+  });
+  gap();
+  return h("pre", { class: "diff" }, rows);
+}
+
+function drawCompatibility() {
+  const p = state.projects.find((x) => x.id === compat.projectId);
+  if (!p || !compat.box) return;
+  const job = compat.job ?? { state: "none" };
+  const hasKey = Boolean(state.info?.coder?.claude);
+  // Only redrawn when something is different, so nothing typed is lost.
+  const drawn = JSON.stringify([p.id, job, hasKey]);
+  if (drawn === compat.drawn) return;
+  compat.drawn = drawn;
+
+  const send = async (method, path, body, wait) => {
+    const done = wait && loading(wait);
+    try {
+      return await api(method, `/api/projects/${p.id}/compatibility${path}`, body, false);
+    } catch (err) {
+      toast(err.message);
+      return null;
+    } finally {
+      done?.();
+    }
+  };
+  const ask = async () => {
+    const job = await send("POST", "", { note: compat.note });
+    if (!job) return;
+    compat.job = job;
+    drawCompatibility();
+    askCompatibility(p.id);
+  };
+  const note = (label) =>
+    h(
+      "label",
+      { class: "compat-note" },
+      h("span", {}, label),
+      h("textarea", { rows: "2", placeholder: "Such as: it is deployed as a Docker image, or the tests need a database", oninput: (e) => (compat.note = e.target.value) }, compat.note)
+    );
+  const head = h("h3", {}, "Let Claude add what is missing");
+
+  if (job.state === "working") {
+    return fill(
+      compat.box,
+      head,
+      h("p", { class: "compat-working", role: "status" }, h("span", { class: "compat-spinner", "aria-hidden": "true" }), `${job.step || "Claude is at it"}…`),
+      h("p", { class: "muted" }, `${job.by ? `${job.by} asked. ` : ""}This takes a minute or two. Nothing is changed in the repository until someone approves what Claude suggests.`),
+      h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: async () => (await send("DELETE", "")) && askCompatibility(p.id) }, "Stop"))
+    );
+  }
+
+  if (job.state === "ready") {
+    const s = job.suggestion;
+    const approve = h(
+      "button",
+      {
+        type: "button",
+        class: "primary",
+        onclick: async () => {
+          approve.disabled = true;
+          const updated = await send("POST", "/approve", { commit: s.commit }, "Committing to the main branch…");
+          approve.disabled = false;
+          if (!updated) return;
+          state.projects = state.projects.map((x) => (x.id === updated.id ? updated : x));
+          compat.projectId = null;
+          render();
+          if (updated.missing.length === 0) good(`${updated.name} is ready for Sprintless.`);
+          else toast(`It is committed, but ${updated.name} still lacks: ${updated.missing.join(", ")}.`);
+        },
+      },
+      "Approve and commit to main"
+    );
+    return fill(
+      compat.box,
+      h("h3", {}, "What Claude suggests"),
+      h("p", {}, s.summary),
+      s.notes.length > 0 && h("div", { class: "compat-notes" }, h("b", {}, "Before you approve"), h("ul", {}, s.notes.map((n) => h("li", {}, n)))),
+      s.files.map((f) =>
+        h(
+          "details",
+          { class: "compat-file", open: "" },
+          h("summary", {}, pill(f.new ? "passed" : "waiting", f.new ? "New" : "Changed"), h("code", {}, f.path), h("span", { class: "muted" }, f.why)),
+          diffEl(f)
+        )
+      ),
+      h(
+        "p",
+        { class: "muted" },
+        `Approving makes one commit with ${s.files.length === 1 ? "this file" : `these ${s.files.length} files`} on the main branch of ${p.repo}. Nothing has been run: the project's own checks run from then on, starting with whether it works from zero.`
+      ),
+      note("Not quite right? Say what to do differently and ask again"),
+      h(
+        "div",
+        { class: "form-buttons" },
+        h("button", { type: "button", onclick: async () => (await send("DELETE", "")) && askCompatibility(p.id) }, "Discard"),
+        h("button", { type: "button", onclick: ask }, "Ask again"),
+        approve
+      )
+    );
+  }
+
+  fill(
+    compat.box,
+    head,
+    h("p", {}, "Claude reads the repository and suggests a Makefile, and what else is needed, that wraps what the project already has. You read the suggestion, and nothing is committed until you approve it."),
+    job.state === "failed" && h("p", { class: "form-error", role: "alert" }, `It did not work out: ${job.error}`),
+    hasKey ? note("Anything Claude should know? (optional)") : h("p", { class: "muted" }, "For this, an administrator sets an Anthropic key under Administration."),
+    hasKey && h("div", { class: "form-buttons" }, h("button", { type: "button", class: "primary", onclick: ask }, job.state === "failed" ? "Try again" : "Suggest what is needed"))
   );
 }
 
@@ -3258,6 +3501,8 @@ async function renderAdministration() {
   const saveKey = async (value) => {
     try {
       settings = await api("PUT", "/api/settings/anthropic-key", { key: value });
+      // What Claude is asked for elsewhere on the page shows up with the key.
+      if (state.info?.coder) state.info.coder.claude = Boolean(settings.anthropicKey);
     } catch (err) {
       toast(err.message);
     }
@@ -3863,6 +4108,13 @@ const ENVIRONMENT_KINDS = [
   },
 ];
 
+// Who can see an environment that is a site on Netlify.
+const ACCESS = [
+  { id: "", title: "Public: everyone", text: "Everyone can see it." },
+  { id: "private", title: "Private: only people on its Netlify", text: "Netlify asks a visitor to log in, and shows it only to the people in the account and the ones invited to the site there." },
+  { id: "offline", title: "Offline: nobody", text: "The site is disabled on Netlify and answers nobody. What it is set up with is kept, and it is put back by choosing one of the others." },
+];
+
 // What a site on Netlify needs before it can host subsites.
 const subsitesHelp = () =>
   h(
@@ -3939,6 +4191,19 @@ async function openEnvironmentForm(step) {
     });
   const url = h("input", { name: "url", value: step && !step.subsite && !step.site ? step.url : null, placeholder: "webshop.netlify.app", autocomplete: "off" });
   const account = h("select", { name: "netlify" }, accounts.map((a) => h("option", { value: a.id }, a.name)));
+
+  // Who can see a site on Netlify. It can be changed at any time.
+  const access = h("select", { name: "access" }, ACCESS.map((x) => h("option", { value: x.id, selected: x.id === (step?.access ?? "") }, x.title)));
+  const accessHelp = h("small", {});
+  const explainAccess = () => {
+    const sub = kind === "netlify-subsite";
+    accessHelp.textContent =
+      ACCESS.find((x) => x.id === access.value).text +
+      (sub && access.value === "private" ? " Someone who logs in sees the subsite at its own address on Netlify, not under the path." : "") +
+      (sub && access.value === "offline" ? " The site it is served under takes the path back meanwhile." : "");
+  };
+  access.addEventListener("change", explainAccess);
+  const accessField = h("label", { hidden: true }, h("span", {}, "Who can see it"), access, accessHelp);
 
   // A subsite: the site it is served under a path of, and the path.
   const site = editing ? h("input", { value: step.subsite?.hostName, disabled: true }) : h("select", { name: "site", required: true });
@@ -4101,7 +4366,7 @@ async function openEnvironmentForm(step) {
     ),
   };
   const accountField = h("label", { hidden: true }, h("span", {}, "Netlify account"), account);
-  const locked = h("p", { class: "form-note" }, "The kind, the branch and what it is on Netlify were settled when it was added. For another of those, add a new environment.");
+  const locked = h("p", { class: "form-note" }, "The kind, the branch and what it is on Netlify were settled when it was added. For another of those, add a new environment." + (step?.subsite || step?.site ? " Who can see it can be changed at any time." : ""));
 
   const error = h("p", { class: "form-error", role: "alert", hidden: true });
   const heading = h("h2", {});
@@ -4133,6 +4398,7 @@ async function openEnvironmentForm(step) {
     ),
     accountField,
     Object.values(fields),
+    accessField,
     editing
       ? locked
       : h("p", { class: "form-note" }, "It gets a gate of its own in the pipeline. Add approvals and drag tests into that gate once the environment is there; until then a merged change is released right away.")
@@ -4156,6 +4422,8 @@ async function openEnvironmentForm(step) {
     checkHost();
     for (const [id, el] of Object.entries(fields)) el.hidden = el.disabled = id !== kind;
     accountField.hidden = !onNetlify() || accounts.length < 2;
+    accessField.hidden = access.disabled = !onNetlify();
+    explainAccess();
     askBranches();
     branchHelp.textContent = editing
       ? "The branch it is deployed from."
@@ -4181,10 +4449,23 @@ async function openEnvironmentForm(step) {
         const changes = p.items.length;
         try {
           const at = `/api/projects/${p.id}/environments`;
-          const updated = editing ? await api("PATCH", `${at}/${step.id}`, body) : await api("POST", at, body);
+          let updated = editing ? await api("PATCH", `${at}/${step.id}`, body) : await api("POST", at, body);
+          // Who can see it is set on Netlify once the site is there. If
+          // Netlify will not have it, the environment is as it was otherwise.
+          const env = editing ? step : updated.steps.findLast((s) => s.kind === "environment");
+          let refused = "";
+          if (onNetlify() && access.value !== (env.access ?? "")) {
+            submit.textContent = "Telling Netlify who can see it…";
+            try {
+              updated = await api("PUT", `${at}/${env.id}/access`, { access: access.value });
+            } catch (err) {
+              refused = err.message;
+            }
+          }
           state.projects = state.projects.map((x) => (x.id === updated.id ? updated : x));
           dialog.close();
           render();
+          if (refused) return toast(`${body.name} is ${editing ? "saved" : "in the pipeline"}, but it is ${env.access || "public"} still. ${refused}`);
           if (editing) return;
           // It lands at the far end of the pipeline, so go there.
           document.querySelector(".new-env")?.scrollIntoView({ behavior: "smooth", inline: "end", block: "nearest" });
@@ -4746,29 +5027,9 @@ async function openChange(id) {
     if (live && c.status === "failed") open();
     return [
       row,
-      // A test that failed on a developer's machine or on the Sprintless
-      // server can be run again as it is, without a new commit.
-      live &&
-        c.kind === "suite" &&
-        c.status === "failed" &&
-        can.start() &&
-        (item.kind === "branch" || c.runsOn === "sprintless") &&
-        h(
-          "div",
-          { class: "journey-act" },
-          h(
-            "button",
-            {
-              type: "button",
-              class: "approve",
-              onclick: async () => {
-                await change("POST", `/items/${id}/rerun`, { requirementId: c.requirementId });
-                openChange(id);
-              },
-            },
-            "▶ Run again"
-          )
-        ),
+      // A test that failed can be run again as it is, without a new
+      // commit: after a secret was put right, say.
+      live && mayRerun(c) && h("div", { class: "journey-act" }, rerunButton(item, c, () => openChange(id))),
       live &&
         c.kind === "approval" &&
         c.status === "waiting" &&
