@@ -406,6 +406,12 @@ and is not deployed again when a subsite comes or goes.
   and Netlify shows each pull request on an address of its own.
 - Taking the environment out of the pipeline gives the path back. The
   subsite's site on Netlify is left as it is.
+- An environment of the kind Netlify site can also be a site that is on
+  Netlify already, when it is built from the project's repository on GitHub.
+  It is taken as it is, except for the branch: releasing to an environment
+  is moving its branch, so a site that is deployed from the main branch is
+  set to be deployed from the branch that is picked. Netlify's answer is
+  read, and the environment is not added when the branch was not set.
 - Who can see a site or a subsite on Netlify is set on the environment, and
   can be changed at any time: public, private or offline. Private is what
   Netlify calls a private project: a visitor logs in on Netlify, and has to

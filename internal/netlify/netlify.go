@@ -319,6 +319,21 @@ func (c *Client) CreateSubsite(token string, host model.HostSite, name, repo, br
 	return made.host(), nil
 }
 
+// SetBranch has a site deployed from another branch of its repository: the
+// branch whose commits Netlify puts out as the site itself.
+func (c *Client) SetBranch(token, siteID, branch string) error {
+	var now site
+	if err := c.call(token, "PATCH", "/sites/"+url.PathEscape(siteID), map[string]any{"build_settings": map[string]any{"repo_branch": branch}}, &now); err != nil {
+		return err
+	}
+	// The answer is read, so a release is never sent to a branch the site
+	// is not deployed from.
+	if now.Build.RepoBranch != branch {
+		return fmt.Errorf("Netlify did not set %s to be deployed from the branch %s. Set it on Netlify, under Build & deploy in the site's configuration, as the production branch, and add the site here again: %w", now.Name, branch, model.ErrInvalid)
+	}
+	return nil
+}
+
 // SetAccess changes who can see a site. Offline is the site disabled on
 // Netlify, which keeps everything it is set up with. Private is what Netlify
 // calls a private project, or team login protection on its older plans: a

@@ -59,6 +59,16 @@ func (f *fakeHosting) CreateSite(token string, domain HostDomain, name, address,
 	return HostSite{ID: "id-" + name, Name: name, URL: "https://" + address}, nil
 }
 
+func (f *fakeHosting) SetBranch(token, siteID, branch string) error {
+	if f.refuse != nil {
+		return f.refuse
+	}
+	site := f.sites[siteID]
+	site.Branch = branch
+	f.sites[siteID] = site
+	return nil
+}
+
 func (f *fakeHosting) SetAccess(token, siteID, from, to string) error {
 	if f.refuse != nil {
 		return f.refuse
@@ -435,5 +445,57 @@ func TestSetAccess(t *testing.T) {
 	}
 	if _, err := s.SetAccess("podcast", "local", AccessOffline); !errors.Is(err, ErrInvalid) {
 		t.Errorf("an environment that is not on Netlify was taken offline: %v", err)
+	}
+}
+
+// A site that is on Netlify already becomes an environment as it is, and is
+// deployed from the branch that releasing moves.
+func TestExistingSite(t *testing.T) {
+	forge := &fakeForge{heads: map[string]string{"website": "m1"}}
+	hosting := &fakeHosting{sites: map[string]HostSite{
+		"live":  {ID: "live", Name: "acme", URL: "https://www.acme.example", Repo: "Org/Website", Provider: "github", Branch: "main"},
+		"other": {ID: "other", Name: "shop", URL: "https://shop.example", Repo: "org/shop", Provider: "github", Branch: "main"},
+	}}
+	s, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), forge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Hosting = hosting
+	s.Apply([]string{"anna"}, []Repository{{Name: "website"}}, []Snapshot{{ID: "website", Name: "website", Repo: "org/website", Members: []string{"anna"}, Suites: []string{"unit"}, Commands: []string{"setup", "up", "package"}}})
+	if err := s.AddNetlify("Acme", "nfp_0123456789"); err != nil {
+		t.Fatal(err)
+	}
+	found, err := s.ExistingSites("website", "acme")
+	if err != nil || len(found) != 1 || found[0].ID != "live" || !found[0].Main {
+		t.Fatalf("the sites built from the repository: %+v, %v", found, err)
+	}
+	env := Environment{Kind: EnvNetlifySite, Name: "Production", Branch: "main", Netlify: "acme", Existing: "live"}
+	if _, err := s.AddEnvironment("website", env); !errors.Is(err, ErrInvalid) {
+		t.Errorf("an environment deployed from the main branch was taken: %v", err)
+	}
+	env.Existing, env.Branch = "other", "release"
+	if _, err := s.AddEnvironment("website", env); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a site built from another repository was taken: %v", err)
+	}
+	env.Existing = "live"
+	v, err := s.AddEnvironment("website", env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := v.Steps[len(v.Steps)-1]
+	want := &HostedSite{Netlify: "acme", Site: "live", Name: "acme", Address: "www.acme.example"}
+	if !reflect.DeepEqual(last.Site, want) || last.URL != "www.acme.example" || last.Branch != "release" {
+		t.Errorf("the environment: %+v, site %+v", last, last.Site)
+	}
+	if len(hosting.made) != 0 || hosting.sites["live"].Branch != "release" {
+		t.Errorf("made %v, and the site is deployed from %q", hosting.made, hosting.sites["live"].Branch)
+	}
+	// It is not offered, or taken, a second time.
+	if found, _ := s.ExistingSites("website", "acme"); len(found) != 0 {
+		t.Errorf("a site that is an environment was offered again: %+v", found)
+	}
+	env.Name, env.Branch = "Again", "again"
+	if _, err := s.AddEnvironment("website", env); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a site was taken twice: %v", err)
 	}
 }

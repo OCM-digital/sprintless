@@ -79,7 +79,8 @@ func fake(t *testing.T) (*Client, *[]string, *string) {
 		case "PATCH /api/sites/sub":
 			var asked map[string]any
 			json.Unmarshal(body, &asked)
-			json.NewEncoder(w).Encode(map[string]any{"id": "sub", "sso_login": asked["sso_login"]})
+			build, _ := asked["build_settings"].(map[string]any)
+			json.NewEncoder(w).Encode(map[string]any{"id": "sub", "sso_login": asked["sso_login"], "build_settings": build})
 		case "PATCH /api/sites/main":
 			// A plan without private sites: the setting is not taken.
 			json.NewEncoder(w).Encode(map[string]any{"id": "main"})
@@ -231,5 +232,19 @@ func TestSetAccess(t *testing.T) {
 	// Nothing is called private that Netlify did not make so.
 	if err := c.SetAccess("good", "main", model.AccessPublic, model.AccessPrivate); err == nil {
 		t.Error("a site Netlify left open was taken as private")
+	}
+}
+
+// A site is set to be deployed from another branch, and Netlify's answer is read.
+func TestSetBranch(t *testing.T) {
+	c, calls, _ := fake(t)
+	if err := c.SetBranch("good", "sub", "release"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{`PATCH /api/sites/sub {"build_settings":{"repo_branch":"release"}}`}; !reflect.DeepEqual(*calls, want) {
+		t.Errorf("Netlify was asked: %v", *calls)
+	}
+	if err := c.SetBranch("good", "main", "release"); err == nil {
+		t.Error("a branch Netlify did not set was taken as set")
 	}
 }

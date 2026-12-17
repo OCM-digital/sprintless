@@ -33,6 +33,8 @@ type Hosting interface {
 	// Deploy returns what the host says about its deploy of a commit to a
 	// site: whether there is one yet, and how far it has got.
 	Deploy(token, siteID, commit string) (HostDeploy, error)
+	// SetBranch has a site deployed from another branch of its repository.
+	SetBranch(token, siteID, branch string) error
 	// SetAccess changes who can see a site: from what it was to everyone,
 	// to the people in the account only, or to nobody.
 	SetAccess(token, siteID, from, to string) error
@@ -602,6 +604,106 @@ func (s *Store) planSite(p *Project, e Environment) (Netlify, HostDomain, string
 		return fail(err)
 	}
 	return n, domains[at], address, nil
+}
+
+// ExistingSite is a site that is on Netlify already and is built from a
+// project's repository, so it can be taken as an environment of the project.
+type ExistingSite struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	URL    string `json:"url"`
+	Branch string `json:"branch"` // the branch it is deployed from now
+	// It is deployed from the main branch, which every merged change is on:
+	// as an environment it is deployed from a branch of its own.
+	Main bool `json:"main"`
+}
+
+// ExistingSites returns the sites in an account on Netlify that are built
+// from a project's repository and are no environment here yet.
+func (s *Store) ExistingSites(projectID, account string) ([]ExistingSite, error) {
+	s.mu.Lock()
+	p, err := s.project(projectID)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	n, err := s.netlifyAccount(account)
+	hosting, forge, id, repo := s.Hosting, p.forge, p.ID, p.Repo
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	found := []ExistingSite{}
+	if forge == nil {
+		return found, nil
+	}
+	// Netlify and GitHub are asked without holding the lock.
+	sites, err := hosting.Sites(n.Token)
+	if err != nil {
+		return nil, err
+	}
+	_, main, err := forge.Branches(id)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, site := range sites {
+		if !strings.EqualFold(site.Repo, repo) || s.ours(site.ID) || s.subsite(site.ID) {
+			continue
+		}
+		found = append(found, ExistingSite{ID: site.ID, Name: site.Name, URL: site.URL, Branch: site.Branch, Main: site.Branch == "" || site.Branch == main})
+	}
+	slices.SortFunc(found, func(a, b ExistingSite) int { return strings.Compare(a.Name, b.Name) })
+	return found, nil
+}
+
+// subsite reports whether a site on Netlify is what a subsite here is
+// deployed to.
+func (s *Store) subsite(siteID string) bool {
+	for _, p := range s.projects {
+		for _, st := range p.Steps {
+			if st.Subsite != nil && st.Subsite.Site == siteID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// planExisting checks that a site that is on Netlify already can become an
+// environment, before anything is changed anywhere: the account is there,
+// the site is built from the project's repository on GitHub, it is no
+// environment yet, and the branch is not the main one. It returns the
+// account and the site.
+func (s *Store) planExisting(p *Project, e Environment, branch string) (Netlify, HostSite, error) {
+	fail := func(err error) (Netlify, HostSite, error) { return Netlify{}, HostSite{}, err }
+	if p.forge == nil {
+		return fail(fmt.Errorf("A site on Netlify is built from a repository on GitHub, and this project is made up: %w", ErrInvalid))
+	}
+	n, err := s.netlifyAccount(e.Netlify)
+	if err != nil {
+		return fail(fmt.Errorf("A site on Netlify needs an account there. An administrator adds one on the administration page: %w", ErrInvalid))
+	}
+	site, err := s.Hosting.Site(n.Token, e.Existing)
+	if err != nil {
+		return fail(err)
+	}
+	_, main, err := p.forge.Branches(p.ID)
+	if err != nil {
+		return fail(err)
+	}
+	switch {
+	case !strings.EqualFold(site.Repo, p.Repo):
+		return fail(fmt.Errorf("%s on Netlify is not built from %s: %w", site.Name, p.Repo, ErrInvalid))
+	case site.Provider != "" && site.Provider != "github":
+		return fail(fmt.Errorf("%s on Netlify is not built from GitHub: %w", site.Name, ErrInvalid))
+	case s.ours(site.ID) || s.subsite(site.ID):
+		return fail(fmt.Errorf("%s on Netlify is an environment here already: %w", site.Name, ErrInvalid))
+	case branch == main:
+		return fail(fmt.Errorf("Every merged change is on %s, so an environment cannot be deployed from it. Pick another branch, and %s is deployed from that one: %w", main, site.Name, ErrInvalid))
+	}
+	return n, site, nil
 }
 
 // builds checks that Netlify is told how to build a project: its repository

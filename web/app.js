@@ -4099,7 +4099,7 @@ const ENVIRONMENT_KINDS = [
   {
     id: "netlify-site",
     title: "Netlify site",
-    text: "A site of its own on Netlify, at an address of its own under a domain an administrator has switched on, such as shop.example.com. Sprintless makes the site and points the address at it. Other environments can be subsites of it.",
+    text: "A site of its own on Netlify: one that is there already and is built from this repository, or a new one at an address under a domain an administrator has switched on, such as shop.example.com, which Sprintless makes and points the address at. Other environments can be subsites of it.",
   },
   {
     id: "netlify-subsite",
@@ -4173,6 +4173,7 @@ async function openEnvironmentForm(step) {
     branch.disabled = true;
     try {
       drawBranches(await api("GET", `/api/projects/${p.id}/branches`));
+      checkExisting();
     } catch (err) {
       branchesAsked = false;
       // A new one can still be made.
@@ -4297,6 +4298,41 @@ async function openEnvironmentForm(step) {
   subdomain.addEventListener("input", checkTaken);
   domain.addEventListener("change", checkTaken);
 
+  // A site of its own is a new one, or one that is on Netlify already and
+  // is built from this repository.
+  const NEW_SITE = "";
+  const existing = h("select", { name: "existing" }, h("option", { value: NEW_SITE }, "A new site"));
+  const existingHelp = h("small", {});
+  let existingSites = [];
+  const newSiteFields = h("fieldset", { class: "env-fields" });
+  const pickedSite = () => existingSites.find((x) => x.id === existing.value);
+  const checkExisting = () => {
+    const picked = pickedSite();
+    newSiteFields.hidden = newSiteFields.disabled = Boolean(picked);
+    existingHelp.textContent = !picked
+      ? existingSites.length
+        ? "Or pick a site that is on Netlify already and is built from this repository."
+        : "No site in this account is built from this repository yet, so a new one is made."
+      : picked.main
+        ? `${picked.name} is deployed from the main branch now, which every merged change is on. As an environment it is deployed from the branch you pick above: Sprintless sets that on Netlify, and the site holds what it held until a change is released to it.`
+        : `${picked.name} is deployed from the branch ${picked.branch}. Pick that branch above to leave the site as it is; with another one, Sprintless sets the site on Netlify to be deployed from it.`;
+    // The branch it is deployed from already is the one to keep.
+    if (picked && !picked.main && [...branch.options].some((o) => o.value === picked.branch && !o.disabled)) chosenBranch = branch.value = picked.branch;
+  };
+  existing.addEventListener("change", checkExisting);
+  fill(
+    newSiteFields,
+    h(
+      "label",
+      {},
+      h("span", {}, "Address"),
+      h("span", { class: "address-pick" }, subdomain, h("b", { "aria-hidden": "true" }, "."), domain),
+      taken,
+      noDomains,
+      h("small", {}, "A name of your choice under one of the domains an administrator has switched on. It can have dots in it, as test1.staging. Sprintless makes the site there, points the address at it and asks for its certificate.")
+    )
+  );
+
   // What Netlify has in the account that is picked, asked for when it is needed.
   const asked = {};
   const ask = async (select, what, draw) => {
@@ -4319,6 +4355,16 @@ async function openEnvironmentForm(step) {
         drawHosts();
         checkHost();
       });
+    }
+    if (kind === "netlify-site" && !editing && asked.existing !== account.value) {
+      asked.existing = account.value;
+      api("GET", `/api/projects/${p.id}/netlify/${encodeURIComponent(account.value)}/sites`, undefined, false)
+        .then((found) => {
+          existingSites = found;
+          fill(existing, h("option", { value: NEW_SITE }, "A new site"), found.map((x) => h("option", { value: x.id }, `${x.name} · ${x.url.replace(/^https?:\/\//, "")}`)));
+          checkExisting();
+        })
+        .catch(() => (asked.existing = null));
     }
     if (kind === "netlify-site") {
       ask(domain, "domains", (found) => {
@@ -4348,15 +4394,7 @@ async function openEnvironmentForm(step) {
     "netlify-site": group(
       editing
         ? h("label", {}, h("span", {}, "Address"), h("input", { value: step.site?.address, disabled: true }))
-        : h(
-            "label",
-            {},
-            h("span", {}, "Address"),
-            h("span", { class: "address-pick" }, subdomain, h("b", { "aria-hidden": "true" }, "."), domain),
-            taken,
-            noDomains,
-            h("small", {}, "A name of your choice under one of the domains an administrator has switched on. It can have dots in it, as test1.staging. Sprintless makes the site there, points the address at it and asks for its certificate.")
-          ),
+        : [h("label", {}, h("span", {}, "Site"), existing, existingHelp), newSiteFields],
       !editing &&
         h(
           "div",
@@ -4442,7 +4480,8 @@ async function openEnvironmentForm(step) {
         const body = { kind, name: name.value, branch: branch.value, url: "" };
         if (kind === "branch") body.url = url.value;
         if (kind === "netlify-subsite") Object.assign(body, { netlify: account.value, site: site.value, path: path.value });
-        if (kind === "netlify-site") Object.assign(body, { netlify: account.value, domain: domain.value, subdomain: subdomain.value });
+        const taking = kind === "netlify-site" && !editing && pickedSite();
+        if (kind === "netlify-site") Object.assign(body, taking ? { netlify: account.value, existing: taking.id } : { netlify: account.value, domain: domain.value, subdomain: subdomain.value });
         error.hidden = true;
         submit.disabled = true;
         submit.textContent = editing ? "Saving…" : onNetlify() ? "Setting it up on Netlify…" : "Adding…";
@@ -4472,6 +4511,8 @@ async function openEnvironmentForm(step) {
           good(
             kind === "netlify-subsite"
               ? `${body.name} is in the pipeline. Its site is being built on Netlify, and ${body.path} is handed over within a minute.`
+              : taking
+                ? `${body.name} is in the pipeline. It is the site ${taking.name} on Netlify, deployed from the branch ${body.branch}.` + (updated.items.length > changes ? " A change that lets it host subsites waits in the pipeline." : "")
               : kind === "netlify-site"
                 ? `${body.name} is in the pipeline. Its site is being built on Netlify at ${body.subdomain}.${body.domain}; the certificate can take a few minutes.` +
                   (updated.items.length > changes ? " A change that lets it host subsites waits in the pipeline." : "")

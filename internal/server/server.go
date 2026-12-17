@@ -512,6 +512,20 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 		writeJSON(w, http.StatusOK, site)
 	})
 
+	// The sites on Netlify that are built from a project's repository
+	// already, for one of them to become an environment of it.
+	mux.HandleFunc("GET /api/projects/{project}/netlify/{account}/sites", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r, model.RoleDevOps) {
+			return
+		}
+		sites, err := store.ExistingSites(r.PathValue("project"), r.PathValue("account"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, sites)
+	})
+
 	// The domains a site of its own on Netlify can get an address under.
 	mux.HandleFunc("GET /api/netlify/{account}/domains", func(w http.ResponseWriter, r *http.Request) {
 		if !may(w, r, model.RoleDevOps) {

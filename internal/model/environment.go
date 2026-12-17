@@ -40,6 +40,9 @@ type Environment struct {
 	// address is under, and the first part of the address.
 	Domain    string `json:"domain"`
 	Subdomain string `json:"subdomain"`
+	// Or a site that is on Netlify already, built from the project's
+	// repository: it is taken as it is, in place of a new one.
+	Existing string `json:"existing"`
 	// Who adds it. A change Sprintless starts for it is theirs.
 	By string `json:"-"`
 	// The approvals a change needs before it is released to it.
@@ -134,7 +137,12 @@ func (s *Store) AddEnvironment(projectID string, e Environment) (ProjectView, er
 	}
 	var domain HostDomain
 	var address string
-	if e.Kind == EnvNetlifySite {
+	var existing HostSite
+	if e.Kind == EnvNetlifySite && e.Existing != "" {
+		if account, existing, err = s.planExisting(p, e, branch); err != nil {
+			return ProjectView{}, err
+		}
+	} else if e.Kind == EnvNetlifySite {
 		if account, domain, address, err = s.planSite(p, e); err != nil {
 			return ProjectView{}, err
 		}
@@ -161,7 +169,18 @@ func (s *Store) AddEnvironment(projectID string, e Environment) (ProjectView, er
 			return ProjectView{}, err
 		}
 	}
-	if e.Kind == EnvNetlifySite {
+	if e.Kind == EnvNetlifySite && e.Existing != "" {
+		// Releasing to it is moving the branch, so that is the branch the
+		// site is deployed from. It was just made from the main branch when
+		// it was not there, so the site holds what it held.
+		if existing.Branch != branch {
+			if err := s.Hosting.SetBranch(account.Token, existing.ID, branch); err != nil {
+				return ProjectView{}, err
+			}
+		}
+		env.URL = strings.TrimPrefix(strings.TrimPrefix(existing.URL, "https://"), "http://")
+		env.Site = &HostedSite{Netlify: account.ID, Site: existing.ID, Name: existing.Name, Address: env.URL}
+	} else if e.Kind == EnvNetlifySite {
 		// The site is called what its address is, which nobody else has.
 		site, err := s.Hosting.CreateSite(account.Token, domain, strings.ReplaceAll(address, ".", "-"), address, p.Repo, branch)
 		if err != nil {
