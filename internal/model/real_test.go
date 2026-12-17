@@ -20,9 +20,12 @@ type fakeForge struct {
 	merged  []int
 	closed  []int
 	deleted []string
-	issues  []NewIssue
-	edits   []IssueEdit
-	refuse  error
+	// The repositories that were archived, and deleted, on GitHub.
+	archived []string
+	removed  []string
+	issues   []NewIssue
+	edits    []IssueEdit
+	refuse   error
 	// The branches environments are deployed from: made, and moved.
 	branches []string
 	moved    []string
@@ -57,6 +60,20 @@ func (f *fakeForge) ClosePullRequest(repo string, number int) error {
 
 func (f *fakeForge) DeleteBranch(name, branch string) error {
 	f.deleted = append(f.deleted, name+" "+branch)
+	return f.refuse
+}
+
+func (f *fakeForge) Archive(name string) error {
+	if f.refuse == nil {
+		f.archived = append(f.archived, name)
+	}
+	return f.refuse
+}
+
+func (f *fakeForge) DeleteRepository(name string) error {
+	if f.refuse == nil {
+		f.removed = append(f.removed, name)
+	}
 	return f.refuse
 }
 
@@ -640,5 +657,79 @@ func TestDemoBranches(t *testing.T) {
 	got, err := s.Branches("webshop")
 	if err != nil || !slices.Contains(got.Branches, "hotfix") || slices.Contains(got.Branches, "main") {
 		t.Errorf("branches = %+v, %v", got, err)
+	}
+}
+
+// A project is taken out of Sprintless with its repository left as it is,
+// archived, or deleted. What GitHub was asked before does not bring it back.
+func TestRemoveProject(t *testing.T) {
+	forge := &fakeForge{}
+	s, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), forge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := []Repository{{Name: "intranet"}, {Name: "shop"}, {Name: "old"}}
+	s.Apply([]string{"anna"}, all, nil)
+	for _, r := range all {
+		if _, err := s.AddProject(r.Name, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.RemoveProject("intranet", "rename"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("an unknown way to remove a project: %v", err)
+	}
+	if err := s.RemoveProject("nothing", RemoveOnly); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a project that is not there: %v", err)
+	}
+
+	// Only out of Sprintless: GitHub is not asked for anything, and the
+	// repository can be added again.
+	if err := s.RemoveProject("intranet", RemoveOnly); err != nil {
+		t.Fatal(err)
+	}
+	if len(forge.archived)+len(forge.removed) != 0 {
+		t.Errorf("GitHub was asked to archive %v and delete %v", forge.archived, forge.removed)
+	}
+	if available, _ := s.Repositories(); len(s.Projects()) != 2 || len(available) != 1 || available[0].Name != "intranet" {
+		t.Errorf("%d projects, and %v can be added", len(s.Projects()), available)
+	}
+	// GitHub was being asked about it while it was taken out.
+	s.ApplyAsked([]string{"anna"}, all, []Snapshot{{ID: "intranet", Name: "intranet", Repo: "org/intranet", Members: []string{"anna"}}}, nil)
+	if len(s.Projects()) != 2 {
+		t.Errorf("a project that was removed came back: %d projects", len(s.Projects()))
+	}
+	if _, err := s.AddProject("intranet", ""); err != nil {
+		t.Errorf("a project that was removed was not added again: %v", err)
+	}
+
+	// GitHub refusing leaves the project where it is.
+	forge.refuse = errors.New("no")
+	if err := s.RemoveProject("shop", RemoveDelete); err == nil || len(s.Projects()) != 3 {
+		t.Errorf("a repository GitHub would not delete: %v, %d projects", err, len(s.Projects()))
+	}
+	forge.refuse = nil
+	if err := s.RemoveProject("shop", RemoveDelete); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveProject("old", RemoveArchive); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(forge.removed, []string{"shop"}) || !slices.Equal(forge.archived, []string{"old"}) {
+		t.Errorf("deleted %v and archived %v on GitHub", forge.removed, forge.archived)
+	}
+	// Neither is a repository a project can be made of any longer.
+	if available, _ := s.Repositories(); len(s.Projects()) != 1 || len(available) != 0 {
+		t.Errorf("%d projects, and %v can be added", len(s.Projects()), available)
+	}
+
+	// It is still gone after a restart.
+	again, err := OpenStore(s.Path, forge)
+	if err != nil || len(again.Projects()) != 1 || again.Projects()[0].ID != "intranet" {
+		t.Errorf("after a restart: %v, %v", again.Projects(), err)
+	}
+
+	demo := NewDemoStore()
+	if err := demo.RemoveProject(demo.Projects()[0].ID, RemoveOnly); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a made-up project was removed: %v", err)
 	}
 }

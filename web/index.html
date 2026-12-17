@@ -36,6 +36,7 @@
     <h1 id="project-name"></h1>
     <span id="project-repo" class="muted"></span>
     <button id="template-updated" class="template-updated" hidden></button>
+    <button id="project-settings" class="project-settings" title="Project settings" aria-label="Project settings"></button>
     <nav id="tabs" class="tabs" aria-label="Views"></nav>
   </div>
   <div id="not-ready" class="not-ready" hidden></div>
@@ -48,7 +49,7 @@
         <div class="tray-head">
           <h2>Tests not in pipeline</h2>
           <span class="tray-hint">
-            Every test here can be run by hand. Drag one to a gate to make it required there.
+            Tests in the projects that are currently not in the pipeline
             <span class="legend">
               <span><b class="card-kind suite"><svg class="kind-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6"/><path d="M10 3v6l-5.2 9.1A2 2 0 0 0 6.5 21h11a2 2 0 0 0 1.7-2.9L14 9V3"/><path d="M7.2 15h9.6"/></svg></b> Test</span>
               <span><b class="card-kind review"><svg class="kind-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3.5l1.9 5.1 5.1 1.9-5.1 1.9L11 17.5l-1.9-5.1-5.1-1.9 5.1-1.9z"/><path d="M18.5 14.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg></b> AI review</span>
@@ -60,6 +61,14 @@
         </div>
         <div id="tray" class="tray"></div>
       </div>
+      <div id="suggested-wrap" class="tray-wrap suggested-wrap" hidden>
+        <div class="tray-head">
+          <h2>Suggested tests for this project</h2>
+          <span class="tray-hint">They come with Sprintless, for what this project is made of. Drag one to “Tests not in pipeline”, or straight to a gate.</span>
+          <button id="more-tests" class="more-tests" title="Every test Sprintless comes with, in the test webshop">More tests</button>
+        </div>
+        <div id="suggested" class="tray"></div>
+      </div>
     </div>
   </div>
 
@@ -68,13 +77,14 @@
       <nav id="requirement-views" class="tabs" aria-label="How the requirements are shown"></nav>
       <p id="requirements-hint" class="hint"></p>
     </div>
+    <div id="purposes"></div>
     <div id="epics" class="epics"></div>
     <div id="board" class="board" hidden></div>
   </div>
 
-  <div id="view-tech" class="tech" hidden></div>
-
   <div id="view-coder" hidden></div>
+
+  <div id="view-settings" class="page" hidden></div>
 </main>
 
 <dialog id="dialog" class="dialog"></dialog>

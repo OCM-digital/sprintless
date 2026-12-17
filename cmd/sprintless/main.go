@@ -428,6 +428,10 @@ func runServer(args []string) {
 		previews.Boxes = opts.Boxes
 		opts.Previews = previews
 	}
+	// The requirements of every project are held against the purpose of the
+	// project, as they are written and changed.
+	scoper := &review.Scoper{Store: store, Log: log.Printf}
+	go scoper.Run(context.Background(), 10*time.Second)
 	handler := server.NewWith(store, login, backups, opts)
 	if err := serveSocket(opts.Boxes.RunDir, handler); err != nil {
 		log.Printf("Development environments on this server cannot reach it: %v", err)

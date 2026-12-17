@@ -34,6 +34,7 @@ const state = {
   machines: load("sprintless.machines", {}), // the machine each person is sitting at
   recent: load("sprintless.recent", {}), // per project: the changes picked to work on, the latest first
   open: load("sprintless.open", []), // the projects that have a tab in the top bar
+  hidden: load("sprintless.hidden", []), // the projects taken off the front page, until they are opened again
   itemId: null, // the item whose results are shown on the pipeline
   drag: null, // what is being dragged: {id, kind}, kind being a requirement kind, "action" or "feature"
   requirementView: load("sprintless.requirementView", "epics"), // the requirements as a tree of epics, or as a board
@@ -47,6 +48,11 @@ const KIND_ICON = {
   suite: [["path", { d: "M9 3h6" }], ["path", { d: "M10 3v6l-5.2 9.1A2 2 0 0 0 6.5 21h11a2 2 0 0 0 1.7-2.9L14 9V3" }], ["path", { d: "M7.2 15h9.6" }]],
   review: [["path", { d: "M11 3.5l1.9 5.1 5.1 1.9-5.1 1.9L11 17.5l-1.9-5.1-5.1-1.9 5.1-1.9z" }], ["path", { d: "M18.5 14.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" }]],
   approval: [["circle", { cx: "9", cy: "7", r: "3.5" }], ["path", { d: "M2.5 20c0-3.6 2.9-6.5 6.5-6.5 1.3 0 2.5.4 3.5 1" }], ["path", { d: "M14 17.5l3 3 5.5-6" }]],
+  // Not a kind of requirement: the gear that opens a project's settings.
+  gear: [
+    ["path", { d: "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" }],
+    ["circle", { cx: "12", cy: "12", r: "3" }],
+  ],
 };
 function kindIcon(kind) {
   const ns = "http://www.w3.org/2000/svg";
@@ -71,6 +77,7 @@ const can = {
   pipeline: () => has("devops"), // change the pipeline and where things run
   local: () => has("developer", "devops"), // choose which checks run before a pull request
   add: () => state.me.admin && !state.demo, // add a project
+  remove: () => state.me.admin && !state.demo, // take a project out, archive it or delete it
 };
 // An approval is given by the person it names, or by anyone with the role it
 // names. On a server nobody signs in to, anyone may.
@@ -93,7 +100,7 @@ const CONTRACT = [
 ];
 // The topic a template repository carries on GitHub when it is made for Sprintless.
 const TEMPLATE_TOPIC = "sprintless-template";
-const TABS = { pipeline: "Pipeline", requirements: "Requirements", tech: "Tech" };
+const TABS = { pipeline: "Pipeline", requirements: "Requirements" };
 const STATUS_LABEL = { passed: "Passed", failed: "Failed", running: "Running", waiting: "Waiting" };
 
 // h builds a DOM element: h("div", {class: "x", onclick: fn}, child, ...).
@@ -290,6 +297,12 @@ function makeDropTarget(zone, accepts, drop) {
     drop(drag);
   });
 }
+
+// place puts what was dropped in a gate, on a runner there, or out of the
+// pipeline with no gate. A suggested test is not the project's yet, so it is
+// first added, which asks.
+const place = (drag, gateId, runsOn) =>
+  drag.suggested ? openAddTest(drag.suggested, gateId, runsOn) : change("POST", "/move", { requirementId: drag.id, gateId, runsOn });
 
 // ---- Requirement cards ----
 
@@ -1525,7 +1538,7 @@ function localEl(p, gate, runner, env) {
   makeDropTarget(
     list,
     (drag) => can.local() && isCheck(drag) && canPlace(gate, runner, drag.kind),
-    (drag) => change("POST", "/move", { requirementId: drag.id, gateId: gate.id, runsOn: runner.id })
+    (drag) => place(drag, gate.id, runner.id)
   );
   const el = h(
     "div",
@@ -1664,7 +1677,7 @@ function gateEls(gate, column, p) {
       makeDropTarget(
         cell,
         (drag) => can.pipeline() && isCheck(drag) && canPlace(gate, runner, drag.kind),
-        (drag) => change("POST", "/move", { requirementId: drag.id, gateId: gate.id, runsOn: runner.id })
+        (drag) => place(drag, gate.id, runner.id)
       );
     }
     return cell;
@@ -1799,9 +1812,146 @@ function renderPipeline(whole) {
       ? loose.map((r) => card(r, null, "tray"))
       : [h("div", { class: "tray-empty" }, "Everything is in a gate. Drop something here to take it out.")])
   );
+  renderSuggested(whole);
 }
 
-// ---- Tech ----
+// ---- Suggested tests ----
+//
+// Under the tests that are in no gate: the tests Sprintless comes with for
+// what the project is made of, and the ones for any project, that it does
+// not have yet. One is dragged up among the project's tests or straight to a
+// gate, and a dialog says what it takes before it is added.
+
+// suggestedFor is the tests Sprintless comes with that fit a project and
+// that it does not have, under that name or as a test of its own.
+const suggestedFor = (p) => (state.catalog?.tests ?? []).filter((t) => (!t.tech || p.tech.includes(t.tech)) && !whereIs(p, t));
+
+function renderSuggested(p) {
+  const wrap = document.getElementById("suggested-wrap");
+  document.getElementById("more-tests").onclick = openTestShop;
+  if (!state.catalog) {
+    wrap.hidden = true;
+    // The pipeline is there without it.
+    loadCatalog()
+      .then(() => project() && state.tab === "pipeline" && !state.page && renderSuggested(project()))
+      .catch(() => {});
+    return;
+  }
+  wrap.hidden = false;
+  // Only those who may add a test are offered any; the rest can look in the shop.
+  const tests = can.local() ? suggestedFor(p) : [];
+  document.querySelector("#suggested-wrap .tray-hint").hidden = !can.local();
+  document.getElementById("suggested").replaceChildren(
+    ...(tests.length
+      ? tests.map((t) => suggestedCard(p, t))
+      : [h("div", { class: "tray-empty" }, can.local() ? "The project has every test suggested for it." : "The tests Sprintless comes with are in the test webshop.")])
+  );
+}
+
+// suggestedCard draws one of them like a test of the project, but dashed:
+// it is not there yet. Clicking it adds it without a gate.
+function suggestedCard(p, test) {
+  const tech = test.tech && state.catalog.techs.find((t) => t.id === test.tech)?.name;
+  const el = h(
+    "div",
+    {
+      class: `card ${test.kind} suggested`,
+      draggable: "true",
+      title: `${test.about}\nDrag it to “Tests not in pipeline” or to a gate, or click to add it.`,
+      onclick: () => openAddTest(test, ""),
+      ondragstart: (e) => startDrag(el, e, { id: `suggested:${test.id}`, kind: test.kind, suggested: test }),
+      ondragend: () => endDrag(el),
+    },
+    h(
+      "div",
+      { class: "card-top" },
+      h("span", { class: "card-kind", title: KIND_TITLE[test.kind] }, kindIcon(test.kind)),
+      h("span", { class: "card-name" }, test.name),
+      h("button", { class: "card-add", title: "Add it to the project", "aria-label": `Add ${test.name}` }, "+")
+    ),
+    h("div", { class: "card-detail" }, [tech ?? "Any project", test.duration].filter(Boolean).join(" · "))
+  );
+  return el;
+}
+
+// openAddTest asks before a test Sprintless comes with is added: what it
+// does, what has to be in place for it, and where it goes. Adding it puts it
+// among the project's tests, and in the gate it was dropped on.
+function openAddTest(test, gateId, runsOn, then) {
+  const dialog = document.getElementById("dialog");
+  const p = project();
+  const gate = gateId && gates(p).find((g) => g.id === gateId);
+  const runner = runsOn && p.runners.find((r) => r.id === runsOn);
+  const error = h("p", { class: "form-error", role: "alert", hidden: true });
+  const submit = h("button", { type: "submit", class: "primary" }, "Add test");
+  // An AI review cannot run before there is a key to pay for it with.
+  const noKey = test.kind === "review" && state.info?.coder && !state.info.coder.claude;
+  const el = h(
+    "form",
+    {
+      class: "add-test",
+      onsubmit: async (e) => {
+        e.preventDefault();
+        submit.disabled = true;
+        error.hidden = true;
+        try {
+          let updated = await api("POST", `/api/projects/${p.id}/catalog`, { id: test.id });
+          state.projects = state.projects.map((x) => (x.id === updated.id ? updated : x));
+          const made = updated.unassigned.find((r) => r.catalog === test.id);
+          if (gate && made) {
+            // Added it is, wherever it ends up: it stays among the tests
+            // that are in no gate when the gate will not have it.
+            try {
+              updated = await api("POST", `/api/projects/${p.id}/move`, { requirementId: made.id, gateId, runsOn });
+              state.projects = state.projects.map((x) => (x.id === updated.id ? updated : x));
+              good(`“${test.name}” is in the gate “${gate.name}”.`);
+            } catch (err) {
+              toast(`“${test.name}” was added, but not put in the gate “${gate.name}”: ${err.message}`);
+            }
+          } else {
+            good(`“${test.name}” is under “Tests not in pipeline”.`);
+          }
+          dialog.close();
+          render();
+          then?.();
+        } catch (err) {
+          error.textContent = err.message;
+          error.hidden = false;
+          submit.disabled = false;
+        }
+      },
+    },
+    h("h2", {}, test.kind === "review" ? `Add the AI review “${test.name}”` : `Add the test “${test.name}”`),
+    h("p", { class: "form-note" }, test.about),
+    test.command && [
+      h("h3", {}, "What it runs"),
+      h("p", { class: "form-note" }, h("code", { class: "catalog-command" }, test.command), test.duration && ` · about ${test.duration}`),
+      h("p", { class: "form-note" }, "It is run in the project's folder and comes with Sprintless, so the Makefile needs nothing for it. A ", h("code", {}, `test-${test.name}`), " target in the Makefile takes its place when there is one."),
+    ],
+    h("h3", {}, "Setup"),
+    test.setup?.length
+      ? [h("p", { class: "form-note" }, "For it to pass, the project needs:"), h("ul", { class: "setup-list" }, test.setup.map((s) => h("li", {}, s)))]
+      : h("p", { class: "form-note" }, "Nothing to set up: it runs with what the project already has."),
+    noKey && h("p", { class: "form-warning" }, "No Anthropic key is set on this server yet, so the review cannot run until an administrator has set one."),
+    h("h3", {}, "Where it goes"),
+    h(
+      "p",
+      { class: "form-note" },
+      gate
+        ? [`In the gate “${gate.name}”`, runner && `, run on ${runner.name}`, `. Every ${term()} then has to pass it there.`]
+        : "Under “Tests not in pipeline”. It can be run by hand, and is asked of nothing until it is dragged to a gate."
+    ),
+    error,
+    // From the shop, both ways lead back to it.
+    h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: () => (then ? then() : dialog.close()) }, then ? "Back" : "Cancel"), submit)
+  );
+  dialog.classList.remove("wide");
+  dialog.replaceChildren(el);
+  if (!dialog.open) dialog.showModal();
+  submit.focus();
+}
+
+// ---- The test webshop ----
 //
 // What the project is made of, and the tests Sprintless comes with for that.
 // One that is added lands under “Tests not in pipeline” on the pipeline page.
@@ -1837,52 +1987,52 @@ function catalogRow(p, test) {
     ),
     there
       ? h("span", { class: "catalog-there" }, theirs ? `The project has its own test-${test.name}` : there.text)
-      : can.local() && h("button", { class: "catalog-add", onclick: () => addFromCatalog(test) }, "Add to project")
+      : // What it takes is said first, and then the shop is back.
+        can.local() && h("button", { class: "catalog-add", onclick: () => openAddTest(test, "", undefined, openTestShop) }, "Add to project")
   );
 }
 
-async function addFromCatalog(test) {
-  try {
-    const updated = await api("POST", `/api/projects/${state.projectId}/catalog`, { id: test.id });
-    state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
-    good(`“${test.name}” is under “Tests not in pipeline” on the pipeline page.`);
-  } catch (err) {
-    toast(err.message);
-  }
-  render();
-}
+// loadCatalog asks for the tests Sprintless comes with, once.
+const loadCatalog = () =>
+  (state.catalogAsked ??= api("GET", "/api/catalog", undefined, false)
+    .then((catalog) => (state.catalog = catalog))
+    .catch((err) => {
+      state.catalogAsked = null; // asked again the next time
+      throw err;
+    }));
 
-async function renderTech(p) {
-  const view = document.getElementById("view-tech");
-  if (!state.catalog) {
-    try {
-      state.catalog = await api("GET", "/api/catalog");
-    } catch (err) {
-      return toast(err.message);
-    }
-    // Someone may have gone elsewhere while it was fetched.
-    if (state.tab !== "tech" || project() !== p) return;
+// openTestShop opens the test webshop: what the project is made of, and
+// every test Sprintless comes with for that and for any project, each with
+// where the project has it or the way to add it.
+async function openTestShop() {
+  const dialog = document.getElementById("dialog");
+  const projectId = state.projectId;
+  try {
+    await loadCatalog();
+  } catch (err) {
+    return toast(err.message);
   }
+  // Someone may have gone elsewhere while it was fetched.
+  const p = project();
+  if (!p || p.id !== projectId) return;
   const { techs, tests } = state.catalog;
   const chosen = techs.filter((t) => p.tech.includes(t.id));
   // What the repository shows stays; what someone added can be taken away.
   const found = (t) => p.techFound.includes(t.id);
-  const others = techs.filter((t) => !p.tech.includes(t.id));
-  const toggle = (t) => change("PUT", "/tech", { tech: p.tech.includes(t.id) ? p.tech.filter((id) => id !== t.id) : [...p.tech, t.id] });
-  const add = h(
-    "select",
-    { class: "tech-add", "aria-label": "Add something the project is made of", onchange: () => add.value && toggle(techs.find((t) => t.id === add.value)) },
-    h("option", { value: "" }, chosen.length ? "It is also made of…" : "Say what it is made of…"),
-    others.map((t) => h("option", { value: t.id }, t.name))
-  );
+  const remove = async (t) => {
+    await change("PUT", "/tech", { tech: p.tech.filter((id) => id !== t.id) });
+    openTestShop();
+  };
   const group = (title, hint, list) =>
-    h("section", { class: "catalog" }, h("h2", {}, title), hint && h("p", { class: "hint" }, hint), h("div", { class: "catalog-list" }, list.map((t) => catalogRow(p, t))));
-  fill(
-    view,
+    h("section", { class: "catalog" }, h("h3", {}, title), hint && h("p", { class: "hint" }, hint), h("div", { class: "catalog-list" }, list.map((t) => catalogRow(p, t))));
+  const el = h(
+    "div",
+    { class: "test-shop" },
+    h("h2", {}, "Test webshop", h("button", { class: "shop-close", title: "Close", "aria-label": "Close", onclick: () => dialog.close() }, "×")),
     h(
       "section",
       { class: "catalog" },
-      h("h2", {}, "Made of"),
+      h("h3", {}, "Made of"),
       h("p", { class: "hint" }, "What this project is built with, going by the files in its repository. Only the tests for that are offered below."),
       h(
         "div",
@@ -1891,19 +2041,21 @@ async function renderTech(p) {
           h(
             "div",
             { class: "tech-pick", "aria-pressed": "true", title: found(t) ? "Found in the repository" : "Added by hand" },
-            h("span", { class: "tech-name" }, t.name, !found(t) && can.local() && h("button", { class: "tech-remove", title: `${t.name} is not what it is made of`, "aria-label": `Take ${t.name} away`, onclick: () => toggle(t) }, "×")),
+            h("span", { class: "tech-name" }, t.name, !found(t) && can.local() && h("button", { class: "tech-remove", title: `${t.name} is not what it is made of`, "aria-label": `Take ${t.name} away`, onclick: () => remove(t) }, "×")),
             h("span", { class: "tech-about" }, t.about)
           )
         )
       ),
-      !chosen.length && h("p", { class: "muted tech-none" }, "Nothing in the repository says what the project is made of, so only the tests for any project are offered."),
-      can.local() && others.length > 0 && add
+      !chosen.length && h("p", { class: "muted tech-none" }, "Nothing in the repository says what the project is made of, so only the tests for any project are offered.")
     ),
     chosen.map((t) =>
       group(`Tests for ${t.name}`, "They come with Sprintless, so the Makefile needs nothing for them. Add one and it is on the pipeline page, ready to be dragged to a gate.", tests.filter((x) => x.tech === t.id))
     ),
     group("Tests for any project", "These do not depend on what the project is made of.", tests.filter((x) => !x.tech))
   );
+  dialog.classList.add("wide");
+  dialog.replaceChildren(el);
+  if (!dialog.open) dialog.showModal();
 }
 
 function whereText(item, p) {
@@ -1927,15 +2079,166 @@ function boardColumn(f, p) {
   return gates(p).find((g) => g.id === item.gateId)?.local ? "progress" : "review";
 }
 
+// A label that only says what the type says already is not shown beside it.
+const TYPE_LABELS = { bug: ["bug"], feature: ["feature", "enhancement"] };
+const otherLabels = (f) => (f.labels || []).filter((l) => !(TYPE_LABELS[(f.type || "").toLowerCase()] || []).includes(l.name.toLowerCase()));
 const featureTags = (f) =>
-  (f.type || f.priority || f.labels?.length > 0) &&
+  (f.type || f.priority || otherLabels(f).length > 0) &&
   h(
     "span",
     { class: "feature-tags" },
-    f.type && h("span", { class: "tag", title: "Type" }, f.type),
+    f.type && h("span", { class: `tag type-${f.type.toLowerCase().replace(/[^a-z]/g, "")}`, title: "Type" }, f.type),
     f.priority && h("span", { class: "tag", title: "Priority" }, `Priority: ${f.priority}`),
-    (f.labels || []).map(labelEl)
+    otherLabels(f).map(labelEl)
   );
+
+// ---- Purpose ----
+//
+// What the project is there for, written out in words, each with a picture.
+// It is kept in Sprintless, and every requirement is held against it by
+// Claude: 10 is squarely within the purpose, 1 is scope creep.
+const PURPOSE_ICON = {
+  leaf: [["path", { d: "M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" }], ["path", { d: "M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12" }]],
+  heart: [["path", { d: "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" }]],
+  sun: [["circle", { cx: "12", cy: "12", r: "4" }], ["path", { d: "M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" }]],
+  moon: [["path", { d: "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" }]],
+  star: [["path", { d: "M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" }]],
+  compass: [["circle", { cx: "12", cy: "12", r: "10" }], ["path", { d: "M16.24 7.76l-2.12 6.36-6.36 2.12 2.12-6.36 6.36-2.12z" }]],
+  anchor: [["circle", { cx: "12", cy: "5", r: "3" }], ["path", { d: "M12 22V8" }], ["path", { d: "M5 12H2a10 10 0 0 0 20 0h-3" }]],
+  mountain: [["path", { d: "M8 3l4 8 5-5 5 15H2L8 3z" }]],
+  wave: [
+    ["path", { d: "M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1" }],
+    ["path", { d: "M2 12c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1" }],
+    ["path", { d: "M2 18c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1" }],
+  ],
+  flame: [["path", { d: "M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z" }]],
+  feather: [["path", { d: "M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5z" }], ["path", { d: "M16 8L2 22" }], ["path", { d: "M17.5 15H9" }]],
+  home: [["path", { d: "M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" }], ["path", { d: "M9 22V12h6v10" }]],
+};
+function purposeIcon(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "purpose-icon");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  for (const [tag, attrs] of PURPOSE_ICON[name] ?? PURPOSE_ICON.leaf) {
+    const el = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.append(el);
+  }
+  return svg;
+}
+
+// How well a requirement serves the purpose, in a word.
+const fitLevel = (score) => (score >= 7 ? "high" : score >= 4 ? "mid" : "low");
+const FIT_WORD = { high: "serves the purpose", mid: "beside the purpose", low: "scope creep" };
+
+// fitEl is the bar under which a requirement's number stands: how well it
+// serves the purpose, from 1 to 10. While Claude has yet to say, it waits.
+// A project without a purpose has nothing to hold a requirement against.
+function fitEl(f, p) {
+  if (!p.purposes?.length) return null;
+  const fit = p.fits?.[f.ref];
+  if (!fit) {
+    if (f.status === "done" || !state.info?.coder?.claude) return null;
+    return h("span", { class: "fit pending", title: "Claude is holding it against the purpose" }, h("span", { class: "fit-bar" }, h("span", {})), h("span", { class: "fit-score" }, "…"));
+  }
+  const level = fitLevel(fit.score);
+  return h(
+    "span",
+    { class: `fit ${level}`, title: `Purpose: ${fit.score} of 10, ${FIT_WORD[level]}.${fit.why ? ` ${fit.why}` : ""}`, role: "img", "aria-label": `Purpose: ${fit.score} of 10, ${FIT_WORD[level]}` },
+    h("span", { class: "fit-bar" }, h("span", { style: `width: ${fit.score * 10}%` })),
+    h("span", { class: "fit-score" }, String(fit.score))
+  );
+}
+
+// purposesEl is the purpose of the project, above its requirements.
+function purposesEl(p) {
+  const list = p.purposes ?? [];
+  return h(
+    "section",
+    { class: "purposes" },
+    h(
+      "div",
+      { class: "purposes-head" },
+      h("h2", {}, "Purpose"),
+      h(
+        "span",
+        { class: "hint" },
+        list.length
+          ? state.info?.coder?.claude
+            ? "What the project is there for. Claude holds every requirement against it: 10 is squarely within it, 1 is scope creep."
+            : "What the project is there for. With an Anthropic key, set under Administration, every requirement is held against it."
+          : "Say what the project is there for, and every requirement is held against it, so scope creep shows."
+      ),
+      list.length < 12 && h("button", { type: "button", class: "purpose-add", onclick: () => openPurposeForm() }, "+ Purpose")
+    ),
+    list.length > 0 &&
+      h(
+        "div",
+        { class: "purpose-cards" },
+        list.map((u) => h("button", { type: "button", class: "purpose", title: "Click to change it", onclick: () => openPurposeForm(u) }, purposeIcon(u.icon), h("span", {}, u.text)))
+      )
+  );
+}
+
+// openPurposeForm writes a purpose, or changes or removes the one it is given.
+function openPurposeForm(purpose) {
+  const dialog = document.getElementById("dialog");
+  const error = h("p", { class: "form-error", role: "alert", hidden: true });
+  const send = async (purposes) => {
+    try {
+      const updated = await api("PUT", `/api/projects/${state.projectId}/purposes`, { purposes });
+      state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
+      dialog.close();
+      render();
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+    }
+  };
+  const all = () => project().purposes ?? [];
+  const el = h(
+    "form",
+    {
+      class: "purpose-form",
+      onsubmit: (e) => {
+        e.preventDefault();
+        const data = new FormData(el);
+        const now = { id: purpose?.id ?? "", text: data.get("text"), icon: data.get("icon") };
+        send(purpose ? all().map((u) => (u.id === purpose.id ? now : u)) : [...all(), now]);
+      },
+    },
+    h("h2", {}, purpose ? "Purpose" : "New purpose"),
+    h(
+      "label",
+      {},
+      h("span", {}, "What the project is there for"),
+      h("textarea", { name: "text", rows: "4", maxlength: "600", required: true, placeholder: "Customers can buy what the shop sells, and know where their order is." }, purpose?.text)
+    ),
+    h("div", { class: "form-label" }, "Icon"),
+    h(
+      "div",
+      { class: "icon-picks" },
+      Object.keys(PURPOSE_ICON).map((name, i) =>
+        h("label", { class: "icon-pick", title: name }, h("input", { type: "radio", name: "icon", value: name, checked: purpose ? (purpose.icon || "leaf") === name : i === all().length % 12, "aria-label": name }), purposeIcon(name))
+      )
+    ),
+    h("p", { class: "form-note" }, "It is kept in Sprintless. One purpose says one thing; add another for the next."),
+    error,
+    h(
+      "div",
+      { class: "form-buttons" },
+      purpose && h("button", { type: "button", class: "danger-quiet", onclick: () => send(all().filter((u) => u.id !== purpose.id)) }, "Remove"),
+      h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"),
+      h("button", { type: "submit", class: "primary" }, purpose ? "Save" : "Add")
+    )
+  );
+  dialog.classList.remove("wide");
+  dialog.replaceChildren(el);
+  if (!dialog.open) dialog.showModal();
+  el.elements.text.focus();
+}
 
 // Where the feature is in the pipeline, if anything is carrying it.
 function itemChip(f, p) {
@@ -2086,6 +2389,7 @@ function epicEl(epic, p) {
                     featureTags(f)
                   ),
                   itemChip(f, p) || h("span", {}),
+                  fitEl(f, p) || h("span", {}),
                   pill(kind, label)
                 ),
                 f
@@ -2137,6 +2441,7 @@ function boardEl(p) {
                         assignees(f).length > 0 && h("span", {}, assignees(f).join(", "))
                       ),
                       featureTags(f),
+                      fitEl(f, p),
                       itemChip(f, p)
                     ),
                     f
@@ -2178,6 +2483,7 @@ function renderRequirements(p) {
   document.getElementById("requirements-hint").textContent = board
     ? words("In progress while a change is developed, in review from the pull request on, done when the issue is closed. Drag up or down to put the most pressing first.")
     : "Epics and their features: the issues and sub-issues of the project's repository on GitHub.";
+  fill(document.getElementById("purposes"), purposesEl(p));
   const epics = document.getElementById("epics");
   const boardBox = document.getElementById("board");
   epics.hidden = board;
@@ -2271,6 +2577,18 @@ async function openRequirementForm(feature, { epic, asEpic } = {}) {
     },
     h("h2", {}, feature ? ["Requirement", h("span", { class: "item-ref" }, feature.ref)] : asEpic ? "New epic" : epic ? ["New requirement in ", epic.title, h("span", { class: "item-ref" }, epic.ref)] : "New requirement"),
     h("label", {}, h("span", {}, "Title"), h("input", { name: "title", value: feature?.title, placeholder: asEpic ? "Gift cards" : "Pay with a gift card at checkout", required: true, autocomplete: "off" })),
+    // How well it serves the purpose, as Claude last said. It is said again
+    // when the requirement is changed.
+    feature && fitEl(feature, project()) &&
+      h(
+        "p",
+        { class: "fit-note" },
+        fitEl(feature, project()),
+        (() => {
+          const fit = project().fits?.[feature.ref];
+          return fit ? h("span", {}, h("b", {}, `Purpose: ${fit.score} of 10, ${FIT_WORD[fitLevel(fit.score)]}. `), fit.why) : h("span", {}, "Claude is holding it against the purpose.");
+        })()
+      ),
     h("label", {}, h("span", {}, "Description"), h("textarea", { name: "body", rows: feature ? "8" : "5", placeholder: "What is needed, and how to tell that it is done." }, feature?.body)),
     picks("assignees", "Assignees", options.assignees, (name) => name, "Nobody can be assigned to it."),
     picks("labels", "Labels", options.labels, labelEl, "The repository has no labels."),
@@ -2309,7 +2627,7 @@ function readAddress() {
   // No repository is called "-", so pages of Sprintless itself live under it.
   state.page = first === "-" ? second : null;
   state.projectId = first && first !== "-" ? first : null;
-  state.tab = second in TABS || second === "coder" ? second : "pipeline";
+  state.tab = second in TABS || second === "coder" || second === "settings" ? second : "pipeline";
 }
 
 // go opens a project, or the front page when there is none to open.
@@ -2496,12 +2814,23 @@ function shotEl(p) {
 
 // The front page: what waits for you, then the projects you can open and
 // the way to add one.
+// hide takes a project off the front page, in this browser only. It is
+// still a project, and comes back the next time it is opened.
+function hide(id, hidden = true) {
+  state.hidden = state.hidden.filter((x) => x !== id);
+  if (hidden) state.hidden.push(id);
+  save("sprintless.hidden", state.hidden);
+}
+
 function renderFront() {
-  const projects = visible();
-  readReadmes(projects);
+  const all = visible();
+  const projects = all.filter((p) => !state.hidden.includes(p.id));
+  const hidden = all.length - projects.length;
+  readReadmes(all);
   const tasks = myTasks();
   const add = can.add() && h("button", { class: "primary", onclick: openAddProject }, "Add a project");
-  document.getElementById("front").replaceChildren(
+  // Only what is there is put on the page: replaceChildren writes false out.
+  const parts = [
     h(
       "div",
       { class: "hero" },
@@ -2512,27 +2841,46 @@ function renderFront() {
     tasks.length
       ? h("div", { class: "my-tasks" }, tasks.map(taskEl))
       : h("p", { class: "no-tasks" }, "Nothing is waiting for you. A change that needs your approval shows up here."),
-    h("div", { class: "section-head projects-head" }, h("h1", {}, "Projects"), projects.length > 0 && add),
+    h("div", { class: "section-head projects-head" }, h("h1", {}, "Projects"), all.length > 0 && add),
     projects.length
       ? h(
           "div",
           { class: "project-cards" },
           projects.map((p) =>
             h(
-              "button",
-              { class: "project-card", onclick: () => go(p.id) },
-              shotEl(p),
+              "div",
+              { class: "project-card-wrap" },
               h(
-                "span",
-                { class: "project-card-text" },
-                h("span", { class: "project-card-name" }, p.name),
-                h("span", { class: "muted" }, p.repo),
-                p.missing.length > 0 && h("span", { class: "not-ready-mark" }, "Not ready for Sprintless yet")
+                "button",
+                { class: "project-card", onclick: () => go(p.id) },
+                shotEl(p),
+                h(
+                  "span",
+                  { class: "project-card-text" },
+                  h("span", { class: "project-card-name" }, p.name),
+                  h("span", { class: "muted" }, p.repo),
+                  p.missing.length > 0 && h("span", { class: "not-ready-mark" }, "Not ready for Sprintless yet")
+                )
+              ),
+              h(
+                "button",
+                {
+                  class: "project-card-hide",
+                  title: `Take ${p.name} off this list. It comes back when you open it again`,
+                  "aria-label": `Take ${p.name} off this list`,
+                  onclick: () => {
+                    hide(p.id);
+                    renderFront();
+                  },
+                },
+                "×"
               )
             )
           )
         )
-      : h(
+      : hidden
+        ? null
+        : h(
           "div",
           { class: "empty" },
           h("p", {}, "No project has been added to Sprintless yet."),
@@ -2540,8 +2888,28 @@ function renderFront() {
             ? h("p", { class: "muted" }, "Add a repository the organization already has, or start a new one from a template.")
             : h("p", { class: "muted" }, "An administrator adds them. You see the ones whose repository you have access to on GitHub."),
           add
-        )
-  );
+        ),
+    hidden > 0 &&
+      h(
+        "p",
+        { class: "hidden-projects muted" },
+        hidden === 1 ? "1 project is off this list. " : `${hidden} projects are off this list. `,
+        h(
+          "button",
+          {
+            class: "linklike",
+            onclick: () => {
+              state.hidden = [];
+              save("sprintless.hidden", []);
+              renderFront();
+            },
+          },
+          hidden === 1 ? "Show it" : "Show them"
+        ),
+        ", or open one with the + in the top bar."
+      )
+  ].filter(Boolean);
+  document.getElementById("front").replaceChildren(...parts);
 }
 
 // A project whose Makefile lacks one of the commands cannot be worked on yet.
@@ -2782,12 +3150,17 @@ function render() {
   const admin = state.page === "administration" && state.me.login && state.me.admin;
   const allowed = Boolean(p) && p.members.includes(state.user);
   const ready = allowed && p.missing.length === 0;
+  // A project's settings are there whether it is ready or not.
+  const settings = allowed && state.tab === "settings";
+  // Opening a project puts it back on the front page.
+  if (allowed && state.hidden.includes(p.id)) hide(p.id, false);
 
   document.getElementById("front").hidden = !front;
   document.getElementById("administration").hidden = !admin;
   document.getElementById("project-head").hidden = !allowed;
-  document.getElementById("not-ready").hidden = !allowed || ready;
+  document.getElementById("not-ready").hidden = !allowed || ready || settings;
   document.getElementById("tabs").hidden = !ready;
+  document.getElementById("view-settings").hidden = !settings;
   for (const id of [...Object.keys(TABS), "coder"]) document.getElementById(`view-${id}`).hidden = !ready || id !== state.tab;
   // The Coder fills the window, and listens to one project at a time.
   document.body.classList.toggle("in-coder", ready && state.tab === "coder");
@@ -2807,16 +3180,21 @@ function render() {
   updated.hidden = !p.templateUpdated;
   updated.textContent = "The template has been updated since this project got it";
   updated.onclick = () => openTemplateUpdate(p);
-  if (!ready) return renderNotReady(p);
+  // The gear opens the settings, and from there it leads back.
+  const gear = document.getElementById("project-settings");
+  gear.replaceChildren(kindIcon("gear"));
+  gear.setAttribute("aria-current", String(settings));
+  gear.onclick = () => go(p.id, settings ? "pipeline" : "settings");
+  if (!ready) return settings ? renderProjectSettings(p) : renderNotReady(p);
   document.getElementById("tabs").replaceChildren(
     ...Object.entries(TABS).map(([id, label]) => h("button", { "aria-current": String(id === state.tab), onclick: () => go(p.id, id) }, label)),
     // The Coder stands apart from the views: it is where the project is worked on.
     can.start() &&
       h("button", { class: "coder-tab", "aria-current": String(state.tab === "coder"), title: "Edit the project's code, with a preview and Claude", onclick: () => go(p.id, "coder") }, coderIcon(), "Coder")
   );
+  if (settings) return renderProjectSettings(p);
   if (state.tab === "coder") return renderCoder(p);
   if (state.tab === "requirements") return renderRequirements(p);
-  if (state.tab === "tech") return renderTech(p);
   // Only those who may change the pipeline get the tools for it.
   for (const el of document.querySelectorAll("[data-add]")) el.hidden = !can.pipeline();
   document.querySelector(".tray-hint").hidden = !can.local();
@@ -2843,6 +3221,163 @@ async function start() {
   } catch (err) {
     toast(err.message);
   }
+}
+
+// ---- A project's settings ----
+
+// The ways a project is taken out of Sprintless, the mildest first: what the
+// button says, what it does, and what whoever asks is told before and after.
+const REMOVALS = [
+  {
+    how: "remove",
+    button: "Remove from Sprintless",
+    about: "Takes the project out of Sprintless and nothing else. The repository on GitHub is left exactly as it is.",
+    title: (p) => `Remove ${p.name} from Sprintless?`,
+    does: (p) => [
+      h("p", { class: "form-note" }, "Nothing is changed in ", h("b", {}, p.repo), " on GitHub: its code, its Makefile and workflows, its branches, pull requests and issues all stay as they are."),
+      h(
+        "p",
+        { class: "form-warning" },
+        "Sprintless stops working on it. The tests, AI reviews and approvals of its pipeline no longer run, nothing is released to its environments, and its changes are no longer shown in a preview."
+      ),
+      h(
+        "p",
+        { class: "form-note" },
+        "What only Sprintless holds goes with it: the pipeline, the changes in it and their results, the release log and the secrets of its environments. The project can be added again, and then starts with a new pipeline."
+      ),
+    ],
+    send: (p) => api("DELETE", `/api/projects/${encodeURIComponent(p.id)}`),
+    done: (p) => `${p.name} is out of Sprintless. Its repository is as it was.`,
+  },
+  {
+    how: "archive",
+    button: "Archive",
+    about: "Archives the repository on GitHub, where it is kept but can no longer be changed, and takes the project out of Sprintless.",
+    title: (p) => `Archive ${p.name}?`,
+    does: (p) => [
+      h("p", { class: "form-note" }, h("b", {}, p.repo), " is archived on GitHub: everything in it is kept and can be read, and nothing can be pushed, merged or written until someone unarchives it there."),
+      h("p", { class: "form-warning" }, "The project goes out of Sprintless, with its pipeline, the changes in it and their results, the release log and the secrets of its environments. Nothing runs for it any more."),
+    ],
+    send: (p) => api("POST", `/api/projects/${encodeURIComponent(p.id)}/archive`),
+    done: (p) => `${p.name} is archived on GitHub and out of Sprintless.`,
+  },
+  {
+    how: "delete",
+    button: "Delete",
+    about: "Deletes the repository on GitHub with everything in it, and takes the project out of Sprintless. It cannot be undone.",
+    title: (p) => `Delete ${p.name}?`,
+    typed: true,
+    does: (p) => [
+      h(
+        "p",
+        { class: "form-warning" },
+        h("b", {}, p.repo),
+        " is deleted on GitHub: its code and history, its branches, pull requests and issues. Sprintless cannot bring it back, and neither can anyone else once GitHub has let go of it."
+      ),
+      h("p", { class: "form-note" }, "The project goes out of Sprintless too, with its pipeline, the changes in it, the release log and the secrets of its environments."),
+    ],
+    send: (p, name) => api("POST", `/api/projects/${encodeURIComponent(p.id)}/delete`, { name }),
+    done: (p) => `${p.name} is deleted on GitHub and out of Sprintless.`,
+  },
+];
+
+const environmentsOf = (p) => p.steps.filter((s) => s.kind === "environment" && (s.branch || s.site || s.subsite));
+
+// openRemoveProject asks before a project is removed, archived or deleted,
+// and says what goes and what stays. Deleting takes typing the name.
+function openRemoveProject(p, removal) {
+  const dialog = document.getElementById("dialog");
+  const error = h("p", { class: "form-error", role: "alert", hidden: true });
+  const typed = removal.typed && h("input", { name: "name", autocomplete: "off", spellcheck: "false", required: true });
+  const submit = h("button", { type: "submit", class: "danger", disabled: Boolean(typed) }, removal.button);
+  typed?.addEventListener("input", () => (submit.disabled = typed.value !== p.id));
+  const hosted = environmentsOf(p).filter((s) => s.site || s.subsite);
+  const el = h(
+    "form",
+    {
+      class: "delete-form",
+      onsubmit: async (e) => {
+        e.preventDefault();
+        submit.disabled = true;
+        error.hidden = true;
+        try {
+          await removal.send(p, typed?.value);
+        } catch (err) {
+          error.textContent = err.message;
+          error.hidden = false;
+          submit.disabled = false;
+          return;
+        }
+        state.projects = state.projects.filter((x) => x.id !== p.id);
+        state.open = state.open.filter((id) => id !== p.id);
+        save("sprintless.open", state.open);
+        dialog.close();
+        good(removal.done(p));
+        // From its own settings there is nowhere to stay.
+        go(null);
+      },
+    },
+    h("h2", {}, removal.title(p)),
+    removal.does(p),
+    hosted.length > 0 &&
+      h("p", { class: "form-note" }, `On Netlify, ${hosted.map((s) => s.site?.name ?? s.name).join(", ")} ${hosted.length > 1 ? "are" : "is"} left as ${hosted.length > 1 ? "they are" : "it is"}.`),
+    typed && h("label", {}, h("span", {}, "Type ", h("b", {}, p.id), " to delete it"), typed),
+    error,
+    h("div", { class: "form-buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), submit)
+  );
+  dialog.classList.remove("wide");
+  dialog.replaceChildren(el);
+  dialog.showModal();
+  (typed || el.querySelector("button[type=button]")).focus();
+}
+
+const repoLink = (p) => (state.demo ? p.repo : h("a", { href: `https://github.com/${p.repo}`, target: "_blank", rel: "noopener" }, p.repo));
+
+// renderProjectSettings draws what there is to know about a project, and the
+// ways to take it out of Sprintless.
+function renderProjectSettings(p) {
+  const environments = environmentsOf(p);
+  const local = p.steps.find((s) => s.kind === "environment" && s.id === "local");
+  const checks = gates(p).flatMap((g) => g.requirements ?? []);
+  const row = (name, value) => value != null && value !== false && value !== "" && [h("dt", {}, name), h("dd", {}, value)];
+  fill(
+    document.getElementById("view-settings"),
+    h("h2", {}, "Settings"),
+    h(
+      "dl",
+      { class: "facts" },
+      row("Repository", repoLink(p)),
+      row("State", p.missing.length ? "Not ready for Sprintless yet: its Makefile lacks some of the commands" : "Ready"),
+      row("Added by", p.creator),
+      row("Started from", p.template && [p.template, p.templateUpdated && h("span", { class: "muted" }, " · the template has been updated since")]),
+      row("People with access", p.members.length ? p.members.join(", ") : "Nobody"),
+      row(
+        "Environments",
+        environments.length
+          ? h(
+              "ul",
+              { class: "fact-list" },
+              environments.map((s) =>
+                h("li", {}, s.name, s.branch && h("span", { class: "muted" }, ` · branch ${s.branch}`), s.url && [" · ", h("a", { href: link(s.url), target: "_blank", rel: "noopener" }, s.url)])
+              )
+            )
+          : "None but the ones every project has"
+      ),
+      row("On a developer's machine", local?.url),
+      row("Pipeline", `${gates(p).length} ${gates(p).length === 1 ? "gate" : "gates"} asking for ${checks.length} ${checks.length === 1 ? "thing" : "things"}, and ${p.items.length} ${p.items.length === 1 ? term() : `${term()}s`} in it`),
+      row("Made of", p.tech?.length > 0 && p.tech.join(", "))
+    ),
+    h("h2", {}, "Taking the project out"),
+    can.remove()
+      ? h(
+          "div",
+          { class: "removals" },
+          REMOVALS.map((r) =>
+            h("div", { class: "removal" }, h("div", {}, h("b", {}, r.button), h("p", { class: "muted" }, r.about)), h("button", { class: "danger-quiet", onclick: () => openRemoveProject(p, r) }, r.button))
+          )
+        )
+      : h("p", { class: "muted" }, state.demo ? "These projects are made up, so none can be removed." : "Only an administrator can remove, archive or delete a project.")
+  );
 }
 
 // ---- Adding a project ----
@@ -3729,7 +4264,7 @@ addEventListener("popstate", () => {
 makeDropTarget(
   document.getElementById("tray-wrap"),
   (drag) => isCheck(drag),
-  (drag) => change("POST", "/move", { requirementId: drag.id, gateId: "" })
+  (drag) => place(drag, "")
 );
 
 // ---- The template has moved on ----
@@ -5196,10 +5731,56 @@ async function openChange(id) {
   if (!dialog.open) dialog.showModal();
 }
 
+// openCommitFirst asks before a change that is not clean is submitted: the
+// work on the machine that GitHub does not have is committed and pushed
+// along with it. Claude writes the commit message where the server has a
+// key, and the commit is named after the change where it has none. A machine
+// that is not connected cannot commit, so there the change stays.
+function openCommitFirst(item) {
+  const dialog = document.getElementById("dialog");
+  const has = Object.keys(project().checkouts).find((m) => project().checkouts[m] === item.id);
+  const on = Object.keys(project().checkouts).find((m) => project().checkouts[m] === item.id && myMachines().includes(m));
+  const can = on && online(on);
+  const el = h(
+    "form",
+    {
+      onsubmit: (e) => {
+        e.preventDefault();
+        openPullRequestForm(item, true);
+      },
+    },
+    h("h2", {}, words(`“${item.title}” is not clean`)),
+    h("p", { class: "form-note" }, h("b", {}, item.title), ` · ${item.ref}`),
+    h("p", {}, words(`${on || has || "The machine"} has work that is not on GitHub yet: ${item.unsynced}.`)),
+    can
+      ? h(
+          "p",
+          {},
+          words("If you submit the change, your local changes are committed and pushed to GitHub. "),
+          state.info?.coder?.claude ? "Claude writes the commit message from what you changed. " : words(`The commit is called “${item.title}”. `),
+          "Do you want that?"
+        )
+      : h("p", { class: "form-warning" }, words(`Open sprintless on ${on || has || "the machine it is on"}, and it can be committed, pushed and submitted from here.`)),
+    h(
+      "div",
+      { class: "form-buttons" },
+      h("button", { type: "button", onclick: () => dialog.close() }, can ? "Cancel" : "Close"),
+      can && h("button", { type: "submit", class: "primary" }, "Yes, commit and push")
+    )
+  );
+  dialog.classList.remove("wide");
+  dialog.replaceChildren(el);
+  if (!dialog.open) dialog.showModal();
+}
+
 // openPullRequestForm asks the one thing there is to decide when a change
 // leaves the machine: may it be merged, or is it only there to be looked at.
-function openPullRequestForm(item) {
+function openPullRequestForm(item, agreed = false) {
   const dialog = document.getElementById("dialog");
+  // A change that is not clean is asked about first: submitting it commits
+  // and pushes what the machine has that GitHub does not.
+  const fresh = project().items.find((i) => i.id === item.id) ?? item;
+  if (fresh.unsynced && !agreed) return openCommitFirst(fresh);
   const error = h("p", { class: "form-error", role: "alert", hidden: true });
   const choice = (value, title, text, checked) =>
     h("label", { class: "choice" }, h("input", { type: "radio", name: "draft", value, checked }), h("span", {}, title), h("small", {}, text));
@@ -5223,7 +5804,11 @@ function openPullRequestForm(item) {
           }
           let commit;
           try {
-            commit = (await api("POST", `/api/projects/${state.projectId}/coder/${encodeURIComponent(on)}/commit`, { message: item.title })).commit;
+            // Claude writes the message from what has changed; the name
+            // of the change is what the server falls back on.
+            const made = await api("POST", `/api/projects/${state.projectId}/coder/${encodeURIComponent(on)}/commit`, { message: item.title, write: true }, state.info?.coder?.claude ? "Claude is writing the commit message…" : "Committing…");
+            commit = made.commit;
+            if (made.message) toast(words(`Committed as “${made.message.split("\n")[0]}”. It is pushed now.`), "note");
           } catch (err) {
             // Everything is committed already, and only yet to be pushed.
             if (!/nothing has changed/.test(err.message)) {
@@ -5260,7 +5845,7 @@ function openPullRequestForm(item) {
     stillTesting(item).pending.length > 0 &&
       h("p", { class: "form-note testing-note" }, spinner(), words(` Still running: ${stillTesting(item).pending.join(", ")}. It is submitted as soon as they have passed, and not at all if one fails. Keep this page open.`)),
     item.unsynced &&
-      h("p", { class: "form-note" }, words(`${Object.keys(project().checkouts).find((m) => project().checkouts[m] === item.id) || "The machine"} has work that is not on GitHub yet: ${item.unsynced}. It is committed as “${item.title}” and pushed, and the pull request is submitted when the tests have passed on it. Keep this page open.`)),
+      h("p", { class: "form-note" }, words(`${Object.keys(project().checkouts).find((m) => project().checkouts[m] === item.id) || "The machine"} has work that is not on GitHub yet: ${item.unsynced}. It is committed${state.info?.coder?.claude ? ", with a message Claude writes," : ` as “${item.title}”`} and pushed, and the pull request is submitted when the tests have passed on it. Keep this page open.`)),
     error,
     h(
       "div",

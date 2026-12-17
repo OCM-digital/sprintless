@@ -24,6 +24,7 @@ import (
 	"github.com/OCM-digital/sprintless/internal/devbox"
 	"github.com/OCM-digital/sprintless/internal/link"
 	"github.com/OCM-digital/sprintless/internal/model"
+	"github.com/OCM-digital/sprintless/internal/review"
 )
 
 // Options is what a server can have besides the projects: the parts of
@@ -386,13 +387,43 @@ func (c *coderServer) routes(mux *http.ServeMux, may func(http.ResponseWriter, *
 			writeJSON(w, http.StatusOK, struct{}{})
 		}
 	})
-	// Commit everything that has changed. The tool pushes it and runs the checks.
+	// Commit everything that has changed. The tool pushes it and runs the
+	// checks. With write, Claude writes the message from what has changed,
+	// and the message that was sent is what it falls back on: without a key,
+	// with a tool too old to tell what has changed, or when Claude cannot be
+	// asked.
 	mux.HandleFunc("POST "+at+"/commit", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Message string `json:"message"`
+			Write   bool   `json:"write"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+		by := ""
+		if key := c.store.AnthropicKey(); body.Write && key != "" {
+			on, _, ok := mine(w, r, true)
+			if !ok {
+				return
+			}
+			var changed struct {
+				Diff string `json:"diff"`
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+			err := on.conn.Call(ctx, "git.diff", map[string]any{"project": r.PathValue("project")}, &changed)
+			cancel()
+			if err == nil && changed.Diff != "" {
+				if written, err := review.CommitMessage(r.Context(), key, body.Message, changed.Diff, claudeOptions...); err == nil && written != "" {
+					body.Message, by = written, "Claude"
+				}
+			}
 		}
 		var out map[string]string
-		if readJSON(w, r, &body) && ask(w, r, "git.commit", map[string]any{"message": body.Message}, &out) {
+		if ask(w, r, "git.commit", map[string]any{"message": body.Message}, &out) {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out["message"], out["by"] = body.Message, by
 			writeJSON(w, http.StatusOK, out)
 		}
 	})

@@ -193,6 +193,34 @@ func NewDemoStore() *Store {
 		}},
 	}
 
+	// What the shop is there for, and how well its requirements serve it, as
+	// Claude would say with a key.
+	webshop.Purposes = []Purpose{
+		{ID: "u-1", Icon: "compass", Text: "Customers find what they are looking for in the catalogue, quickly."},
+		{ID: "u-2", Icon: "heart", Text: "Buying is easy: from the basket to a paid order without detours, also with a gift card."},
+		{ID: "u-3", Icon: "anchor", Text: "Customers always know what they have ordered and where it is."},
+	}
+	webshop.Fits = map[string]Fit{}
+	for ref, fit := range map[string]Fit{
+		"#175": {Score: 8, Why: "Lets customers see what they have ordered."},
+		"#180": {Score: 10, Why: "Takes the detours out of buying."},
+		"#182": {Score: 8, Why: "Makes buying again easier."},
+		"#183": {Score: 9, Why: "Removes signing up as a detour on the way to a paid order."},
+		"#201": {Score: 10, Why: "Paying with a gift card is named in the purpose."},
+		"#202": {Score: 7, Why: "Needed for paying with a gift card to work well."},
+		"#203": {Score: 5, Why: "Giving a gift card away is beside buying with one."},
+		"#207": {Score: 10, Why: "Finding things quickly is the first purpose."},
+		"#208": {Score: 8, Why: "Helps customers find what they are looking for."},
+		"#211": {Score: 5, Why: "Saving for later could lead to buying, but no purpose asks for it."},
+		"#212": {Score: 3, Why: "Sharing lists is a social feature that no purpose asks for."},
+		"#213": {Score: 2, Why: "Reminders are marketing, which no purpose asks for."},
+	} {
+		if f := webshop.featureByRef(ref); f != nil {
+			fit.Print = fitPrint(webshop.Purposes, *f)
+			webshop.Fits[ref] = fit
+		}
+	}
+
 	invoices := &Project{
 		ID: "invoices", Name: "Invoice tool", Repo: "acme/invoice-tool",
 		Members: []string{"Mikkel", "Sara"},

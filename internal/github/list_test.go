@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -42,5 +44,45 @@ func TestListAndGone(t *testing.T) {
 	// GitHub not answering says nothing about the repository.
 	if gone, err := c.Gone("shaky"); gone || err == nil {
 		t.Errorf("when GitHub does not answer: %v %v", gone, err)
+	}
+}
+
+// A repository is archived and deleted, and GitHub saying no is explained.
+func TestArchiveAndDelete(t *testing.T) {
+	var asked []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("PATCH /repos/acme/old", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		asked = append(asked, fmt.Sprintf("archive %v", body["archived"]))
+		fmt.Fprint(w, `{"name": "old", "archived": true}`)
+	})
+	mux.HandleFunc("DELETE /repos/acme/old", func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, "delete")
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("DELETE /repos/acme/kept", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"message": "Must have admin rights to Repository."}`, http.StatusForbidden)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	c := New("acme", "token")
+	c.API = server.URL
+
+	if err := c.Archive("old"); err != nil {
+		t.Error(err)
+	}
+	if err := c.DeleteRepository("old"); err != nil {
+		t.Error(err)
+	}
+	if want := []string{"archive true", "delete"}; !slices.Equal(asked, want) {
+		t.Errorf("GitHub was asked %v, not %v", asked, want)
+	}
+	// One that is not there is deleted already.
+	if err := c.DeleteRepository("never"); err != nil {
+		t.Errorf("deleting a repository that is not there: %v", err)
+	}
+	if err := c.DeleteRepository("kept"); err == nil || !strings.Contains(err.Error(), "Administration") {
+		t.Errorf("GitHub refusing to delete: %v", err)
 	}
 }

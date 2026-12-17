@@ -319,9 +319,67 @@ func (s *Store) AddProject(name, template string) (ProjectView, error) {
 		}
 	}
 	s.projects = append(s.projects, p)
+	delete(s.removed, name)
 	p.apply(snap)
 	s.save()
 	return p.view(), nil
+}
+
+// The ways a project is taken out of Sprintless.
+const (
+	// The repository is left exactly as it is on GitHub.
+	RemoveOnly = "remove"
+	// The repository is archived on GitHub first: kept, and read-only.
+	RemoveArchive = "archive"
+	// The repository is deleted on GitHub first, with everything in it.
+	RemoveDelete = "delete"
+)
+
+// RemoveProject takes a project out of Sprintless: its pipeline, the changes
+// in it with their results, its release log and the secrets of its
+// environments. Nothing in the repository is touched by that, so its
+// Makefile and its workflows stay as they are, and it can be added again.
+// With RemoveArchive or RemoveDelete the repository is archived or deleted on
+// GitHub first, and the project stays when GitHub refuses. Sites on Netlify
+// are left as they are.
+func (s *Store) RemoveProject(projectID, how string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Forge == nil {
+		return fmt.Errorf("These projects are made up, so none can be removed: %w", ErrInvalid)
+	}
+	p, err := s.project(projectID)
+	if err != nil {
+		return err
+	}
+	switch how {
+	case RemoveOnly:
+	case RemoveArchive:
+		err = s.Forge.Archive(p.ID)
+	case RemoveDelete:
+		err = s.Forge.DeleteRepository(p.ID)
+	default:
+		return fmt.Errorf("%q is no way to remove a project: %w", how, ErrInvalid)
+	}
+	if err != nil {
+		return err
+	}
+	for _, st := range p.Steps {
+		if st.Kind == StepEnvironment {
+			s.forgetSecrets(p, st.ID)
+		}
+	}
+	s.projects = slices.DeleteFunc(s.projects, func(x *Project) bool { return x.ID == p.ID })
+	if how != RemoveOnly {
+		// It is no longer a repository a project can be made of.
+		s.repos = slices.DeleteFunc(s.repos, func(r Repository) bool { return r.Name == p.ID })
+	}
+	if s.removed == nil {
+		s.removed = map[string]bool{}
+	}
+	s.removed[p.ID] = true
+	s.save()
+	return nil
 }
 
 // Templates returns the templates that projects were started from.
@@ -589,6 +647,10 @@ func (s *Store) sync(people []string, all []Repository, repos []Snapshot, gone f
 			continue
 		}
 		p, err := s.project(r.ID)
+		if err != nil && s.removed[r.ID] {
+			// It was read before the project was taken out.
+			continue
+		}
 		if err != nil {
 			p = newProject(r.ID)
 			p.forge = s.Forge

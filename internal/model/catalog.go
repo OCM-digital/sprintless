@@ -27,6 +27,9 @@ type CatalogTest struct {
 	Duration string `json:"duration,omitempty"`
 	// The only runner it can be on, when it cannot be on any.
 	RunsOn string `json:"runsOn,omitempty"`
+	// What has to be in place for it to pass, beyond what every project
+	// has. Whoever adds it is told before it is added.
+	Setup []string `json:"setup,omitempty"`
 }
 
 // Techs is what Sprintless knows how to test.
@@ -50,15 +53,20 @@ const CatalogFromZero = "any/from-zero"
 // for any project.
 var Catalog = []CatalogTest{
 	{ID: "nextjs/types", Tech: "nextjs", Kind: KindSuite, Name: "types", Command: "npx tsc --noEmit", Duration: "20 s",
+		Setup: []string{"A tsconfig.json at the top of the repository.", "TypeScript among the dependencies that make setup installs."},
 		About: "The TypeScript compiler finds no type errors."},
 	{ID: "nextjs/lint", Tech: "nextjs", Kind: KindSuite, Name: "lint", Command: "npx eslint .", Duration: "20 s",
+		Setup: []string{"ESLint among the dependencies that make setup installs.", "An eslint.config file with the rules the project keeps."},
 		About: "ESLint finds nothing, with the rules the project has set."},
 	{ID: "nextjs/build", Tech: "nextjs", Kind: KindSuite, Name: "build", Command: "npx next build", Duration: "1 min",
+		Setup: []string{"Whatever the build reads from the environment is there where the test runs."},
 		About: "The site builds for production, every page of it."},
 
 	{ID: "node/audit", Tech: "node", Kind: KindSuite, Name: "audit", Command: "npm audit --audit-level=high", Duration: "5 s",
+		Setup: []string{"The npm registry can be reached from where the test runs."},
 		About: "No dependency has a known vulnerability rated high or critical."},
 	{ID: "node/lockfile", Tech: "node", Kind: KindSuite, Name: "lockfile", Command: "npm ci --dry-run --ignore-scripts", Duration: "5 s",
+		Setup: []string{"A package-lock.json that is committed."},
 		About: "package-lock.json matches package.json, so everyone installs the same."},
 
 	{ID: "go/vet", Tech: "go", Kind: KindSuite, Name: "vet", Command: "go vet ./...", Duration: "10 s",
@@ -68,14 +76,17 @@ var Catalog = []CatalogTest{
 	{ID: "go/unit", Tech: "go", Kind: KindSuite, Name: "unit", Command: "go test ./...", Duration: "30 s",
 		About: "The tests of every package pass."},
 	{ID: "go/vulnerabilities", Tech: "go", Kind: KindSuite, Name: "vulnerabilities", Command: "go run golang.org/x/vuln/cmd/govulncheck@latest ./...", Duration: "30 s",
+		Setup: []string{"The internet can be reached from where the test runs: govulncheck is fetched each time."},
 		About: "No known vulnerability is reachable from the code."},
 
 	{ID: "python/compile", Tech: "python", Kind: KindSuite, Name: "compile", Command: "python3 -m compileall -q .", Duration: "5 s",
 		About: "Every Python file compiles."},
 	{ID: "python/unit", Tech: "python", Kind: KindSuite, Name: "unit", Command: "python3 -m pytest", Duration: "30 s",
+		Setup: []string{"pytest among what make setup installs."},
 		About: "The tests pytest finds pass."},
 
 	{ID: CatalogRequirements, Kind: KindReview, Name: "Check changes against requirements", RunsOn: RunnerSprintless,
+		Setup: []string{"An Anthropic key, which an administrator sets on the administration page.", "Changes that are started from requirements: those are what it holds a change up against."},
 		About: "Claude reads what the change does and holds it up against the requirements it covers. It fails when something asked for is missing."},
 	{ID: CatalogFromZero, Kind: KindSuite, Name: "from-zero", Command: "sprintless from-zero", Duration: "3 min",
 		About: "What is committed is put in an empty folder, set up with make setup, packaged and started, and has to answer: the project works on a machine that has never seen it."},

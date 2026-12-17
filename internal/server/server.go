@@ -547,6 +547,39 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 		w.Write(netlify.EdgeFunction)
 	})
 
+	// Take a project out of Sprintless. Its repository is left exactly as
+	// it is, so it can be added again.
+	mux.HandleFunc("DELETE /api/projects/{project}", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r) {
+			return
+		}
+		removeProject(w, store, r.PathValue("project"), model.RemoveOnly, user(r))
+	})
+
+	// Archive a project's repository on GitHub, and take the project out.
+	mux.HandleFunc("POST /api/projects/{project}/archive", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r) {
+			return
+		}
+		removeProject(w, store, r.PathValue("project"), model.RemoveArchive, user(r))
+	})
+
+	// Delete a project's repository on GitHub, and take the project out.
+	// It cannot be undone, so the name is sent along, typed by whoever asks.
+	mux.HandleFunc("POST /api/projects/{project}/delete", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Name string `json:"name"`
+		}
+		if !may(w, r) || !readJSON(w, r, &body) {
+			return
+		}
+		if body.Name != r.PathValue("project") {
+			writeError(w, fmt.Errorf("Type the name of the project, %s, to delete it: %w", r.PathValue("project"), model.ErrInvalid))
+			return
+		}
+		removeProject(w, store, r.PathValue("project"), model.RemoveDelete, user(r))
+	})
+
 	// A project is only shown to people with access to its repository.
 	mux.HandleFunc("GET /api/projects", func(w http.ResponseWriter, r *http.Request) {
 		projects := store.Projects()
@@ -976,6 +1009,18 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 		writeJSON(w, http.StatusOK, options)
 	})
 
+	// Say what the project is there for: all of its purposes are sent. Like
+	// a requirement, anyone who can see the project can.
+	mux.HandleFunc("PUT /api/projects/{project}/purposes", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Purposes []model.Purpose `json:"purposes"`
+		}
+		if !readJSON(w, r, &body) {
+			return
+		}
+		reply(w)(store.SetPurposes(r.PathValue("project"), body.Purposes))
+	})
+
 	// Write a requirement: an issue in the project's repository on GitHub.
 	// Anyone who can see the project can, whatever their roles.
 	mux.HandleFunc("POST /api/projects/{project}/issues", func(w http.ResponseWriter, r *http.Request) {
@@ -1352,6 +1397,20 @@ func reply(w http.ResponseWriter) func(model.ProjectView, error) {
 		}
 		writeJSON(w, http.StatusOK, v)
 	}
+}
+
+// removeProject takes a project out of Sprintless and answers with nothing.
+// Who did it is written down, as nothing else remembers the project.
+func removeProject(w http.ResponseWriter, store *model.Store, id, how, by string) {
+	if err := store.RemoveProject(id, how); err != nil {
+		writeError(w, err)
+		return
+	}
+	if by == "" {
+		by = "someone on a server nobody signs in to"
+	}
+	log.Printf("The project %s was taken out of Sprintless by %s (%s)", id, by, how)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // writeError writes an error. The message is shown to the user, without the

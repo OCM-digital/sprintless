@@ -38,6 +38,8 @@ type Client struct {
 
 	mu      sync.Mutex
 	mainOf  map[string]string // each repository's main branch
+	types   []string          // the organization's issue types, as last asked
+	typesAt time.Time         // when they were asked
 	granted string            // the app's token for the organization
 	until   time.Time         // when that token stops working
 }
@@ -199,6 +201,14 @@ func (i issue) feature() model.Feature {
 	}
 	if i.Type != nil {
 		f.Type = i.Type.Name
+	} else {
+		// Without a type of the organization's, a label says what it is.
+		for _, l := range i.Labels {
+			if t := typeOfLabel(l.Name); t != "" {
+				f.Type = t
+				break
+			}
+		}
 	}
 	for _, v := range i.Fields {
 		if !strings.EqualFold(v.Name, priorityField) {
@@ -211,6 +221,99 @@ func (i issue) feature() model.Feature {
 		}
 	}
 	return f
+}
+
+// What a requirement can be where the organization has no issue types of its
+// own, as Gitea never has: a bug or a feature. It is kept as a label on the
+// issue, and a label GitHub brings by another name counts as well.
+var labelTypes = []struct {
+	Type, Label, Color string
+	Also               []string
+}{
+	{Type: "Bug", Label: "bug", Color: "d73a4a"},
+	{Type: "Feature", Label: "feature", Color: "a2eeef", Also: []string{"enhancement"}},
+}
+
+// typeOfLabel returns the type a label stands for, or nothing.
+func typeOfLabel(name string) string {
+	for _, t := range labelTypes {
+		if strings.EqualFold(name, t.Label) || slices.ContainsFunc(t.Also, func(a string) bool { return strings.EqualFold(name, a) }) {
+			return t.Type
+		}
+	}
+	return ""
+}
+
+// orgTypes returns the organization's issue types, which are none where it
+// has none or the server is not let near them. They are asked for every ten
+// minutes at most.
+func (c *Client) orgTypes() ([]string, error) {
+	if c.Gitea {
+		return nil, nil
+	}
+	c.mu.Lock()
+	types, fresh := c.types, !c.typesAt.IsZero() && time.Since(c.typesAt) < 10*time.Minute
+	c.mu.Unlock()
+	if fresh {
+		return types, nil
+	}
+	var got []struct {
+		Name    string `json:"name"`
+		Enabled *bool  `json:"is_enabled"`
+	}
+	if err := c.call("GET", "/orgs/"+c.Org+"/issue-types", nil, &got); err != nil && !unavailable(err) {
+		return nil, err
+	}
+	types = nil
+	for _, t := range got {
+		if t.Enabled == nil || *t.Enabled {
+			types = append(types, t.Name)
+		}
+	}
+	c.mu.Lock()
+	c.types, c.typesAt = types, time.Now()
+	c.mu.Unlock()
+	return types, nil
+}
+
+// typeLabels returns the labels an issue of a type carries where the type is
+// kept as a label: the ones it was given, less any that stand for a type,
+// and the label of its own type. That label is the one the repository has
+// for the type, and is made when it has none.
+func (c *Client) typeLabels(base string, labels []string, issueType string) ([]string, error) {
+	out := slices.DeleteFunc(slices.Clone(labels), func(l string) bool { return typeOfLabel(l) != "" })
+	if issueType == "" {
+		return out, nil
+	}
+	at := slices.IndexFunc(labelTypes, func(t struct {
+		Type, Label, Color string
+		Also               []string
+	}) bool {
+		return strings.EqualFold(t.Type, issueType)
+	})
+	if at < 0 {
+		return nil, fmt.Errorf("a requirement is a bug or a feature here, not %q: %w", issueType, model.ErrInvalid)
+	}
+	t := labelTypes[at]
+	var has []struct {
+		Name string `json:"name"`
+	}
+	if err := c.call("GET", base+"/labels?per_page=100", nil, &has); err != nil {
+		return nil, err
+	}
+	for _, l := range has {
+		if typeOfLabel(l.Name) == t.Type {
+			return append(out, l.Name), nil
+		}
+	}
+	color := t.Color
+	if c.Gitea {
+		color = "#" + color
+	}
+	if err := c.call("POST", base+"/labels", map[string]any{"name": t.Label, "color": color}, nil); err != nil {
+		return nil, fmt.Errorf("the label %q could not be made: %w", t.Label, err)
+	}
+	return append(out, t.Label), nil
 }
 
 // The organization's issue field that says how pressing an issue is. GitHub
@@ -293,21 +396,21 @@ func (c *Client) IssueOptions(name string) (model.IssueOptions, error) {
 	for _, l := range labels {
 		o.Labels = append(o.Labels, model.Label{Name: l.Name, Color: strings.TrimPrefix(l.Color, "#")})
 	}
-	if c.Gitea {
-		// Gitea has neither issue types nor issue fields.
-		return o, nil
-	}
-	var types []struct {
-		Name    string `json:"name"`
-		Enabled *bool  `json:"is_enabled"`
-	}
-	if err := c.call("GET", "/orgs/"+c.Org+"/issue-types", nil, &types); err != nil && !unavailable(err) {
+	types, err := c.orgTypes()
+	if err != nil {
 		return o, err
 	}
-	for _, t := range types {
-		if t.Enabled == nil || *t.Enabled {
-			o.Types = append(o.Types, t.Name)
+	if o.Types = append(o.Types, types...); len(types) == 0 {
+		// Without types of the organization's, a requirement is a bug or a
+		// feature, kept as a label. Those labels are picked as the type.
+		for _, t := range labelTypes {
+			o.Types = append(o.Types, t.Type)
 		}
+		o.Labels = slices.DeleteFunc(o.Labels, func(l model.Label) bool { return typeOfLabel(l.Name) != "" })
+	}
+	if c.Gitea {
+		// Gitea has no issue fields.
+		return o, nil
 	}
 	_, priorities, err := c.priority()
 	if err != nil {
@@ -332,18 +435,27 @@ func (c *Client) CreateIssue(name string, n model.NewIssue) (model.Feature, erro
 	if len(n.Assignees) > 0 {
 		body["assignees"] = n.Assignees
 	}
-	if len(n.Labels) > 0 {
-		body["labels"] = n.Labels
+	labels := n.Labels
+	if n.Type != "" {
+		types, err := c.orgTypes()
+		if err != nil {
+			return model.Feature{}, err
+		}
+		if len(types) > 0 {
+			body["type"] = n.Type
+		} else if labels, err = c.typeLabels(base, labels, n.Type); err != nil {
+			return model.Feature{}, err
+		}
+	}
+	if len(labels) > 0 {
+		body["labels"] = labels
 		if c.Gitea {
-			ids, err := c.labelIDs(base, n.Labels)
+			ids, err := c.labelIDs(base, labels)
 			if err != nil {
 				return model.Feature{}, err
 			}
 			body["labels"] = ids
 		}
-	}
-	if !c.Gitea && n.Type != "" {
-		body["type"] = n.Type
 	}
 	if !c.Gitea && n.Priority != "" {
 		field, _, err := c.priority()
@@ -413,10 +525,20 @@ func (c *Client) UpdateIssue(name string, number int, e model.IssueEdit) (model.
 	if labels == nil {
 		labels = []string{}
 	}
+	types, err := c.orgTypes()
+	if err != nil {
+		return model.Feature{}, err
+	}
+	if len(types) == 0 {
+		// The type is one of the labels.
+		if labels, err = c.typeLabels(base, labels, e.Type); err != nil {
+			return model.Feature{}, err
+		}
+	}
 	body := map[string]any{"title": e.Title, "body": e.Body, "state": state, "assignees": assignees}
 	if !c.Gitea {
 		body["labels"] = labels
-		if e.Type != e.Was.Type {
+		if len(types) > 0 && e.Type != e.Was.Type {
 			body["type"] = nil
 			if e.Type != "" {
 				body["type"] = e.Type
@@ -606,6 +728,31 @@ func (c *Client) Create(name, template string) error {
 		time.Sleep(time.Second)
 	}
 	return nil
+}
+
+// Archive makes a repository read-only on GitHub. Everything in it is kept,
+// and it can be unarchived there.
+func (c *Client) Archive(name string) error {
+	return administration(c.call("PATCH", "/repos/"+c.Org+"/"+url.PathEscape(name), map[string]any{"archived": true}, nil), "Archiving")
+}
+
+// DeleteRepository deletes a repository on GitHub, with everything in it.
+// One that is not there is deleted already.
+func (c *Client) DeleteRepository(name string) error {
+	err := c.call("DELETE", "/repos/"+c.Org+"/"+url.PathEscape(name), nil, nil)
+	if missing(err) {
+		return nil
+	}
+	return administration(err, "Deleting")
+}
+
+// administration says what GitHub wants when it refuses to archive or
+// delete a repository.
+func administration(err error, doing string) error {
+	if e, ok := err.(*Error); ok && e.Status == http.StatusForbidden {
+		return fmt.Errorf("%w. %s a repository takes the GitHub App's repository permission Administration, read and write, and an organization that lets repositories be deleted", err, doing)
+	}
+	return err
 }
 
 // Readme returns what a repository says about itself in its README, or

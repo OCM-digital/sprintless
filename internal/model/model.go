@@ -350,6 +350,10 @@ type Project struct {
 	Template       string `json:",omitempty"`
 	TemplateCommit string `json:",omitempty"`
 	TemplateHead   string `json:",omitempty"`
+	// What the project is there for, and how well each requirement serves
+	// it, by the number of its issue.
+	Purposes []Purpose      `json:",omitempty"`
+	Fits     map[string]Fit `json:",omitempty"`
 	// The latest runs of each test, oldest first.
 	Runs    []Run
 	NextRun int
@@ -390,6 +394,11 @@ type Forge interface {
 	Snapshot(name string) (Snapshot, error)
 	// Create makes a new repository in the organization from a template there.
 	Create(name, template string) error
+	// Archive makes a repository read-only on GitHub. Everything in it is kept.
+	Archive(name string) error
+	// DeleteRepository deletes a repository on GitHub, with everything in
+	// it. One that is not there is deleted already.
+	DeleteRepository(name string) error
 	// Readme returns what a repository says about itself in its README, or
 	// nothing when it has none.
 	Readme(name string) (string, error)
@@ -458,6 +467,11 @@ type ProjectView struct {
 	// has changed since the project last got everything from it.
 	Template        string `json:"template,omitempty"`
 	TemplateUpdated bool   `json:"templateUpdated,omitempty"`
+	// What the project is there for, and how well each requirement serves
+	// it, by the number of its issue: 10 is squarely within the purpose, 1
+	// is scope creep.
+	Purposes []Purpose      `json:"purposes"`
+	Fits     map[string]Fit `json:"fits"`
 }
 
 // Evaluate decides whether the gate an item is waiting at lets it through.
@@ -540,6 +554,18 @@ func (p *Project) view() ProjectView {
 	}
 	if v.Missing == nil {
 		v.Missing = []string{}
+	}
+	v.Purposes, v.Fits = slices.Clone(p.Purposes), map[string]Fit{}
+	if v.Purposes == nil {
+		v.Purposes = []Purpose{}
+	}
+	// Only what was given for the purpose and the requirement as they are now.
+	for e := range p.Epics {
+		for _, f := range p.Epics[e].Features {
+			if fit, ok := p.Fits[f.Ref]; ok && fit.Print == fitPrint(p.Purposes, f) {
+				v.Fits[f.Ref] = fit
+			}
+		}
 	}
 	v.Creator, v.SecretAccess, v.SecretVersions = p.Creator, p.SecretAccess, p.SecretVersions
 	if v.SecretAccess == nil {
@@ -917,6 +943,9 @@ type Store struct {
 	// What the repositories say about themselves, kept for a while so GitHub
 	// is not asked every time someone opens the front page or picks a template.
 	readmes map[string]readme
+	// The projects that were taken out of Sprintless since it started. What
+	// GitHub was asked about one before it went does not bring it back.
+	removed map[string]bool
 }
 
 // InOrganization reports whether the person was a member of the organization

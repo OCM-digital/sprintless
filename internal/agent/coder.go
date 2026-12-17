@@ -170,6 +170,8 @@ func (a *Agent) serve(s *link.Stream) {
 		err = a.fsSearch(s)
 	case "git.commit":
 		err = a.gitCommit(s)
+	case "git.diff":
+		err = a.gitDiff(s)
 	case "git.discard":
 		err = a.gitDiscard(s)
 	case "check":
@@ -649,6 +651,61 @@ func (a *Agent) gitCommit(s *link.Stream) error {
 		return err
 	}
 	return s.Reply(map[string]string{"commit": ws.Head()})
+}
+
+// How much of what is not committed is told: enough to say what it is, and
+// no more than is read in a moment.
+const diffKept = 60_000
+
+// gitDiff tells what a commit made now would hold: the files that have
+// changed, how those git knows differ from the last commit, and the start of
+// those it does not know yet. It is what a commit message is written from.
+func (a *Agent) gitDiff(s *link.Stream) error {
+	in, err := args[struct {
+		Project string `json:"project"`
+	}](s)
+	if err != nil {
+		return err
+	}
+	ws, err := a.link.folder(in.Project)
+	if err != nil {
+		return err
+	}
+	return s.Reply(map[string]string{"diff": ws.uncommitted()})
+}
+
+// uncommitted is the text of what differs from the last commit, empty when
+// nothing does.
+func (w Workspace) uncommitted() string {
+	status, _ := w.git("status", "--porcelain", "--untracked-files=all")
+	if status == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Files:\n" + status + "\n")
+	if diff, err := w.git("diff", "HEAD", "--no-color", "--no-ext-diff"); err == nil && diff != "" {
+		b.WriteString("\n" + diff + "\n")
+	}
+	for _, line := range strings.Split(status, "\n") {
+		name, ok := strings.CutPrefix(line, "?? ")
+		if !ok || b.Len() >= diffKept {
+			continue
+		}
+		// A name git had to quote, or a file that is not text, is only named.
+		data, err := os.ReadFile(filepath.Join(w.Dir, filepath.FromSlash(name)))
+		if err != nil || !utf8.Valid(data) {
+			continue
+		}
+		if len(data) > 4000 {
+			data = append([]byte(strings.ToValidUTF8(string(data[:4000]), "")), "\n…"...)
+		}
+		fmt.Fprintf(&b, "\nNew file %s:\n%s\n", name, data)
+	}
+	text := b.String()
+	if len(text) > diffKept {
+		text = strings.ToValidUTF8(text[:diffKept], "") + "\n…"
+	}
+	return text
 }
 
 // gitDiscard puts one file back as it was in the last commit.

@@ -100,7 +100,7 @@ Sprintless is an early prototype. This is what works and what does not:
 | Environments deployed from a branch (Netlify, Vercel), released when their gate is met | Other kinds of environment |
 | Netlify subsites: a project served under a path of another site, set up from Sprintless | |
 | Approvals asked of a role or of one person, listed as your tasks on the front page | |
-| A Tech page per project: what it is made of, read from the files in its repository, and only the tests that come with Sprintless for that, added with a click | Tests that drive the running site in a browser |
+| A test webshop per project, behind More tests on the pipeline page: what the project is made of, read from the files in its repository, and only the tests that come with Sprintless for that, added with a click | Tests that drive the running site in a browser |
 | Secrets per environment in a vault on the server, encrypted, with the project's creator deciding who may see and change them; written to `.env` on developers' machines for local development, and copied to GitHub's environment secrets when asked | Secrets pushed to Netlify and other hosts |
 | The AI review "Check changes against requirements": Claude holds a change's diff up against the issues it covers, on the Sprintless server | |
 | Sprintless Coder: a code editor in the project, on your dev environment and the change you work on, with a live preview and Claude | Terminals and debugging in the Coder |
@@ -236,6 +236,39 @@ mise exec -- go run ./cmd/sprintless server -org your-org
   website with no backend), each where there is no repository of that name.
   They are yours from then on: change them, or remove the topic from one to
   put it aside. Deleting one only has it made anew.
+- On the pipeline page, under the tests that are in no gate, are the
+  suggested tests for the project: the ones that come with Sprintless for
+  what it is made of, and the ones for any project, that it does not have
+  yet. One is dragged up among the project's tests, or straight to a gate.
+  A dialog then says what the test runs, what has to be in place for it to
+  pass and where it goes, and adding it is one click from there.
+- A project's purpose is written on its requirements page: what it is
+  there for, in words, each with an icon. It is kept in Sprintless. With an
+  Anthropic key, Claude holds every open requirement against it and gives
+  it a number from 1 to 10, shown as a bar: 10 is squarely within the
+  purpose, 1 is scope creep. It is given again when the requirement or the
+  purpose changes.
+- A requirement is a bug or a feature. Where the organization has issue
+  types on GitHub, those are used; where it has none, the type is kept as
+  a label on the issue.
+- Submitting a change that is not clean asks first: the work on the machine
+  that GitHub does not have is committed and pushed along with it. With an
+  Anthropic key, Claude writes the commit message from what has changed.
+- Every project has a settings page, behind the gear beside its views: its
+  repository, who added it, what it was started from, its environments and
+  what its pipeline holds.
+- There, an administrator can take a project out of Sprintless, after
+  being asked. **Remove from Sprintless** does only that: the repository,
+  its Makefile and its workflows are left exactly as they are, and the
+  project can be added again, with a new pipeline. The tests, reviews,
+  approvals and releases of its pipeline no longer run. **Archive** archives
+  the repository on GitHub first, and **Delete** deletes it there, which
+  cannot be undone and takes typing the project's name. What only Sprintless
+  held goes in all three: the pipeline, the changes in it, the release log
+  and the secrets of its environments. Sites on Netlify are left as they are.
+- A project is taken off the list on the front page with the × on its
+  card, in that browser only. It is still a project, and is back on the list
+  the next time it is opened.
 - An administrator can say, on the administration page, that new projects
   can only be started from templates made for Sprintless. For this the app needs the repository
   permission Administration, read and write; without it the server says so

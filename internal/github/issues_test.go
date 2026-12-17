@@ -81,19 +81,51 @@ func TestCreateIssue(t *testing.T) {
 	}
 }
 
-// An organization without issue types or issue fields has none to pick, and a
-// Gitea is told which labels by their numbers.
+// An organization without issue types or issue fields has no priorities to
+// pick, and a requirement is a bug or a feature there, kept as a label: one
+// the repository has for it, or one that is made. A Gitea is told which
+// labels by their numbers.
 func TestIssuesWithoutTypesAndFields(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/acme/webshop/assignees", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `[]`) })
-	mux.HandleFunc("GET /repos/acme/webshop/labels", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `[]`) })
+	mux.HandleFunc("GET /repos/acme/webshop/labels", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[{"name": "enhancement", "color": "a2eeef"}, {"name": "question", "color": "d876e3"}]`)
+	})
 	mux.HandleFunc("GET /orgs/acme/issue-fields", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) })
+	var made, wrote map[string]any
+	mux.HandleFunc("POST /repos/acme/webshop/labels", func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&made)
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{}`)
+	})
+	mux.HandleFunc("POST /repos/acme/webshop/issues", func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&wrote)
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{"number": 6, "title": "x", "state": "open", "labels": [{"name": "question"}, {"name": "enhancement"}]}`)
+	})
+	mux.HandleFunc("PATCH /repos/acme/webshop/issues/6", func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&wrote)
+		fmt.Fprint(w, `{"number": 6, "title": "x", "state": "open", "labels": [{"name": "question"}, {"name": "bug"}]}`)
+	})
 	forge := httptest.NewServer(mux)
 	defer forge.Close()
 	c := New("acme", "token")
 	c.API = forge.URL
-	if o, err := c.IssueOptions("webshop"); err != nil || len(o.Types) != 0 || len(o.Priorities) != 0 {
+	if o, err := c.IssueOptions("webshop"); err != nil || !slices.Equal(o.Types, []string{"Bug", "Feature"}) || len(o.Labels) != 1 || o.Labels[0].Name != "question" || len(o.Priorities) != 0 {
 		t.Errorf("options = %+v, %v", o, err)
+	}
+	// A feature takes the label the repository has for one.
+	feature, err := c.CreateIssue("webshop", model.NewIssue{Title: "x", Labels: []string{"question"}, Type: "Feature"})
+	if got, _ := json.Marshal(wrote); err != nil || feature.Type != "Feature" || made != nil || string(got) != `{"body":"","labels":["question","enhancement"],"title":"x"}` {
+		t.Errorf("a feature = %+v, %v; GitHub was sent %s and made the label %v", feature, err, got, made)
+	}
+	// Made a bug, it loses that label and gets one that is made for it.
+	feature, err = c.UpdateIssue("webshop", 6, model.IssueEdit{NewIssue: model.NewIssue{Title: "x", Labels: []string{"question", "enhancement"}, Type: "Bug"}, Was: feature})
+	if got, _ := json.Marshal(wrote["labels"]); err != nil || feature.Type != "Bug" || made["name"] != "bug" || string(got) != `["question","bug"]` || wrote["type"] != nil {
+		t.Errorf("a bug = %+v, %v; GitHub was sent %v and made the label %v", feature, err, wrote, made)
+	}
+	if _, err := c.CreateIssue("webshop", model.NewIssue{Title: "x", Type: "Task"}); err == nil {
+		t.Error("a type that is neither a bug nor a feature was taken")
 	}
 	if _, err := c.CreateIssue("webshop", model.NewIssue{Title: "x", Priority: "High"}); err == nil {
 		t.Error("a priority was taken where there is no such field")
@@ -116,7 +148,7 @@ func TestIssuesWithoutTypesAndFields(t *testing.T) {
 	if err != nil || f.Ref != "#5" || f.Labels[0].Name != "question" {
 		t.Fatalf("issue = %+v, %v", f, err)
 	}
-	if got, _ := json.Marshal(sent); string(got) != `{"body":"","labels":[5],"title":"x"}` {
+	if got, _ := json.Marshal(sent); string(got) != `{"body":"","labels":[4,5],"title":"x"}` {
 		t.Errorf("Gitea was sent %s", got)
 	}
 }
@@ -129,6 +161,9 @@ func TestUpdateIssue(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /orgs/acme/issue-fields", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `[{"id": 7, "name": "Priority", "data_type": "single_select", "options": [{"name": "High"}]}]`)
+	})
+	mux.HandleFunc("GET /orgs/acme/issue-types", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[{"name": "Bug", "is_enabled": true}]`)
 	})
 	mux.HandleFunc("PATCH /repos/acme/webshop/issues/12", func(w http.ResponseWriter, r *http.Request) {
 		sent, _ = io.ReadAll(r.Body)
@@ -187,7 +222,7 @@ func TestUpdateIssue(t *testing.T) {
 	if err != nil || len(f.Labels) != 1 || f.Labels[0].Name != "question" {
 		t.Fatalf("issue = %+v, %v", f, err)
 	}
-	if string(sent) != `{"assignees":[],"body":"","state":"open","title":"x"}` || string(labels) != `{"labels":[5]}` {
+	if string(sent) != `{"assignees":[],"body":"","state":"open","title":"x"}` || string(labels) != `{"labels":[4,5]}` {
 		t.Errorf("Gitea was sent %s and %s", sent, labels)
 	}
 }
