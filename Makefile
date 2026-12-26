@@ -29,12 +29,16 @@ package: ## Build a single binary into dist/, carrying the sprintless tool for L
 	$(GO) build -tags tools -o dist/sprintless ./cmd/sprintless
 
 # For working on Sprintless itself; no pipeline calls these.
-down: ## Stop the server and the Gitea that `make up` started. Add WIPE=1 to throw away what is in the Gitea
+down: ## Stop the server and the Gitea that `make up` started, and the previews and development environments that server ran. Add WIPE=1 to throw away what is in the Gitea
 	@# Only a server started from this folder, by `make up` or `make demo`; one installed elsewhere is left alone.
 	@stopped=; for pid in $$(pgrep -f 'sprintless[ ]server'); do \
 		if [ "$$(readlink /proc/$$pid/cwd)" = "$(CURDIR)" ] && kill $$pid 2>/dev/null; then stopped=yes; fi; \
 	done; \
 	if [ -n "$$stopped" ]; then echo "Stopped the Sprintless server"; else echo "No Sprintless server was running from here"; fi
+	@# The containers that server started for acme, the organization `make up` runs it for: previews of
+	@# changes and development environments. They are stopped and kept, so the next `make up` has them.
+	@boxes=$$(docker ps --quiet --filter label=sprintless.org=acme); \
+	if [ -n "$$boxes" ]; then docker stop $$boxes >/dev/null && echo "Stopped $$(echo $$boxes | wc -w) of the server's containers"; fi
 	docker compose -f dev/compose.yml down $(if $(WIPE),--volumes)
 
 demo: ## Run the server with made-up projects and no Gitea, on http://127.0.0.1:7700
