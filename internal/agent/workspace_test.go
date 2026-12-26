@@ -106,3 +106,42 @@ func TestSetupIsRemembered(t *testing.T) {
 		t.Fatalf("set up again: err = %v, remembered = %v", err, ws.IsSetUp())
 	}
 }
+
+// A project that has test data gets it whenever it is set up, and a project
+// without the command is set up as before.
+func TestSetupSeeds(t *testing.T) {
+	ws := Workspace{Dir: t.TempDir()}
+	if err := os.MkdirAll(filepath.Join(ws.Dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(makefile string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(ws.Dir, "Makefile"), []byte(makefile), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seeded := func() string {
+		data, _ := os.ReadFile(filepath.Join(ws.Dir, "seeded"))
+		return string(data)
+	}
+	write("setup:\n\t@true\n")
+	if err := ws.Setup(context.Background()); err != nil || !ws.IsSetUp() || seeded() != "" {
+		t.Fatalf("a project without test data: err = %v, remembered = %v, seeded %q", err, ws.IsSetUp(), seeded())
+	}
+	// After the setup, so the data goes in with what the setup installed.
+	write("setup:\n\t@echo set up > installed\nseed:\n\t@cat installed >> seeded\n")
+	if err := ws.Setup(context.Background()); err != nil || !ws.IsSetUp() || seeded() != "set up\n" {
+		t.Fatalf("a project with test data: err = %v, remembered = %v, seeded %q", err, ws.IsSetUp(), seeded())
+	}
+	// Test data that does not go in is a setup that has not gone well.
+	write("setup:\n\t@true\nseed:\n\t@echo the database is not there && false\n")
+	if err := ws.Setup(context.Background()); err == nil || !strings.Contains(err.Error(), "make seed failed: the database is not there") || ws.IsSetUp() {
+		t.Fatalf("test data that failed: err = %v, remembered = %v", err, ws.IsSetUp())
+	}
+	// Asked for by itself, it says what it does.
+	write("seed:\n\t@echo three notes\n")
+	var out strings.Builder
+	if err := ws.Seed(context.Background(), &out); err != nil || out.String() != "→ make seed\nthree notes\n" {
+		t.Fatalf("seeding by itself: %v, printed %q", err, out.String())
+	}
+}

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>App</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!-- The front page of a project that has just been started: it says whose
+     pipeline the project goes through, and shows every part of it working
+     together. A note goes to the API, into the database, and the worker
+     counts its words. Replace it with the app. -->
+<main>
+  <div class="logo">
+    <img src="mark.png" alt="" width="76" height="48">
+    <img src="wordmark.png" alt="Sprintless" width="227" height="48">
+  </div>
+  <p class="tagline">Gates, not sprints.</p>
+  <h1>Brand new app, nothing more</h1>
+
+  <form id="add">
+    <label for="text">Write a note</label>
+    <div class="row">
+      <input id="text" name="text" maxlength="280" autocomplete="off" required>
+      <button>Add</button>
+    </div>
+    <p id="problem" role="alert" hidden></p>
+  </form>
+  <ul id="notes" aria-label="Notes"></ul>
+  <p class="foot"><a href="admin/">The admin</a></p>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

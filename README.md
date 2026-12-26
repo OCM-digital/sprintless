@@ -105,6 +105,8 @@ Sprintless is an early prototype. This is what works and what does not:
 | The AI review "Check changes against requirements": Claude holds a change's diff up against the issues it covers, on the Sprintless server | |
 | Sprintless Coder: a code editor in the project, on your dev environment and the change you work on, with a live preview and Claude | Terminals and debugging in the Coder |
 | Development environments on the Sprintless server, a container per developer | Limits on how many development environments a server keeps |
+| Expansion machines: a virtual machine at Hetzner for one developer and one project, made and removed on the administration page | Tried against Hetzner itself; machines that are stopped when nobody uses them; tests and previews run on one |
+| `make seed`: test data that goes in whenever a project is set up | |
 | Previews: a change that is submitted runs on the Sprintless server, in a container of its own, for whoever approves it. It follows the change's commits, sleeps when nobody looks and is removed at the merge | Previews of what `make package` builds; a preview runs `make up` |
 | A release log per environment: what went out when, whose it was and who approved it | |
 | A release to a site on Netlify is followed until Netlify says it is out | Knowing when other hosts have put a release out |
@@ -232,8 +234,10 @@ mise exec -- go run ./cmd/sprintless server -org your-org
   that run on a developer's machine. Runs on GitHub are not read yet.
 - When the server starts, it puts the templates it carries in the
   organization, as the private repositories `sprintless-nextjs-template` (a
-  Next.js website with a backend) and `sprintless-static-template` (a static
-  website with no backend), each where there is no repository of that name.
+  Next.js website with a backend), `sprintless-static-template` (a static
+  website with no backend) and `sprintless-stack-template` (an app with an
+  API, a worker, an admin and a database in a container), each where there
+  is no repository of that name.
   They are yours from then on: change them, or remove the topic from one to
   put it aside. Deleting one only has it made anew.
 - On the pipeline page, under the tests that are in no gate, are the
@@ -412,6 +416,58 @@ GitHub App.
 
 The user the server runs as must be allowed to use Docker.
 
+## Expansion machines
+
+The Sprintless server is made for websites and smaller apps. A project that
+is too much for it, or needs what its containers do not have, such as
+Docker, is developed and tested on a machine of its own: an expansion
+machine, which Sprintless makes at [Hetzner](https://www.hetzner.com/cloud).
+
+- An administrator adds a token for Hetzner on the administration page,
+  under Expansion machines. It is made in the Hetzner Cloud Console, in the
+  project the machines are to be in, under Security, API tokens, with read
+  and write. The token is tried before it is kept, and never shown again.
+- A machine is made there for **one developer and one project**: pick the
+  two, a place and a size, which is listed with what a month of it costs.
+  Only a developer with access to the project's repository can be picked.
+- It is a machine like the developer's own. The `sprintless` tool on it
+  keeps the project's folder, runs `make setup`, `make seed` and the checks
+  on every commit, starts `make up` when asked, and answers the Coder. The
+  developer finds it among their machines, as `vm-<project>-<developer>`,
+  once it has connected. That takes a few minutes: the machine installs git,
+  make, mise and Docker when it first starts.
+- It works on that one project and leaves the developer's other projects to
+  their other machines.
+- **Nothing on it listens for connections.** It dials the server, like any
+  machine with the tool, and is put behind a firewall at Hetzner that lets
+  nothing in, `sprintless-<org>`. So there is no way in over SSH either;
+  what the machine did when it set itself up is in
+  `/var/log/sprintless-setup.log`, read through Hetzner's console.
+- It fetches and pushes with a token the server hands it for the one
+  repository at a time, through the server's GitHub App, as a development
+  environment on the server does.
+- **Remove** deletes the machine at Hetzner, with everything on it: what has
+  not been pushed from it is lost. When Hetzner refuses, the machine stays
+  listed, so none is left there with nobody knowing of it. A project with
+  machines cannot be taken out of Sprintless, and the token cannot be taken
+  away, until they are removed.
+- A machine costs money at Hetzner from the moment it is made until it is
+  removed, whether or not anyone works on it. Sprintless does not stop or
+  remove one by itself.
+
+The server has to know the address people reach it at, over HTTPS, in
+`SPRINTLESS_URL`: a machine is told to dial that. The machine acts as the
+developer it was made for, with a token of theirs that lasts a year; the
+token is in the script the machine is made with, which Hetzner keeps for the
+machine alone to read.
+
+One machine holds one copy of the project. A project whose containers have
+fixed names or ports, which the [stack template](templates/stack) avoids,
+cannot have its from-zero check and its `make up` running there at once.
+
+This has been tried against a stand-in for Hetzner, not against Hetzner
+itself, and no machine has set itself up with the script yet.
+
 ## Netlify subsites
 
 A subsite is a project with a site of its own on Netlify that is served under
@@ -462,18 +518,39 @@ This has been tried against a stand-in for Netlify, not against Netlify itself.
 
 Every Sprintless project has a Makefile with these targets. The
 [Next.js template](templates/nextjs) and the
-[static website template](templates/static) are working examples, and the
-ones the server brings to an organization.
+[static website template](templates/static) are working examples, and so is
+the [stack template](templates/stack) for a project of several programs.
+They are the ones the server brings to an organization.
 
 | Command | What it does |
 | --- | --- |
 | `make setup` | Installs the pinned tools and the dependencies |
 | `make up` | Runs the project locally |
+| `make seed` | Fills the environment with test data. A project can do without it |
 | `make test-<name>` | Runs one test suite; there can be any number of them |
 | `make package` | Builds what gets deployed |
 
 Tools are pinned per project with [mise](https://mise.jdx.dev), so every
 machine runs the same versions. Docker is not required.
+
+A project can be more than one website: an API, a worker, an app and an
+admin, with a database beside them. The contract is the same, and the
+[stack template](templates/stack) shows how it is met:
+
+- `make up` starts everything, containers included, and stops everything
+  when it is stopped.
+- Everything is behind `PORT`: one program there passes each request on to
+  the others, which listen on ports picked when they start. No other port
+  is fixed.
+- Each folder the project is in has containers and data of its own, so the
+  fresh copy a commit is tested in never meets the one being worked in.
+
+Such a project needs Docker where it runs. The development environments and
+previews on the Sprintless server have none, so there it runs only when it
+can be given what its containers hold another way; the template takes a
+database's address in `DATABASE_URL`, from the secrets of the environment.
+A developer works on it on a machine of their own, or on an
+[expansion machine](#expansion-machines), which has Docker.
 
 The sprintless tool installs what the contract needs on a developer's machine
 when it is not there: mise with mise's own installer, and git, make and curl
@@ -486,10 +563,18 @@ for other tools or packages than the folder has, which it tells by the
 Makefile, `mise.toml` and the lock files of the usual package managers. So
 `make setup` is where a project installs everything it needs.
 
+A project with a `seed` target gets its test data whenever it is set up:
+`make seed` is run right after `make setup`, on a developer's machine, in a
+development environment and in a preview, so whoever opens a change has
+something to look at. It has to work by itself there, with nothing started
+by hand first, and be safe to run again: it adds what is missing and leaves
+the rest. The tests do not lean on it; each makes what it needs.
+
 That this holds is checked. Every project has the test **from-zero** among
 its checks while developing: what is committed is put in an empty folder,
-set up with `make setup`, packaged with `make package` and started with
-`make up`, which has to answer on `PORT`. A change that only works on the
+set up with `make setup`, packaged with `make package`, filled with
+`make seed` when it has that, and started with `make up`, which has to
+answer on `PORT`. A change that only works on the
 machine it was written on does not leave it. Run it by hand in a project's
 folder with `sprintless from-zero`. The Sprintless server installs its own
 tools the same way, for the tests that are run there; what takes root, such
@@ -573,8 +658,8 @@ stands in for it, and fills it the first time with what
 - the repositories `webshop` and `customer-portal`, which follow the project
   contract and have issues to start changes from, and `legacy-api`, which has
   no Makefile. Not everyone has access to every one of them. The server adds
-  `sprintless-nextjs-template` and `sprintless-static-template` when it
-  starts, as it does on GitHub.
+  `sprintless-nextjs-template`, `sprintless-static-template` and
+  `sprintless-stack-template` when it starts, as it does on GitHub.
 - the user `sprintless`, also with the password `sprintless`, which the server
   acts as and which sees everything in the Gitea.
 

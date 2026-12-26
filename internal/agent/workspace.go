@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -82,9 +83,38 @@ func (w Workspace) Setup(ctx context.Context) error {
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 		return fmt.Errorf("make setup failed: %s", strings.Join(lines[max(0, len(lines)-5):], " / "))
 	}
+	if err := w.Seed(ctx, nil); err != nil {
+		return err
+	}
 	// Remembered in the folder, so a project is set up once for what it
 	// asks for and not at every start.
 	os.WriteFile(w.setUpMark(), []byte(w.setupPrint()), 0o644)
+	return nil
+}
+
+// Seed fills the project's environment in the folder with test data, with
+// make seed, when the project has that command: it is the one part of the
+// contract a project can do without. What it prints goes to out, when there
+// is one. A project is seeded whenever it is set up, so make seed has to be
+// safe to run again.
+func (w Workspace) Seed(ctx context.Context, out io.Writer) error {
+	if exec.CommandContext(ctx, "make", "-C", w.Dir, "--dry-run", "seed").Run() != nil {
+		return nil
+	}
+	if out != nil {
+		fmt.Fprintln(out, "→ make seed")
+	}
+	printed, err := exec.CommandContext(ctx, "make", "-C", w.Dir, "--no-print-directory", "seed").CombinedOutput()
+	if out != nil {
+		out.Write(printed)
+	}
+	if err != nil {
+		if trouble, ok := diagnose(string(printed)); ok {
+			return fmt.Errorf("make seed could not run. %s", trouble.Text(w.Machine))
+		}
+		lines := strings.Split(strings.TrimSpace(string(printed)), "\n")
+		return fmt.Errorf("make seed failed: %s", strings.Join(lines[max(0, len(lines)-5):], " / "))
+	}
 	return nil
 }
 

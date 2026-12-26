@@ -48,6 +48,11 @@ type Options struct {
 	// Previews keeps a running copy of every change that is submitted, for
 	// whoever is to look at it before it is merged. Nil, there are none.
 	Previews *devbox.Previews
+	// Address is where people, and the machines Sprintless makes somewhere
+	// else, reach this server: SPRINTLESS_URL. An expansion machine is only
+	// made when it is over HTTPS, since what the machine says to the server
+	// crosses the internet.
+	Address string
 }
 
 // online is a machine whose sprintless tool has a line open to the server.

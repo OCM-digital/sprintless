@@ -119,6 +119,11 @@ func (a *Agent) Tick(ctx context.Context) error {
 		if !slices.Contains(p.Members, a.Config.User) {
 			continue
 		}
+		// An expansion machine is made for one project, and leaves the rest
+		// of the developer's projects to their other machines.
+		if only := Expansion(); only != "" && p.ID != only {
+			continue
+		}
 		a.notice(p)
 		if err := a.project(ctx, p); err != nil && first == nil {
 			first = fmt.Errorf("%s: %w", p.Name, err)

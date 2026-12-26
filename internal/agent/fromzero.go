@@ -20,8 +20,8 @@ const answersIn = 3 * time.Minute
 // FromZero finds out whether a project works on a machine that has never
 // seen it: what is committed is put in an empty folder, with nothing a
 // developer's machine happened to have installed, and there it is set up
-// with make setup, packaged with make package and started with make up,
-// which has to answer. It writes what it does, and what the commands print,
+// with make setup, packaged with make package, filled with test data with
+// make seed when it has that, and started with make up, which has to answer. It writes what it does, and what the commands print,
 // to out. Only the .env Sprintless wrote comes along, since that is not in
 // the repository on purpose.
 func FromZero(ctx context.Context, dir string, out io.Writer) error {
@@ -67,6 +67,11 @@ func FromZero(ctx context.Context, dir string, out io.Writer) error {
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("make %s does not work on a fresh copy: %w", target, err)
 		}
+	}
+	// The test data too, where the project has some: it has to go in on a
+	// machine that has never seen the project, like the rest.
+	if err := (Workspace{Dir: copy}).Seed(ctx, out); err != nil {
+		return fmt.Errorf("%w, on a fresh copy", err)
 	}
 	return answers(ctx, copy, out)
 }

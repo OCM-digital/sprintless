@@ -940,6 +940,13 @@ type Store struct {
 	Hosting Hosting
 	// The accounts on Netlify an administrator has added, with their tokens.
 	netlify []Netlify
+	// Cloud is Hetzner, where expansion machines are made, when the
+	// projects are real repositories.
+	Cloud Cloud
+	// The token for Hetzner an administrator has added, and the machines
+	// that were made with it.
+	hetzner    string
+	expansions []Expansion
 	// What the repositories say about themselves, kept for a while so GitHub
 	// is not asked every time someone opens the front page or picks a template.
 	readmes map[string]readme

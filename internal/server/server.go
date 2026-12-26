@@ -1249,6 +1249,7 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 		}
 	}
 	code.routes(mux, may)
+	code.expansionRoutes(mux, may)
 	// The editor Sprintless Coder is built on, Monaco, as it is packed in
 	// web/monaco.zip. A new version has a new address, so it is kept for good.
 	mux.Handle("GET /monaco/", http.StripPrefix("/monaco/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

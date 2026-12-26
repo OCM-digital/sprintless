@@ -21,6 +21,9 @@ import (
 //go:embed static/checks static/crawl static/e2e static/netlify static/site
 //go:embed static/build.js static/serve.js static/mise.toml static/netlify.toml
 //go:embed static/package-lock.json static/package.json static/playwright.config.ts
+//go:embed stack/.github stack/.gitignore stack/AGENTS.md stack/CLAUDE.md stack/Makefile stack/README.md
+//go:embed stack/apps stack/e2e stack/infra stack/packages stack/run stack/services
+//go:embed stack/mise.toml stack/package-lock.json stack/package.json stack/playwright.config.ts
 var files embed.FS
 
 // Template is one of the templates that come with Sprintless.
@@ -37,6 +40,7 @@ type Template struct {
 var All = []Template{
 	{Name: "sprintless-nextjs-template", About: "Start a Sprintless project from this: a Next.js website with a backend", Dir: "nextjs"},
 	{Name: "sprintless-static-template", About: "Start a Sprintless project from this: a static website with no backend", Dir: "static"},
+	{Name: "sprintless-stack-template", About: "Start a Sprintless project from this: an app with an API, a worker, an admin and a database in a container", Dir: "stack"},
 }
 
 // Files returns the template as a new project's files.

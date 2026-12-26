@@ -187,8 +187,9 @@ func (c *Client) Info() (demo bool, git string, err error) {
 		v.Git = "git@github.com:"
 	}
 	// A development environment on the server is told by the server that
-	// keeps it where repositories are fetched from there.
-	if from := os.Getenv("SPRINTLESS_GIT_FROM"); from != "" && Managed() {
+	// keeps it where repositories are fetched from there, and so is an
+	// expansion machine: neither has keys of its own.
+	if from := os.Getenv("SPRINTLESS_GIT_FROM"); from != "" && (Managed() || Expansion() != "") {
 		v.Git = from
 	}
 	return v.Demo, v.Git, err

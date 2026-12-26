@@ -1,0 +1,21 @@
+body { font-family: system-ui, sans-serif; margin: 0; background: #f4f2ed; color: #1a1b1d; }
+a { color: inherit; }
+main { max-width: 34rem; margin: 0 auto; padding: 4rem 1.5rem; text-align: center; }
+
+/* The page a new project starts with */
+.logo { display: flex; align-items: center; justify-content: center; gap: 0.9rem; }
+.tagline { margin: 0.9rem 0 0; color: #6b6f75; font-size: 1.1rem; }
+h1 { margin: 3rem 0 2.5rem; font-size: 1.6rem; font-weight: 600; }
+
+form { text-align: left; }
+label { display: block; margin-bottom: 0.4rem; font-size: 0.9rem; color: #6b6f75; }
+.row { display: flex; gap: 0.5rem; }
+input { flex: 1; min-width: 0; padding: 0.6rem 0.7rem; font: inherit; border: 1px solid #c9c5bb; border-radius: 6px; background: #fff; }
+button { padding: 0.6rem 1.1rem; font: inherit; font-weight: 600; border: 0; border-radius: 6px; background: #1a1b1d; color: #fff; cursor: pointer; }
+#problem { margin: 0.5rem 0 0; color: #a3261c; font-size: 0.9rem; }
+
+ul { list-style: none; margin: 1.5rem 0 0; padding: 0; text-align: left; }
+li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.7rem 0; border-top: 1px solid #dedad0; overflow-wrap: anywhere; }
+li span { flex: none; color: #6b6f75; font-size: 0.9rem; }
+li button { padding: 0.3rem 0.7rem; font-weight: 400; background: none; color: #a3261c; border: 1px solid #c9c5bb; }
+.foot { margin-top: 3rem; color: #6b6f75; font-size: 0.9rem; }

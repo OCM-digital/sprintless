@@ -3772,6 +3772,9 @@ let settings = null; // what the server says is set, asked for when the page ope
 let backups = null; // the backups of the repositories, asked for when the page opens
 let setupPassphrase = ""; // the passphrase of the setup's backups, shown from when it is made until it is put away
 let backupTimer; // asks again while a backup is being made
+let expansion = null; // the expansion machines and the token for Hetzner, asked for when the page opens
+let expansionOffers = null; // what a machine can be made as: sizes and places
+let expansionTimer; // asks again while a machine is being made or has not connected
 let netlifyDomains = {}; // the domains of each account on Netlify, asked for when the page shows the account
 const openBackups = new Set(); // the days whose repositories are shown
 
@@ -3980,6 +3983,141 @@ function backupsEl() {
       : h("p", { class: "hint" }, backups.running ? "The first backup is being made." : "No backup has been made yet."),
   ];
 }
+// expansionEl is the part of the administration page about expansion
+// machines: the token for Hetzner, the machines there are, and the form
+// that makes one.
+function expansionEl() {
+  const act = async (method, path, body, done) => {
+    try {
+      expansion = await api(method, `/api/expansion${path}`, body);
+      // Another token may offer other sizes and places.
+      if (path === "/token") expansionOffers = null;
+      if (done) good(done);
+    } catch (err) {
+      toast(err.message);
+    }
+    render();
+  };
+  const token = h("input", { type: "password", name: "token", placeholder: "API token, with read and write", autocomplete: "off", required: true, "aria-label": "API token for Hetzner" });
+  // How a machine is, in a few words: Hetzner's part first, then the tool's.
+  const how = (m) => {
+    if (m.problem) return `Hetzner could not be asked: ${m.problem}`;
+    if (m.state === "gone") return "Gone at Hetzner. Remove it here too";
+    if (m.state === "off") return "Switched off at Hetzner";
+    if (m.online) return "Connected";
+    return m.state === "starting" ? "Being made" : "Setting itself up. This takes a few minutes";
+  };
+  const offers = expansionOffers ?? { sizes: [], places: [] };
+  const projects = state.projects.filter((p) => !p.missing?.length);
+  const project = h("select", { name: "project", required: true, "aria-label": "Project" }, projects.map((p) => h("option", { value: p.id }, p.name)));
+  const person = h("select", { name: "person", required: true, "aria-label": "Developer" });
+  const place = h("select", { name: "place", required: true, "aria-label": "Place" }, offers.places.map((l) => h("option", { value: l.id }, l.name)));
+  const size = h("select", { name: "size", required: true, "aria-label": "Size" });
+  // Only the developers who can fetch the project, and only the sizes the place has.
+  const fill = () => {
+    const members = state.projects.find((p) => p.id === project.value)?.members ?? [];
+    const taken = expansion.machines.filter((m) => m.project === project.value).map((m) => m.person);
+    person.replaceChildren(
+      ...state.people
+        .filter((x) => members.includes(x.name) && (x.admin || x.roles?.includes("developer")) && !taken.includes(x.name))
+        .map((x) => h("option", { value: x.name, selected: x.name === state.user }, x.name))
+    );
+    const was = size.value;
+    size.replaceChildren(
+      ...offers.sizes
+        .filter((t) => t.monthly[place.value])
+        .map((t) => h("option", { value: t.id, selected: t.id === was }, `${t.id}: ${t.cores} cores, ${t.memory} GB memory, ${t.disk} GB disk, about € ${Number(t.monthly[place.value]).toFixed(2)} a month`))
+    );
+    add.disabled = !person.value || !size.value;
+  };
+  const add = h("button", { type: "submit", class: "primary" }, "Make the machine");
+  project.onchange = place.onchange = fill;
+  fill();
+  return h(
+    "div",
+    { class: "expansion" },
+    h("h2", {}, "Expansion machines"),
+    h(
+      "p",
+      { class: "hint" },
+      "A project that is too much for this server, or needs what its containers do not have, such as Docker, is developed and tested on a machine of its own. Sprintless makes it at Hetzner, for one developer and one project, and the developer then finds it among their machines. Nothing on it listens for connections: it dials this server. A machine costs money at Hetzner from the moment it is made until it is removed here."
+    ),
+    expansion.problem && h("p", { class: "hint" }, expansion.problem),
+    h(
+      "form",
+      {
+        class: "key-form",
+        onsubmit: (e) => {
+          e.preventDefault();
+          act("PUT", "/token", { token: token.value }, "Hetzner takes the token.");
+        },
+      },
+      h("span", { class: expansion.token.set ? "key-state set" : "key-state" }, expansion.token.set ? `A token for Hetzner is set, ending in ${expansion.token.ending || "…"}` : "No token for Hetzner is set"),
+      token,
+      h("button", { type: "submit", class: "primary" }, expansion.token.set ? "Replace" : "Save"),
+      expansion.token.set && !expansion.machines.length && h("button", { type: "button", onclick: () => act("PUT", "/token", { token: "" }) }, "Remove")
+    ),
+    h("p", { class: "hint" }, "The token is made in the Hetzner Cloud Console, in the project the machines are to be in, under Security, API tokens. It is kept on the server and never shown again."),
+    expansion.machines.length > 0 &&
+      h(
+        "table",
+        { class: "people expansion-machines" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Machine"), h("th", {}, "Project"), h("th", {}, "Developer"), h("th", {}, "Size"), h("th", {}, "Place"), h("th", {}, "How it is"), h("th", {}, ""))),
+        h(
+          "tbody",
+          {},
+          expansion.machines.map((m) =>
+            h(
+              "tr",
+              {},
+              h("td", {}, m.machine),
+              h("td", {}, m.projectName),
+              h("td", {}, m.person),
+              h("td", {}, m.size),
+              h("td", {}, m.place),
+              h("td", {}, how(m)),
+              h(
+                "td",
+                {},
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    "aria-label": `Remove ${m.machine}`,
+                    onclick: () =>
+                      confirm(`Remove ${m.machine}? The machine is deleted at Hetzner with everything on it. What ${m.person} has not pushed from it is lost.`) &&
+                      act("DELETE", `/machines/${encodeURIComponent(m.machine)}`, undefined, `${m.machine} is removed.`),
+                  },
+                  "Remove"
+                )
+              )
+            )
+          )
+        )
+      ),
+    expansion.token.set &&
+      !expansion.problem &&
+      (offers.problem
+        ? h("p", { class: "hint" }, `Hetzner could not be asked what a machine can be: ${offers.problem}`)
+        : h(
+            "form",
+            {
+              class: "key-form",
+              onsubmit: (e) => {
+                e.preventDefault();
+                add.disabled = true;
+                act("POST", "/machines", { project: project.value, person: person.value, size: size.value, place: place.value }, "The machine is being made. It connects by itself in a few minutes.");
+              },
+            },
+            project,
+            person,
+            place,
+            size,
+            add
+          ))
+  );
+}
+
 async function renderAdministration() {
   const page = document.getElementById("administration");
   if (!settings) {
@@ -4007,6 +4145,33 @@ async function renderAdministration() {
       }
       if (state.page === "administration" && !document.getElementById("dialog").open) render();
     }, 2000);
+  }
+  if (!expansion) {
+    try {
+      expansion = await api("GET", "/api/expansion");
+    } catch (err) {
+      return toast(err.message);
+    }
+  }
+  if (expansion.token.set && !expansion.problem && !expansionOffers) {
+    try {
+      expansionOffers = await api("GET", "/api/expansion/offers");
+    } catch (err) {
+      // Shown where the sizes would be, so the rest of the page is still there.
+      expansionOffers = { sizes: [], places: [], problem: err.message };
+    }
+  }
+  // While a machine is on its way, ask how far it is.
+  clearTimeout(expansionTimer);
+  if (expansion.machines.some((m) => !m.online && m.state !== "gone")) {
+    expansionTimer = setTimeout(async () => {
+      try {
+        expansion = await api("GET", "/api/expansion", undefined, false);
+      } catch {
+        return;
+      }
+      if (state.page === "administration" && !document.getElementById("dialog").open && !document.activeElement?.closest?.(".expansion")) render();
+    }, 5000);
   }
   const setRoles = async (person, roles, admin) => {
     try {
@@ -4245,6 +4410,7 @@ async function renderAdministration() {
           netlifyAdd
         ),
     h("p", { class: "hint" }, subsitesHelp()),
+    expansionEl(),
     h("h2", {}, "Backups"),
     h(
       "p",

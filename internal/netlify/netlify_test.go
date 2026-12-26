@@ -2,6 +2,7 @@ package netlify
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -181,14 +182,20 @@ func TestClient(t *testing.T) {
 }
 
 // The edge function Sprintless puts in a repository itself needs nothing
-// installed, and is the one the template that comes with Sprintless has.
+// installed, and is the one the templates for websites have.
 func TestStandaloneEdgeFunction(t *testing.T) {
 	alone := string(StandaloneEdgeFunction())
 	if strings.Contains(alone, "npm install") || strings.Contains(alone, `from "@netlify/blobs"`) || !strings.Contains(alone, `from "https://esm.sh/@netlify/blobs"`) || !strings.Contains(alone, "Sprintless put this file here") {
 		t.Errorf("the edge function for a repository:\n%s", alone)
 	}
 	for _, tmpl := range templates.All {
-		if in, err := fs.ReadFile(tmpl.Files(), EdgeFunctionPath); err != nil || string(in) != alone {
+		in, err := fs.ReadFile(tmpl.Files(), EdgeFunctionPath)
+		if errors.Is(err, fs.ErrNotExist) {
+			// A template that is not a website for Netlify, such as the one
+			// with a database, has no edge function at all.
+			continue
+		}
+		if err != nil || string(in) != alone {
 			t.Errorf("the template %s has another edge function than the one Sprintless adds: %v", tmpl.Name, err)
 		}
 	}

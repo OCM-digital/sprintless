@@ -1,0 +1,17 @@
+{
+  "name": "stack",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node run/up.js",
+    "test:unit": "node --test \"packages/**/*.test.js\" \"run/**/*.test.js\"",
+    "test:api": "node --test --test-concurrency=1 \"services/**/*.test.js\"",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "pg": "^8.13.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2"
+  }
+}

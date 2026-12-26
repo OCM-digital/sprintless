@@ -31,6 +31,9 @@ type stored struct {
 	PreviewMax int `json:",omitempty"`
 	// Where the server's own setup is backed up to.
 	SetupBackup SetupBackup `json:",omitzero"`
+	// The token for Hetzner, and the expansion machines made with it.
+	Hetzner    string      `json:",omitempty"`
+	Expansions []Expansion `json:",omitempty"`
 }
 
 // OpenStore returns a store for real repositories, with what the file at
@@ -51,6 +54,7 @@ func OpenStore(path string, forge Forge) (*Store, error) {
 	s.projects, s.people, s.nextID, s.anthropicKey, s.netlify = v.Projects, v.People, v.NextID, v.AnthropicKey, v.Netlify
 	s.backupDays, s.changeTerm = v.BackupDays, v.ChangeTerm
 	s.sprintlessOnly, s.previewMax, s.setupBackup = v.SprintlessTemplatesOnly, v.PreviewMax, v.SetupBackup
+	s.hetzner, s.expansions = v.Hetzner, v.Expansions
 	for _, p := range s.projects {
 		p.withPreview()
 		p.withFromZero()
@@ -73,7 +77,7 @@ func (s *Store) save() {
 	if s.Path == "" {
 		return
 	}
-	data, err := json.MarshalIndent(stored{s.projects, s.people, s.nextID, s.anthropicKey, s.netlify, s.backupDays, s.changeTerm, s.sprintlessOnly, s.previewMax, s.setupBackup}, "", "  ")
+	data, err := json.MarshalIndent(stored{s.projects, s.people, s.nextID, s.anthropicKey, s.netlify, s.backupDays, s.changeTerm, s.sprintlessOnly, s.previewMax, s.setupBackup, s.hetzner, s.expansions}, "", "  ")
 	if err == nil {
 		if err = os.MkdirAll(filepath.Dir(s.Path), 0o755); err == nil {
 			// Written beside the file and moved over it, so a crash leaves the old one.
@@ -351,6 +355,10 @@ func (s *Store) RemoveProject(projectID, how string) error {
 	p, err := s.project(projectID)
 	if err != nil {
 		return err
+	}
+	// A machine made for the project would be left at Hetzner, still costing.
+	if slices.ContainsFunc(s.expansions, func(e Expansion) bool { return e.Project == p.ID }) {
+		return fmt.Errorf("%s has expansion machines. Remove them on the administration page first: %w", p.Name, ErrInvalid)
 	}
 	switch how {
 	case RemoveOnly:

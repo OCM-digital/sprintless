@@ -103,6 +103,11 @@ func (a *Agent) note(projects []model.ProjectView) {
 // Sprintless server itself keeps, where the server looks after the tool.
 func Managed() bool { return os.Getenv("SPRINTLESS_MANAGED") != "" }
 
+// Expansion returns the one project this machine works on, when it is an
+// expansion machine: one the Sprintless server made somewhere else, for a
+// developer and that project. Empty on any other machine.
+func Expansion() string { return os.Getenv("SPRINTLESS_EXPANSION") }
+
 // claudeCode reports whether Claude Code is installed on this machine.
 func claudeCode() (bool, string) {
 	if _, err := exec.LookPath("claude"); err != nil {

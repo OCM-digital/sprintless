@@ -26,6 +26,7 @@ import (
 	"github.com/OCM-digital/sprintless/internal/backup"
 	"github.com/OCM-digital/sprintless/internal/devbox"
 	"github.com/OCM-digital/sprintless/internal/github"
+	"github.com/OCM-digital/sprintless/internal/hetzner"
 	"github.com/OCM-digital/sprintless/internal/model"
 	"github.com/OCM-digital/sprintless/internal/netlify"
 	"github.com/OCM-digital/sprintless/internal/offsite"
@@ -55,7 +56,8 @@ On the server:
                     [-every 20s]        How often GitHub is asked what has changed
   sprintless server -org <name>         Run it on a GitHub organization. An administrator adds its repositories
                                         as projects. The organization gets the templates that come with it, as
-                                        the repositories sprintless-nextjs-template and sprintless-static-template.
+                                        the repositories sprintless-nextjs-template, sprintless-static-template
+                                        and sprintless-stack-template.
                                         Reads these from the environment, or from a .env file where it is started:
                                           SPRINTLESS_GITHUB_APP_ID, SPRINTLESS_GITHUB_CLIENT_ID,
                                           SPRINTLESS_GITHUB_CLIENT_SECRET and SPRINTLESS_GITHUB_PRIVATE_KEY
@@ -260,6 +262,9 @@ func runServer(args []string) {
 		}
 		// SPRINTLESS_NETLIFY is set when something stands in for Netlify's API.
 		store.Hosting = &netlify.Client{API: os.Getenv("SPRINTLESS_NETLIFY")}
+		// Expansion machines are made at Hetzner. SPRINTLESS_HETZNER is a
+		// stand-in for it, for trying things out.
+		store.Cloud = &hetzner.Client{Base: os.Getenv("SPRINTLESS_HETZNER")}
 		// An organization gets the templates built into this binary, each
 		// where it has no repository of that name, so there is always
 		// something to start a project from. Not being able to is no reason
@@ -388,6 +393,8 @@ func runServer(args []string) {
 		}
 		go opts.Offsite.Run(context.Background(), time.Hour)
 	}
+	// Where the machines Sprintless makes somewhere else reach it.
+	opts.Address = os.Getenv("SPRINTLESS_URL")
 	// A project's local server is shown on a name of its own under a domain.
 	// Unless another is set, that is the address people reach the server
 	// at: on this machine alone, the names under localhost.

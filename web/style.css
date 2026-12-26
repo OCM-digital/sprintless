@@ -973,6 +973,9 @@ code.catalog-command { font-family: var(--mono); }
 .setting-check { display: flex; align-items: center; gap: 8px; width: fit-content; cursor: pointer; }
 .setting-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .netlify-account { margin-bottom: 18px; }
+.expansion-machines { margin: 4px 0 16px; }
+.expansion-machines button { border: 1px solid var(--line); background: none; border-radius: 8px; padding: 4px 12px; }
+.expansion .key-form select { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; max-width: 46ch; }
 .netlify-domains { margin: 10px 0 0 16px; padding-left: 14px; border-left: 2px solid var(--line); }
 .netlify-domains .hint { margin: 2px 0 8px; }
 .domain-list { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); display: grid; gap: 6px; }

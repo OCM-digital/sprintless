@@ -1,0 +1,31 @@
+# What the project needs beside its own programs, each in a container. They
+# are started by `make up` and by the tests, never by hand: run/services.js
+# gives every folder a set of its own, so two copies of the project on one
+# machine never share a database.
+#
+# No port is fixed: Docker picks a free one on this machine, and
+# run/services.js asks which. Nothing listens outside the machine.
+#
+# A new service is a block here, and a line in run/services.js that says
+# which address the programs find it at.
+services:
+  db:
+    image: postgres:17
+    # As the developer, so the files in .data/ are theirs to remove.
+    user: "${DOCKER_USER:?run/services.js sets this}"
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: local-only
+      POSTGRES_DB: app
+    ports:
+      - "127.0.0.1::5432"
+    volumes:
+      - "${DATA_DIR:?run/services.js sets this}/db:/var/lib/postgresql/data"
+    # Stops at once, with what it holds written down.
+    stop_signal: SIGINT
+    healthcheck:
+      # Over the network, so it is the database the programs will reach.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "app"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
