@@ -6,6 +6,7 @@
 <title>Sprintless</title>
 <link rel="icon" type="image/png" href="/favicon.png">
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/intake.css">
 </head>
 <body>
 <header class="top">
@@ -76,6 +77,7 @@
     <div class="requirements-head">
       <nav id="requirement-views" class="tabs" aria-label="How the requirements are shown"></nav>
       <p id="requirements-hint" class="hint"></p>
+      <button id="intake-open" class="intake-open" type="button" title="Describe a bug or a wish to Claude, and get it written up as a requirement"></button>
     </div>
     <div id="purposes"></div>
     <div id="epics" class="epics"></div>
@@ -89,6 +91,7 @@
 
 <dialog id="dialog" class="dialog"></dialog>
 <div id="toast" class="toast" role="status" hidden></div>
+<script src="/intake.js"></script>
 <script src="/app.js"></script>
 <script src="/coder.js"></script>
 </body>

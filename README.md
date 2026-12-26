@@ -111,6 +111,8 @@ Sprintless is an early prototype. This is what works and what does not:
 | A release log per environment: what went out when, whose it was and who approved it | |
 | A release to a site on Netlify is followed until Netlify says it is out | Knowing when other hosts have put a release out |
 | Submitting a change commits what is not committed yet on the machine it is on, and submits when the tests have passed on it | |
+| New with Claude: a requirement is taken in through a dialogue with Claude, who knows the project's purpose, its README and `docs/`, and its backlog. It says when something is there already or beside the purpose, and ends in a ticket you read, change and add | Answers that arrive word by word |
+| The widget: the same dialogue in a frame on another website, such as a customer portal, for that website's own users. The website's server holds the project's key and asks for a session per person; an administrator opens it per project and names the websites | Pictures and files in a dialogue |
 
 The plan is in [docs/feature-list.html](docs/feature-list.html).
 

@@ -1,0 +1,96 @@
+/* The dialogue a requirement is taken in with: on the website, in a dialog,
+   and in the widget another website frames. It goes by the colours of
+   style.css. */
+.intake { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.intake-log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 4px 2px 14px; }
+.intake-msg { max-width: 86%; display: flex; flex-direction: column; gap: 2px; }
+.intake-msg p { margin: 0; padding: 9px 13px; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.intake-who { font-size: 0.72rem; font-weight: 600; color: var(--muted); padding: 0 6px; }
+.intake-msg.claude { align-self: flex-start; }
+.intake-msg.claude p { background: var(--review-bg); border-bottom-left-radius: 4px; }
+.intake-msg.claude .intake-who { color: var(--review); }
+.intake-msg.user { align-self: flex-end; align-items: flex-end; }
+.intake-msg.user p { background: var(--ink); color: var(--accent-ink); border-bottom-right-radius: 4px; }
+.intake-msg.waiting p { color: var(--muted); display: flex; align-items: center; gap: 8px; }
+.intake-dots { display: inline-flex; gap: 3px; }
+.intake-dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--review); animation: intake-dot 1.2s infinite ease-in-out; }
+.intake-dots i:nth-child(2) { animation-delay: 0.15s; }
+.intake-dots i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes intake-dot { 0%, 60%, 100% { opacity: 0.25; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
+@media (prefers-reduced-motion: reduce) { .intake-dots i { animation: none; opacity: 0.6; } }
+
+/* The ticket: what the dialogue ends in, to be read, changed and added. */
+.intake-ticket {
+  align-self: stretch; display: flex; flex-direction: column; gap: 8px;
+  background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--review);
+  border-radius: var(--radius); padding: 12px 14px; box-shadow: 0 6px 20px rgb(0 0 0 / 0.07);
+}
+.intake-ticket-head { display: flex; align-items: center; gap: 8px; }
+.intake-ticket-mark { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--review); }
+.intake-kind { font-size: 0.75rem; font-weight: 600; border-radius: 999px; padding: 1px 9px; background: var(--sunken); }
+.intake-kind.bug { color: var(--failed); background: var(--failed-bg); }
+.intake-kind.feature { color: var(--passed); background: var(--passed-bg); }
+.intake-kind.change { color: var(--running); background: var(--running-bg); }
+.intake-kind.question { color: var(--waiting); background: var(--waiting-bg); }
+.intake .intake-title, .intake .intake-body, .intake .intake-input, .intake .intake-type select {
+  width: 100%; font: inherit; color: inherit; background: var(--bg);
+  border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; margin: 0;
+}
+.intake .intake-title { font-weight: 600; font-size: 1.02rem; }
+.intake .intake-body { resize: vertical; font-family: var(--mono); font-size: 0.84rem; line-height: 1.5; }
+.intake .intake-title:focus, .intake .intake-body:focus, .intake .intake-input:focus { outline: 2px solid var(--drop); outline-offset: -1px; }
+.intake .intake-type { display: flex; align-items: center; gap: 8px; margin: 0; }
+.intake .intake-type span { font-size: 0.85rem; font-weight: 600; margin: 0; }
+.intake .intake-type select { width: auto; }
+.intake-known { font-size: 0.85rem; background: var(--waiting-bg); border-radius: 8px; padding: 8px 10px; }
+.intake-known ul { margin: 4px 0 0; padding: 0; list-style: none; }
+.intake-ref { font-family: var(--mono); font-size: 0.8rem; color: var(--muted); }
+.intake-done { color: var(--muted); }
+.intake-ticket-foot { display: flex; align-items: center; gap: 12px; }
+.intake-hint { flex: 1; color: var(--muted); font-size: 0.82rem; }
+.intake-add, .intake-send, .intake-again, .intake-close {
+  font: inherit; cursor: pointer; border-radius: 8px; padding: 7px 16px; white-space: nowrap;
+  border: 1px solid var(--line); background: none; color: var(--ink);
+}
+.intake-add, .intake-send { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+.intake-add:disabled, .intake-send:disabled { opacity: 0.45; cursor: default; }
+.intake-error { color: var(--failed); font-size: 0.88rem; margin: 0; }
+.intake-added { align-self: stretch; text-align: center; background: var(--passed-bg); color: var(--passed); border-radius: var(--radius); padding: 18px 14px; }
+.intake-added p { margin: 0 0 12px; font-weight: 600; }
+.intake-added-buttons { display: flex; justify-content: center; gap: 8px; }
+.intake-added button { background: var(--surface); }
+
+.intake-form { display: flex; align-items: flex-end; gap: 8px; margin: 0; padding-top: 10px; border-top: 1px solid var(--line); }
+.intake-form[hidden] { display: none; }
+.intake .intake-input { resize: none; flex: 1; }
+
+/* On the website it is shown in a dialog of a fixed height. */
+.dialog:has(.intake-dialog) { width: min(760px, calc(100vw - 32px)); }
+.intake-dialog { display: flex; flex-direction: column; height: min(680px, calc(100vh - 110px)); }
+.intake-dialog h2 { justify-content: space-between; }
+.intake-dialog-links { display: flex; gap: 6px; font-size: 0.85rem; font-weight: 400; }
+.intake-dialog-links button { border: 1px solid var(--line); background: none; border-radius: 8px; padding: 3px 10px; }
+.intake-open {
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-weight: 600;
+  border: 1px solid var(--review); background: var(--review); color: #fff; border-radius: 8px; padding: 6px 14px;
+}
+.intake-open:hover { filter: brightness(1.1); }
+.intake-open .kind-icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* A project's widget, on its settings page */
+.widget-settings { max-width: 760px; }
+.widget-settings label { display: block; margin: 12px 0; }
+.widget-settings label span { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 4px; }
+.widget-settings textarea { width: 100%; font: inherit; font-family: var(--mono); font-size: 0.85rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+.widget-settings .form-buttons { justify-content: flex-start; }
+.widget-state { display: inline-block; font-size: 0.8rem; font-weight: 600; border-radius: 999px; padding: 1px 10px; margin-left: 8px; vertical-align: middle; }
+.widget-state.open { color: var(--passed); background: var(--passed-bg); }
+.widget-state.closed { color: var(--muted); background: var(--sunken); }
+.widget-key { display: flex; gap: 8px; align-items: center; background: var(--waiting-bg); border-radius: 8px; padding: 10px 12px; margin: 12px 0; }
+.widget-key code { flex: 1; font-family: var(--mono); font-size: 0.82rem; overflow-wrap: anywhere; }
+.widget-key button { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 4px 12px; }
+.widget-how { background: var(--sunken); border-radius: 8px; padding: 10px 12px; font-family: var(--mono); font-size: 0.78rem; overflow-x: auto; white-space: pre; margin: 8px 0 0; }
+
+/* The widget's own page, inside another website's frame */
+body.widget-page { background: var(--surface); padding: 12px 14px; height: 100%; }
+.widget-page .widget-note { margin: auto; text-align: center; color: var(--muted); max-width: 40ch; }

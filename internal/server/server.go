@@ -80,6 +80,11 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 		return false
 	}
 
+	// Requirements taken in through a dialogue with Claude, on the website
+	// and through the widget another website shows.
+	taking := newIntake(store, login)
+	taking.routes(mux, login, may)
+
 	// Who you are, and whether this server asks.
 	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
 		me := struct {
@@ -1283,14 +1288,15 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 	render := func() ([]byte, string) {
 		page, _ := fs.ReadFile(files, "index.html")
 		sum := sha256.New()
-		for _, name := range []string{"app.js", "coder.js", "style.css"} {
+		names := []string{"app.js", "coder.js", "intake.js", "style.css", "intake.css"}
+		for _, name := range names {
 			data, _ := fs.ReadFile(files, name)
 			sum.Write(data)
 		}
 		build := hex.EncodeToString(sum.Sum(nil))[:12]
-		page = bytes.ReplaceAll(page, []byte(`"/app.js"`), []byte(`"/app.js?v=`+build+`"`))
-		page = bytes.ReplaceAll(page, []byte(`"/coder.js"`), []byte(`"/coder.js?v=`+build+`"`))
-		page = bytes.ReplaceAll(page, []byte(`"/style.css"`), []byte(`"/style.css?v=`+build+`"`))
+		for _, name := range names {
+			page = bytes.ReplaceAll(page, []byte(`"/`+name+`"`), []byte(`"/`+name+`?v=`+build+`"`))
+		}
 		if devDir != "" {
 			// What the page was built from, the page itself included, and
 			// which run of the server it came from.
@@ -1323,6 +1329,7 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 			w.Write([]byte(build))
 		})
 	}
+	mux.HandleFunc("GET /widget", taking.widgetPage(files, devDir != ""))
 	serveFiles := http.FileServerFS(files)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {

@@ -354,6 +354,8 @@ type Project struct {
 	// it, by the number of its issue.
 	Purposes []Purpose      `json:",omitempty"`
 	Fits     map[string]Fit `json:",omitempty"`
+	// How another website takes requirements for the project from its users.
+	Widget *Widget `json:",omitempty"`
 	// The latest runs of each test, oldest first.
 	Runs    []Run
 	NextRun int
@@ -472,6 +474,8 @@ type ProjectView struct {
 	// is scope creep.
 	Purposes []Purpose      `json:"purposes"`
 	Fits     map[string]Fit `json:"fits"`
+	// How another website takes requirements for the project from its users.
+	Widget WidgetView `json:"widget"`
 }
 
 // Evaluate decides whether the gate an item is waiting at lets it through.
@@ -566,6 +570,10 @@ func (p *Project) view() ProjectView {
 				v.Fits[f.Ref] = fit
 			}
 		}
+	}
+	v.Widget.Origins = []string{}
+	if p.Widget != nil {
+		v.Widget = WidgetView{Open: p.Widget.Open, KeyEnd: p.Widget.KeyEnd, Origins: append([]string{}, p.Widget.Origins...)}
 	}
 	v.Creator, v.SecretAccess, v.SecretVersions = p.Creator, p.SecretAccess, p.SecretVersions
 	if v.SecretAccess == nil {
@@ -950,6 +958,8 @@ type Store struct {
 	// What the repositories say about themselves, kept for a while so GitHub
 	// is not asked every time someone opens the front page or picks a template.
 	readmes map[string]readme
+	// The documents of the projects, kept for a while for the same reason.
+	docs map[string]docsKept
 	// The projects that were taken out of Sprintless since it started. What
 	// GitHub was asked about one before it went does not bring it back.
 	removed map[string]bool

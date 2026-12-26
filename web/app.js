@@ -2484,6 +2484,9 @@ function renderRequirements(p) {
     ? words("In progress while a change is developed, in review from the pull request on, done when the issue is closed. Drag up or down to put the most pressing first.")
     : "Epics and their features: the issues and sub-issues of the project's repository on GitHub.";
   fill(document.getElementById("purposes"), purposesEl(p));
+  const withClaude = document.getElementById("intake-open");
+  fill(withClaude, kindIcon("review"), "New with Claude");
+  withClaude.onclick = () => openIntake();
   const epics = document.getElementById("epics");
   const boardBox = document.getElementById("board");
   epics.hidden = board;
@@ -2608,6 +2611,151 @@ async function openRequirementForm(feature, { epic, asEpic } = {}) {
   dialog.replaceChildren(el);
   dialog.showModal();
   el.elements.title.focus();
+}
+
+// openIntake takes a requirement in through a dialogue with Claude, who knows
+// the project's purpose, its documents and its backlog. It ends in a ticket
+// that is read, changed and added here.
+async function openIntake() {
+  const dialog = document.getElementById("dialog");
+  const projectId = state.projectId;
+  let options;
+  try {
+    options = await api("GET", `/api/projects/${projectId}/issue-options`);
+  } catch (err) {
+    return toast(err.message);
+  }
+  const refs = (p) => new Set(p.epics.flatMap((e) => [e.ref, ...e.features.map((f) => f.ref)]));
+  const chat = sprintlessIntake({
+    types: options.types,
+    name: (state.user || "").split(/[\s-]/)[0],
+    onClose: () => dialog.close(),
+    ask: (turns, edited) => api("POST", `/api/projects/${projectId}/intake`, { turns, edited }, false),
+    create: async (ticket) => {
+      const before = refs(state.projects.find((p) => p.id === projectId));
+      const updated = await api("POST", `/api/projects/${projectId}/issues`, { title: ticket.title, body: ticket.body, type: ticket.type, assignees: [], labels: [], priority: "", epic: "", asEpic: false }, false);
+      state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
+      render();
+      return { ref: [...refs(updated)].find((ref) => ref && !before.has(ref)) };
+    },
+  });
+  dialog.classList.remove("wide");
+  dialog.replaceChildren(
+    h(
+      "div",
+      { class: "intake-dialog" },
+      h(
+        "h2",
+        {},
+        "New requirement, with Claude",
+        h(
+          "span",
+          { class: "intake-dialog-links" },
+          h("button", { type: "button", title: "Fill in the form yourself, without Claude", onclick: () => openRequirementForm() }, "Write it yourself"),
+          h("button", { type: "button", onclick: () => dialog.close() }, "Close")
+        )
+      ),
+      chat
+    )
+  );
+  dialog.showModal();
+  chat.querySelector("textarea").focus();
+}
+
+// ---- The widget ----
+
+// The key of a project's widget, right after it was made: it is shown this
+// once, until the page is left.
+let widgetKey = null;
+
+// widgetEl is how another website takes requirements for the project from
+// its own users: which websites, whether it is open, and its key.
+function widgetEl(p) {
+  const w = p.widget ?? { open: false, origins: [] };
+  const admin = state.me.admin;
+  const head = h("h2", {}, "Widget", h("span", { class: `widget-state ${w.open ? "open" : "closed"}` }, w.open ? "Open" : "Closed"));
+  const about = h(
+    "p",
+    { class: "hint" },
+    "Lets the users of another website, such as a customer portal, describe a bug or a wish to Claude and add it to this project's backlog, in a frame on that website. Nobody signs in to Sprintless for it: the website's server holds a key, and asks Sprintless for a session for each person."
+  );
+  if (!admin) {
+    return h("section", { class: "widget-settings" }, head, about, h("p", { class: "muted" }, w.open ? `It is shown on ${w.origins.join(", ")}. Only an administrator can change it.` : "Only an administrator can open it."));
+  }
+  const origins = h("textarea", { rows: String(Math.max(2, w.origins.length + 1)), placeholder: "https://my.example.com", spellcheck: "false" }, w.origins.join("\n"));
+  const send = async (change, done) => {
+    try {
+      const got = await api("PUT", `/api/projects/${p.id}/widget`, { open: w.open, renew: false, ...change, origins: origins.value.split(/[\s,]+/).filter(Boolean) });
+      if (got.key) widgetKey = { projectId: p.id, key: got.key };
+      state.projects = state.projects.map((x) => (x.id === got.project.id ? got.project : x));
+      render();
+      good(done);
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+  const key = widgetKey?.projectId === p.id ? widgetKey.key : null;
+  return h(
+    "section",
+    { class: "widget-settings" },
+    head,
+    about,
+    h("label", {}, h("span", {}, "Websites that may show it, one on each line"), origins),
+    h(
+      "p",
+      { class: "form-note" },
+      "Claude answers from the project's purpose, its README and what is under docs/, and the titles and first lines of its requirements. It is told to keep them to itself, but take it that what Claude is given can come out in a conversation. Claude is paid for with the server's Anthropic key: a project's widget gives at most 600 answers and takes at most 100 requirements a day."
+    ),
+    h(
+      "div",
+      { class: "form-buttons" },
+      w.open
+        ? [
+            h("button", { type: "button", class: "primary", onclick: () => send({}, "The widget's websites are saved.") }, "Save"),
+            h("button", { type: "button", onclick: () => send({ open: false }, "The widget is closed. Nobody gets in through it.") }, "Close the widget"),
+          ]
+        : h("button", { type: "button", class: "primary", onclick: () => send({ open: true }, "The widget is open.") }, "Open the widget"),
+      w.keyEnd &&
+        h(
+          "button",
+          {
+            type: "button",
+            title: "The key there is stops working, and so does every session made with it",
+            onclick: () => confirm("Make a new key? The one there is stops working at once, and the website that shows the widget needs the new one.") && send({ renew: true }, "A new key is made."),
+          },
+          "New key"
+        )
+    ),
+    key
+      ? h(
+          "div",
+          { class: "widget-key" },
+          h("div", {}, h("b", {}, "The key. "), "It is shown this once: put it where the website's server keeps its secrets, and nowhere a browser can read it."),
+          h("code", {}, key),
+          h("button", { type: "button", onclick: () => navigator.clipboard.writeText(key).then(() => good("The key is copied.")) }, "Copy")
+        )
+      : w.keyEnd && h("p", { class: "muted" }, `Its key ends in …${w.keyEnd}. It cannot be read again; make a new one if it is lost.`),
+    w.keyEnd &&
+      h(
+        "details",
+        {},
+        h("summary", {}, "How a website shows it"),
+        h("p", { class: "form-note" }, "The website's server asks for a session for the person who is signed in there, and puts the address it gets back in a frame. A session holds for two hours."),
+        h(
+          "pre",
+          { class: "widget-how" },
+          `POST ${location.origin}/api/widget/sessions
+Authorization: Bearer <the key>
+Content-Type: application/json
+
+{"user": {"id": "42", "name": "Ada Lovelace", "email": "ada@example.com"}, "lang": "en"}
+
+→ {"url": "${location.origin}/widget?project=${p.id}#…", "expires": "…"}
+
+<iframe src="<the url>" title="Tell us what you found"></iframe>`
+        )
+      )
+  );
 }
 
 function select(id) {
@@ -3367,6 +3515,7 @@ function renderProjectSettings(p) {
       row("Pipeline", `${gates(p).length} ${gates(p).length === 1 ? "gate" : "gates"} asking for ${checks.length} ${checks.length === 1 ? "thing" : "things"}, and ${p.items.length} ${p.items.length === 1 ? term() : `${term()}s`} in it`),
       row("Made of", p.tech?.length > 0 && p.tech.join(", "))
     ),
+    widgetEl(p),
     h("h2", {}, "Taking the project out"),
     can.remove()
       ? h(
