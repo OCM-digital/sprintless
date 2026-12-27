@@ -5418,6 +5418,65 @@ function grantPicker(p, label, chosen) {
   return el;
 }
 
+// parseEnv reads the text of a .env file as pairs of a name and a value, in
+// the order they stand. Empty lines and comments are passed over, and so is
+// an export in front of a name. A value in quotes can run over several lines.
+function parseEnv(text) {
+  const src = text.replace(/\r\n?/g, "\n");
+  const blank = /^[ \t]*(#.*)?$/;
+  const pairs = [];
+  let line = 1;
+  for (let i = 0; i < src.length; ) {
+    let end = src.indexOf("\n", i);
+    if (end < 0) end = src.length;
+    const rest = src.slice(i, end);
+    if (!blank.test(rest)) {
+      const m = rest.match(/^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*/);
+      if (!m) throw new Error(`Line ${line} is not a NAME=value. A name has letters, digits and underscores, and does not start with a digit.`);
+      const start = i + m[0].length;
+      const quote = src[start];
+      let value = "";
+      if (quote === '"' || quote === "'") {
+        let k = start + 1;
+        for (; src[k] !== quote; k++) {
+          if (k >= src.length) throw new Error(`The quote that opens on line ${line} is never closed.`);
+          // Between double quotes a backslash writes a new line, or keeps
+          // the sign after it as it is. Between single ones nothing does.
+          if (quote === '"' && src[k] === "\\" && k + 1 < src.length) {
+            const next = src[++k];
+            value += next === "n" ? "\n" : next === "r" ? "\r" : '\\"$'.includes(next) ? next : "\\" + next;
+          } else value += src[k];
+        }
+        end = src.indexOf("\n", k);
+        if (end < 0) end = src.length;
+        line += src.slice(i, k).split("\n").length - 1;
+        if (!blank.test(src.slice(k + 1, end))) throw new Error(`Line ${line} goes on after the quote is closed.`);
+      } else {
+        // Without quotes, a # after a space starts a comment.
+        value = src.slice(start, end).replace(/(^|[ \t])#.*$/, "").trim();
+      }
+      pairs.push([m[1], value]);
+    }
+    i = end + 1;
+    line++;
+  }
+  return pairs;
+}
+
+// formatEnv writes pairs of a name and a value as the text of a .env file,
+// with quotes where a value needs them, the way the server writes the file.
+function formatEnv(pairs) {
+  return pairs
+    .map(([name, value]) => {
+      if (/^[A-Za-z0-9_./:@%+=,-]*$/.test(value)) return `${name}=${value}\n`;
+      // Single quotes keep everything as it is, a $ included.
+      if (!/['\n\r]/.test(value)) return `${name}='${value}'\n`;
+      const escaped = value.replace(/[\\"$\n\r]/g, (c) => (c === "\n" ? "\\n" : c === "\r" ? "\\r" : "\\" + c));
+      return `${name}="${escaped}"\n`;
+    })
+    .join("");
+}
+
 // openSecrets shows the secrets of an environment to those who may see
 // them, and who may see them to whoever decides that.
 async function openSecrets(step) {
@@ -5441,6 +5500,14 @@ async function openSecrets(step) {
   const rows = h("div", { class: "secret-rows" });
   const shown = h("input", { type: "checkbox", onchange: () => rows.querySelectorAll(".secret-value").forEach((i) => (i.type = shown.checked ? "text" : "password")) });
   const row = (name = "", value = "") => {
+    // A box of one line cannot hold a value of several, so such a value is
+    // kept beside its box, which shows the first line and is not typed in.
+    const several = /[\n\r]/.test(value);
+    const box = h("input", {
+      class: "secret-value", type: shown.checked ? "text" : "password", value: several ? `${value.split(/[\n\r]/)[0]} …` : value, placeholder: "value", "aria-label": "Value", autocomplete: "off", spellcheck: "false",
+      disabled: edit ? null : "", readonly: several, title: several ? "This value has several lines. Choose Edit as .env to change it." : null,
+    });
+    if (several) box.kept = value;
     const el = h(
       "div",
       { class: "secret-row" },
@@ -5448,18 +5515,19 @@ async function openSecrets(step) {
         class: "secret-name", value: name, placeholder: "NAME", "aria-label": "Name", autocomplete: "off", spellcheck: "false", disabled: edit ? null : "",
         // Lines pasted from a .env file become a row each.
         onpaste: (e) => {
-          const lines = e.clipboardData.getData("text").split(/\r?\n/).filter((l) => /^\s*(export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=/.test(l));
-          if (!lines.length) return;
-          e.preventDefault();
-          for (const line of lines) {
-            const [, key, raw] = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
-            const quoted = raw.match(/^(["'])(.*)\1$/);
-            rows.append(row(key, quoted ? quoted[2] : raw));
+          let pairs;
+          try {
+            pairs = parseEnv(e.clipboardData.getData("text"));
+          } catch {
+            return;
           }
+          if (!pairs.length) return;
+          e.preventDefault();
+          rows.append(...pairs.map(([key, value]) => row(key, value)));
           if (!el.querySelector(".secret-name").value) el.remove();
         },
       }),
-      h("input", { class: "secret-value", type: shown.checked ? "text" : "password", value, placeholder: "value", "aria-label": "Value", autocomplete: "off", spellcheck: "false", disabled: edit ? null : "" }),
+      box,
       edit && h("button", { type: "button", class: "card-remove", title: "Remove", "aria-label": `Remove ${name || "this secret"}`, onclick: () => el.remove() }, "×")
     );
     return el;
@@ -5467,6 +5535,59 @@ async function openSecrets(step) {
   const names = Object.keys(values).sort();
   rows.append(...names.map((n) => row(n, values[n])));
   if (edit && !names.length) rows.append(row());
+  // The same secrets as the text of a .env file, to paste a whole file into
+  // and to change the way a file is. Only one of the two is shown, and that
+  // one is what is saved.
+  const text = h("textarea", {
+    class: "secret-text", hidden: true, rows: "12", wrap: "off", spellcheck: "false", autocomplete: "off", autocapitalize: "off",
+    "aria-label": "The secrets as a .env file", placeholder: "NAME=value\nANOTHER='a value with spaces'", readonly: edit ? null : "",
+  });
+  // read returns what is shown, as pairs of a name and a value.
+  const read = () => {
+    const pairs = text.hidden
+      ? [...rows.querySelectorAll(".secret-row")].map((r) => [r.querySelector(".secret-name").value.trim(), r.querySelector(".secret-value").kept ?? r.querySelector(".secret-value").value]).filter(([name]) => name)
+      : parseEnv(text.value);
+    const seen = new Set();
+    for (const [name] of pairs) {
+      if (seen.has(name)) throw new Error(`${name} is there twice.`);
+      seen.add(name);
+    }
+    return pairs;
+  };
+  const addButton = edit && h("button", { type: "button", onclick: () => rows.append(row()) }, "+ Add secret");
+  const shownLabel = h("label", { class: "grant" }, shown, "Show values");
+  const asText = h(
+    "button",
+    {
+      type: "button",
+      title: "The values are shown as they are",
+      onclick: () => {
+        error.hidden = true;
+        let pairs;
+        try {
+          pairs = read();
+        } catch (err) {
+          error.textContent = err.message;
+          error.hidden = false;
+          return;
+        }
+        const toText = text.hidden;
+        if (toText) text.value = formatEnv(pairs);
+        else {
+          rows.replaceChildren(...pairs.map(([name, value]) => row(name, value)));
+          if (edit && !pairs.length) rows.append(row());
+        }
+        text.hidden = !toText;
+        rows.hidden = toText;
+        shownLabel.hidden = toText;
+        if (addButton) addButton.hidden = toText;
+        asText.textContent = toText ? (edit ? "Edit as rows" : "Show as rows") : edit ? "Edit as .env" : "Show as .env";
+        asText.title = toText ? "" : "The values are shown as they are";
+        if (toText) text.focus();
+      },
+    },
+    edit ? "Edit as .env" : "Show as .env"
+  );
   const access = p.secretAccess[step.id] ?? { view: [], edit: [] };
   const viewers = grant && grantPicker(p, "May see them", access.view);
   const editors = grant && grantPicker(p, "May see and change them", access.edit);
@@ -5484,13 +5605,7 @@ async function openSecrets(step) {
         try {
           let updated;
           if (edit) {
-            const next = {};
-            for (const r of rows.querySelectorAll(".secret-row")) {
-              const name = r.querySelector(".secret-name").value.trim();
-              if (!name) continue;
-              if (name in next) throw new Error(`${name} is there twice.`);
-              next[name] = r.querySelector(".secret-value").value;
-            }
+            const next = Object.fromEntries(read());
             updated = await api("PUT", `${base}/secrets`, { values: next });
           }
           if (grant) updated = await api("PUT", `${base}/secret-access`, { view: viewers.read(), edit: editors.read(), github: github ? github.checked : Boolean(access.github) });
@@ -5522,15 +5637,17 @@ async function openSecrets(step) {
     view
       ? [
           rows,
+          text,
           h(
             "div",
             { class: "secret-tools" },
-            edit && h("button", { type: "button", onclick: () => rows.append(row()) }, "+ Add secret"),
-            h("label", { class: "grant" }, shown, "Show values"),
+            addButton,
+            asText,
+            shownLabel,
             names.length > 0 && h("a", { href: `${base}/env`, download: `${step.id}.env`, title: "What is saved, as a .env file" }, "Download .env")
           ),
           !edit && h("p", { class: "form-note" }, "You may see these, not change them."),
-          edit && !names.length && h("p", { class: "form-note" }, "There are none yet. Add the first one above, or paste the lines of a .env file into a name."),
+          edit && !names.length && h("p", { class: "form-note" }, "There are none yet. Add the first one above, or choose Edit as .env and paste a whole .env file. Comments in it are not kept."),
         ]
       : h("p", { class: "form-note" }, "You decide who may see these, but are not one of them yourself. Tick yourself below to see them."),
     grant && [
