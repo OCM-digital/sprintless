@@ -261,7 +261,9 @@ code.catalog-command { font-family: var(--mono); }
 .purposes-head .hint { flex: 1; margin: 0; }
 .purpose-add { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 5px 12px; font-weight: 600; white-space: nowrap; }
 .purpose-add:hover { border-color: var(--ink); }
-.purpose-cards { display: grid; gap: 10px; }
+/* One purpose takes the whole width, two share it in halves and three in thirds */
+.purpose-cards { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
+@media (max-width: 700px) { .purpose-cards { grid-auto-flow: row; } }
 .purpose {
   display: flex; align-items: flex-start; gap: 12px; text-align: left; font: inherit; color: inherit; cursor: pointer;
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; line-height: 1.4;

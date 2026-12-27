@@ -2171,7 +2171,7 @@ function purposesEl(p) {
             : "What the project is there for. With an Anthropic key, set under Administration, every requirement is held against it."
           : "Say what the project is there for, and every requirement is held against it, so scope creep shows."
       ),
-      list.length < 12 && h("button", { type: "button", class: "purpose-add", onclick: () => openPurposeForm() }, "+ Purpose")
+      list.length < 3 && h("button", { type: "button", class: "purpose-add", onclick: () => openPurposeForm() }, "+ Purpose")
     ),
     list.length > 0 &&
       h(

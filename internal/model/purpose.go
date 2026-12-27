@@ -23,7 +23,7 @@ var PurposeIcons = []string{"leaf", "heart", "sun", "moon", "star", "compass", "
 // The most purposes a project has, and how long one is: they are read with
 // every requirement that is held against them.
 const (
-	MaxPurposes    = 12
+	MaxPurposes    = 3
 	MaxPurposeText = 600
 )
 
@@ -46,7 +46,8 @@ func (s *Store) SetPurposes(projectID string, purposes []Purpose) (ProjectView, 
 	if err != nil {
 		return ProjectView{}, err
 	}
-	if len(purposes) > MaxPurposes {
+	// A project that had more from before can keep them or take some away.
+	if len(purposes) > MaxPurposes && len(purposes) > len(p.Purposes) {
 		return ProjectView{}, fmt.Errorf("A project has at most %d purposes: %w", MaxPurposes, ErrInvalid)
 	}
 	next := 1
