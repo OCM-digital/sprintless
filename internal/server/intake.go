@@ -324,7 +324,7 @@ func (in *intake) routes(mux *http.ServeMux, login *Login, may func(http.Respons
 		key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		access, ok := store.WidgetByKey(key)
 		if !ok {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "The key is not the key of a widget that is open."})
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "The key is not the key of a widget that is on."})
 			return
 		}
 		var body struct {

@@ -2669,18 +2669,18 @@ async function openIntake() {
 let widgetKey = null;
 
 // widgetEl is how another website takes requirements for the project from
-// its own users: which websites, whether it is open, and its key.
+// its own users: which websites, whether it is on, and its key.
 function widgetEl(p) {
   const w = p.widget ?? { open: false, origins: [] };
   const admin = state.me.admin;
-  const head = h("h2", {}, "Widget", h("span", { class: `widget-state ${w.open ? "open" : "closed"}` }, w.open ? "Open" : "Closed"));
+  const head = h("h2", {}, "Widget", h("span", { class: `widget-state ${w.open ? "open" : "closed"}` }, w.open ? "On" : "Off"));
   const about = h(
     "p",
     { class: "hint" },
     "Lets the users of another website, such as a customer portal, describe a bug or a wish to Claude and add it to this project's backlog, in a frame on that website. Nobody signs in to Sprintless for it: the website's server holds a key, and asks Sprintless for a session for each person."
   );
   if (!admin) {
-    return h("section", { class: "widget-settings" }, head, about, h("p", { class: "muted" }, w.open ? `It is shown on ${w.origins.join(", ")}. Only an administrator can change it.` : "Only an administrator can open it."));
+    return h("section", { class: "widget-settings" }, head, about, h("p", { class: "muted" }, w.open ? `It is shown on ${w.origins.join(", ")}. Only an administrator can change it.` : "Only an administrator can turn it on."));
   }
   const origins = h("textarea", { rows: String(Math.max(2, w.origins.length + 1)), placeholder: "https://my.example.com", spellcheck: "false" }, w.origins.join("\n"));
   const send = async (change, done) => {
@@ -2712,9 +2712,9 @@ function widgetEl(p) {
       w.open
         ? [
             h("button", { type: "button", class: "primary", onclick: () => send({}, "The widget's websites are saved.") }, "Save"),
-            h("button", { type: "button", onclick: () => send({ open: false }, "The widget is closed. Nobody gets in through it.") }, "Close the widget"),
+            h("button", { type: "button", onclick: () => send({ open: false }, "The widget is off. Nobody gets in through it.") }, "Turn the widget off"),
           ]
-        : h("button", { type: "button", class: "primary", onclick: () => send({ open: true }, "The widget is open.") }, "Open the widget"),
+        : h("button", { type: "button", class: "primary", onclick: () => send({ open: true }, w.keyEnd ? "The widget is on." : "The widget is on, and its key is made.") }, w.keyEnd ? "Turn the widget on" : "Create the widget key"),
       w.keyEnd &&
         h(
           "button",

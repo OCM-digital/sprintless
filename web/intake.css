@@ -86,8 +86,9 @@
 .widget-state { display: inline-block; font-size: 0.8rem; font-weight: 600; border-radius: 999px; padding: 1px 10px; margin-left: 8px; vertical-align: middle; }
 .widget-state.open { color: var(--passed); background: var(--passed-bg); }
 .widget-state.closed { color: var(--muted); background: var(--sunken); }
-.widget-key { display: flex; gap: 8px; align-items: center; background: var(--waiting-bg); border-radius: 8px; padding: 10px 12px; margin: 12px 0; }
-.widget-key code { flex: 1; font-family: var(--mono); font-size: 0.82rem; overflow-wrap: anywhere; }
+.widget-key { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--waiting-bg); border-radius: 8px; padding: 10px 12px; margin: 12px 0; }
+.widget-key > div { flex: 0 0 100%; }
+.widget-key code { flex: 1; min-width: 0; font-family: var(--mono); font-size: 0.82rem; overflow-wrap: anywhere; }
 .widget-key button { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 4px 12px; }
 .widget-how { background: var(--sunken); border-radius: 8px; padding: 10px 12px; font-family: var(--mono); font-size: 0.78rem; overflow-x: auto; white-space: pre; margin: 8px 0 0; }
 
