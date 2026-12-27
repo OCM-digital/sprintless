@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,6 +33,10 @@ type App struct {
 	// Gitea is true when people sign in through a Gitea that stands in for
 	// GitHub. Then there is no app and no key, only somewhere to sign in.
 	Gitea bool
+
+	// ahead is how far GitHub's clock is ahead of this machine's, in
+	// nanoseconds, once GitHub has turned the app down over the time.
+	ahead atomic.Int64
 }
 
 // GiteaSignIn returns where people sign in when a Gitea at the address stands
@@ -78,7 +83,7 @@ func LoadApp(id, clientID, clientSecret, keyPath string) (*App, error) {
 func (a *App) jwt(now time.Time) (string, error) {
 	enc := base64.RawURLEncoding
 	claims, _ := json.Marshal(map[string]any{
-		// A minute back, in case this machine's clock is ahead of GitHub's.
+		// A minute back, in case this machine's clock is a little ahead of GitHub's.
 		"iat": now.Add(-time.Minute).Unix(),
 		"exp": now.Add(9 * time.Minute).Unix(),
 		"iss": a.ID,
@@ -92,48 +97,61 @@ func (a *App) jwt(now time.Time) (string, error) {
 	return unsigned + "." + enc.EncodeToString(sig), nil
 }
 
+// grant asks GitHub, as the app, for a token on the organization: one for what
+// ask says, or for all the app may do when ask is nil.
+//
+// GitHub only takes the app's note when it was written and runs out close to
+// now by GitHub's clock. So when GitHub says no and its clock is not this
+// machine's, the note is written once more by GitHub's clock, which is then
+// kept to: a machine whose clock has drifted still gets its token.
+func (a *App) grant(org string, ask, out any) error {
+	for again := false; ; again = true {
+		jwt, err := a.jwt(time.Now().Add(time.Duration(a.ahead.Load())))
+		if err != nil {
+			return err
+		}
+		var installation struct {
+			ID int64 `json:"id"`
+		}
+		err = send(a.HTTP, "GET", a.API+"/orgs/"+url.PathEscape(org)+"/installation", jwt, nil, &installation)
+		if err == nil {
+			err = send(a.HTTP, "POST", fmt.Sprintf("%s/app/installations/%d/access_tokens", a.API, installation.ID), jwt, ask, out)
+		}
+		var no *Error
+		if again || !errors.As(err, &no) || no.Status != http.StatusUnauthorized || no.At.IsZero() {
+			return err
+		}
+		// GitHub's clock counts whole seconds, so less than a few is no difference.
+		ahead := time.Until(no.At)
+		if ahead.Abs() < 5*time.Second {
+			return err
+		}
+		a.ahead.Store(int64(ahead))
+	}
+}
+
 // installationToken returns a token to act on the organization with, and when
 // it stops working. The organization must have installed the app.
 func (a *App) installationToken(org string) (string, time.Time, error) {
-	jwt, err := a.jwt(time.Now())
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	var installation struct {
-		ID int64 `json:"id"`
-	}
-	if err := send(a.HTTP, "GET", a.API+"/orgs/"+url.PathEscape(org)+"/installation", jwt, nil, &installation); err != nil {
-		if missing(err) {
-			return "", time.Time{}, fmt.Errorf("the GitHub App is not installed on %s. Install it from the app's page on GitHub, under Install App", org)
-		}
-		return "", time.Time{}, err
-	}
 	var out struct {
 		Token     string    `json:"token"`
 		ExpiresAt time.Time `json:"expires_at"`
 	}
-	err = send(a.HTTP, "POST", fmt.Sprintf("%s/app/installations/%d/access_tokens", a.API, installation.ID), jwt, nil, &out)
+	err := a.grant(org, nil, &out)
+	if missing(err) {
+		return "", time.Time{}, fmt.Errorf("the GitHub App is not installed on %s. Install it from the app's page on GitHub, under Install App", org)
+	}
 	return out.Token, out.ExpiresAt, err
 }
 
 // repositoryToken returns a token that reads and writes the code of one
 // repository of the organization and nothing else, for an hour.
 func (a *App) repositoryToken(org, repo string) (string, error) {
-	jwt, err := a.jwt(time.Now())
-	if err != nil {
-		return "", err
-	}
-	var installation struct {
-		ID int64 `json:"id"`
-	}
-	if err := send(a.HTTP, "GET", a.API+"/orgs/"+url.PathEscape(org)+"/installation", jwt, nil, &installation); err != nil {
-		return "", err
-	}
 	var out struct {
 		Token string `json:"token"`
 	}
 	ask := map[string]any{"repositories": []string{repo}, "permissions": map[string]string{"contents": "write"}}
-	err = send(a.HTTP, "POST", fmt.Sprintf("%s/app/installations/%d/access_tokens", a.API, installation.ID), jwt, ask, &out)
+	err := a.grant(org, ask, &out)
 	return out.Token, err
 }
 

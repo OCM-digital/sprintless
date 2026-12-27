@@ -135,7 +135,8 @@ func send(client *http.Client, method, address, token string, body, out any) err
 				text += ": " + e.Message
 			}
 		}
-		return &Error{Status: res.StatusCode, Message: text}
+		at, _ := http.ParseTime(res.Header.Get("Date"))
+		return &Error{Status: res.StatusCode, Message: text, At: at}
 	}
 	if out == nil || len(data) == 0 {
 		return nil
@@ -147,6 +148,8 @@ func send(client *http.Client, method, address, token string, body, out any) err
 type Error struct {
 	Status  int
 	Message string
+	// At is what GitHub's clock said when it answered, if it said.
+	At time.Time
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("GitHub says: %s", e.Message) }
