@@ -133,7 +133,11 @@ func (in *intake) session(r *http.Request) (widgetSession, model.WidgetAccess, b
 	if err != nil || json.Unmarshal(data, &s) != nil || time.Now().Unix() > s.Until {
 		return s, model.WidgetAccess{}, false
 	}
+	// A session is of the project's own widget, or of the portal's key.
 	access, open := in.store.WidgetOf(s.Project)
+	if model.IsPortalPrint(s.Print) {
+		access, open = in.store.PortalWidgetOf(s.Project)
+	}
 	if !open || !hmac.Equal([]byte(access.Print), []byte(s.Print)) {
 		return s, model.WidgetAccess{}, false
 	}
@@ -317,30 +321,18 @@ func (in *intake) routes(mux *http.ServeMux, login *Login, may func(http.Respons
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": what})
 	}
 
-	// The other website's server asks for a session for one of its users,
-	// with the project's key. The session is what that user's browser gets.
-	mux.HandleFunc("POST /api/widget/sessions", func(w http.ResponseWriter, r *http.Request) {
-		private(w)
-		key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		access, ok := store.WidgetByKey(key)
-		if !ok {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "The key is not the key of a widget that is on."})
-			return
-		}
-		var body struct {
-			User struct {
-				ID    string `json:"id"`
-				Name  string `json:"name"`
-				Email string `json:"email"`
-			} `json:"user"`
-			// The language of the widget's own words: "en" or "da".
-			Lang string `json:"lang"`
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<12)
-		if !isJSON(r) || json.NewDecoder(r.Body).Decode(&body) != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the request body is not valid JSON"})
-			return
-		}
+	// who is asked for a session for, as the other website's server names
+	// them, and the language of the widget's own words: "en" or "da".
+	type sessionFor struct {
+		User struct {
+			ID    string `json:"id"`
+			Name  string `json:"name"`
+			Email string `json:"email"`
+		} `json:"user"`
+		Lang string `json:"lang"`
+	}
+	// begin hands out a session of a project's widget for one person.
+	begin := func(w http.ResponseWriter, r *http.Request, access model.WidgetAccess, body sessionFor) {
 		person := oneLine(body.User.ID, 120)
 		if person != "" && !in.limits.allow("sessions "+access.Project+" "+person, widgetSessionsEach, time.Hour) {
 			tooMuch(w, "Too many sessions have been asked for. Try again later.")
@@ -357,16 +349,6 @@ func (in *intake) routes(mux *http.ServeMux, login *Login, may func(http.Respons
 			// what a name and an address are written with.
 			User: person, Name: oneLine(notInNames.ReplaceAllString(body.User.Name, ""), 120), Contact: mail(body.User.Email),
 		})
-		base := ""
-		if login != nil {
-			base = strings.TrimRight(login.URL, "/")
-		}
-		if base == "" {
-			base = "http://" + r.Host
-			if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
-				base = "https://" + r.Host
-			}
-		}
 		lang := ""
 		if body.Lang == "da" {
 			lang = "&lang=da"
@@ -374,8 +356,110 @@ func (in *intake) routes(mux *http.ServeMux, login *Login, may func(http.Respons
 		writeJSON(w, http.StatusOK, map[string]any{
 			"session": session, "expires": until.UTC().Format(time.RFC3339), "project": access.Name,
 			// The session rides after the #, which a browser sends to nobody.
-			"url": base + "/widget?project=" + url.QueryEscape(access.Project) + lang + "#" + session,
+			"url": in.base(login, r) + "/widget?project=" + url.QueryEscape(access.Project) + lang + "#" + session,
 		})
+	}
+	readFor := func(w http.ResponseWriter, r *http.Request, body any) bool {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<12)
+		if !isJSON(r) || json.NewDecoder(r.Body).Decode(body) != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the request body is not valid JSON"})
+			return false
+		}
+		return true
+	}
+
+	// The other website's server asks for a session for one of its users,
+	// with the project's key. The session is what that user's browser gets.
+	mux.HandleFunc("POST /api/widget/sessions", func(w http.ResponseWriter, r *http.Request) {
+		private(w)
+		key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		access, ok := store.WidgetByKey(key)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "The key is not the key of a widget that is on."})
+			return
+		}
+		var body sessionFor
+		if readFor(w, r, &body) {
+			begin(w, r, access, body)
+		}
+	})
+
+	// The portal: one website that works with every project, and names a
+	// project by its repository. Its server holds the portal's key.
+	portal := func(w http.ResponseWriter, r *http.Request) bool {
+		private(w)
+		key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !store.IsPortalKey(key) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "The key is not the portal's key."})
+			return false
+		}
+		return true
+	}
+	noProject := func(w http.ResponseWriter) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "The repository is not a project here."})
+	}
+
+	// Whether a repository is a project here, and where the project is.
+	mux.HandleFunc("GET /api/portal/project", func(w http.ResponseWriter, r *http.Request) {
+		if !portal(w, r) {
+			return
+		}
+		p, ok := store.ProjectOfRepo(r.URL.Query().Get("repo"))
+		if !ok {
+			noProject(w)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"id": p.ID, "name": p.Name, "repo": p.Repo, "url": in.base(login, r) + "/" + url.PathEscape(p.ID)})
+	})
+
+	// A session of a project's widget for one of the portal's users. The
+	// project needs no widget of its own for it.
+	mux.HandleFunc("POST /api/portal/sessions", func(w http.ResponseWriter, r *http.Request) {
+		if !portal(w, r) {
+			return
+		}
+		var body struct {
+			Repo string `json:"repo"`
+			sessionFor
+		}
+		if !readFor(w, r, &body) {
+			return
+		}
+		p, ok := store.ProjectOfRepo(body.Repo)
+		if !ok {
+			noProject(w)
+			return
+		}
+		access, ok := store.PortalWidgetOf(p.ID)
+		if !ok {
+			noProject(w)
+			return
+		}
+		begin(w, r, access, body.sessionFor)
+	})
+
+	// An administrator gives a website the portal's key, makes a new one, or
+	// takes it away. It lets people in from outside, to every project.
+	mux.HandleFunc("PUT /api/settings/portal", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Origins []string `json:"origins"`
+			Renew   bool     `json:"renew"`
+		}
+		if !may(w, r) || !readJSON(w, r, &body) {
+			return
+		}
+		view, key, err := store.SetPortal(body.Origins, body.Renew)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"portal": view, "key": key})
+	})
+	mux.HandleFunc("DELETE /api/settings/portal", func(w http.ResponseWriter, r *http.Request) {
+		if !may(w, r) {
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"portal": store.ClosePortal()})
 	})
 
 	// What the widget shows before anything is said.
@@ -525,6 +609,19 @@ func (in *intake) routes(mux *http.ServeMux, login *Login, may func(http.Respons
 	})
 }
 
+// base is the address people reach the server at.
+func (in *intake) base(login *Login, r *http.Request) string {
+	if login != nil {
+		if base := strings.TrimRight(login.URL, "/"); base != "" {
+			return base
+		}
+	}
+	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+		return "https://" + r.Host
+	}
+	return "http://" + r.Host
+}
+
 // widgetPage serves the page another website shows in a frame. Only the
 // websites the project names may frame it, and the page may fetch and run
 // nothing but what this server gives it.
@@ -545,9 +642,21 @@ func (in *intake) widgetPage(files fs.FS, dev bool) http.HandlerFunc {
 	}
 	page := render()
 	return func(w http.ResponseWriter, r *http.Request) {
+		// The websites the project names, and the portal's.
+		var origins []string
+		if access, ok := in.store.WidgetOf(r.URL.Query().Get("project")); ok {
+			origins = access.Origins
+		}
+		if access, ok := in.store.PortalWidgetOf(r.URL.Query().Get("project")); ok {
+			for _, o := range access.Origins {
+				if !slices.Contains(origins, o) {
+					origins = append(origins, o)
+				}
+			}
+		}
 		ancestors := "'none'"
-		if access, ok := in.store.WidgetOf(r.URL.Query().Get("project")); ok && len(access.Origins) > 0 {
-			ancestors = strings.Join(access.Origins, " ")
+		if len(origins) > 0 {
+			ancestors = strings.Join(origins, " ")
 		}
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors "+ancestors)

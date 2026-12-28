@@ -321,3 +321,119 @@ func TestWidget(t *testing.T) {
 		}
 	}
 }
+
+func TestPortal(t *testing.T) {
+	store, err := model.OpenStore(filepath.Join(t.TempDir(), "store.json"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := []string{"setup", "up", "package"}
+	store.Apply([]string{"anna", "jonas"}, []model.Repository{{Name: "webshop"}}, []model.Snapshot{
+		{ID: "webshop", Name: "Webshop", Repo: "acme/webshop", Members: []string{"anna", "jonas"}, Commands: ready, Suites: []string{"unit"}},
+	})
+	login := &Login{
+		Identity: github{}, Org: "acme", URL: "https://sprintless.test", Secret: []byte("secret"),
+		Member: func(name string) (bool, error) { return true, nil },
+	}
+	h := New(store, login, nil)
+	anna, jonas := session(signIn(t, h, "anna")), session(signIn(t, h, "jonas"))
+	who := `{"repo":"Acme/Webshop","user":{"id":"7","name":"Carla Customer","email":"carla@example.com"}}`
+
+	// Until an administrator makes the key, there is no portal.
+	if rec := send(h, "GET", "/api/portal/project?repo=acme/webshop", "slp_made-up", ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("a project with no portal: %d", rec.Code)
+	}
+	if csp := do(t, h, "GET", "/widget?project=webshop", "").Header().Get("Content-Security-Policy"); !strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Errorf("the page of the widget with no portal: %q", csp)
+	}
+	set := `{"origins":["https://my.example.com/projects"]}`
+	if rec := as(h, jonas, "", "PUT", "/api/settings/portal", set); rec.Code != http.StatusForbidden {
+		t.Errorf("someone who is no administrator: %d", rec.Code)
+	}
+	if rec := as(h, anna, "", "PUT", "/api/settings/portal", `{"origins":[]}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("no website: %d", rec.Code)
+	}
+	var made struct {
+		Key    string
+		Portal model.PortalView
+	}
+	rec := as(h, anna, "", "PUT", "/api/settings/portal", set)
+	if json.Unmarshal(rec.Body.Bytes(), &made); rec.Code != 200 || !strings.HasPrefix(made.Key, model.PortalKeyPrefix) || !made.Portal.On {
+		t.Fatalf("making the key: %d %s", rec.Code, rec.Body)
+	}
+	key := made.Key
+	// The key is told once.
+	if rec := as(h, anna, "", "PUT", "/api/settings/portal", set); strings.Contains(rec.Body.String(), key) {
+		t.Error("saving tells the key again")
+	}
+	if rec := as(h, anna, "", "GET", "/api/settings", ""); strings.Contains(rec.Body.String(), key) || !strings.Contains(rec.Body.String(), `"origins":["https://my.example.com"]`) {
+		t.Errorf("the settings: %s", rec.Body)
+	}
+
+	// A repository that is a project is told of, by its name on GitHub.
+	rec = send(h, "GET", "/api/portal/project?repo=Acme/Webshop", key, "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"url":"https://sprintless.test/webshop"`) || !strings.Contains(rec.Body.String(), `"repo":"acme/webshop"`) {
+		t.Errorf("the project of a repository: %d %s", rec.Code, rec.Body)
+	}
+	if rec := send(h, "GET", "/api/portal/project?repo=acme/other", key, ""); rec.Code != http.StatusNotFound {
+		t.Errorf("a repository that is no project: %d", rec.Code)
+	}
+	for _, bad := range []string{"", key + "x", "slw_made-up"} {
+		if rec := send(h, "POST", "/api/portal/sessions", bad, who); rec.Code != http.StatusUnauthorized {
+			t.Errorf("a session with the key %q: %d", bad, rec.Code)
+		}
+	}
+	// The portal's key is not the key of a widget.
+	if rec := send(h, "POST", "/api/widget/sessions", key, who); rec.Code != http.StatusUnauthorized {
+		t.Errorf("a widget's session with the portal's key: %d", rec.Code)
+	}
+	if rec := send(h, "POST", "/api/portal/sessions", key, `{"repo":"acme/other","user":{"id":"7"}}`); rec.Code != http.StatusNotFound {
+		t.Errorf("a session for a repository that is no project: %d", rec.Code)
+	}
+
+	// A session for a project that has no widget of its own.
+	var got struct{ Session, URL string }
+	rec = send(h, "POST", "/api/portal/sessions", key, who)
+	if json.Unmarshal(rec.Body.Bytes(), &got); rec.Code != 200 || got.Session == "" {
+		t.Fatalf("a session: %d %s", rec.Code, rec.Body)
+	}
+	if want := "https://sprintless.test/widget?project=webshop#" + got.Session; got.URL != want {
+		t.Errorf("the address is %q, not %q", got.URL, want)
+	}
+	if rec := send(h, "GET", "/api/widget/project", got.Session, ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"name":"Webshop"`) {
+		t.Errorf("the project of the widget: %d %s", rec.Code, rec.Body)
+	}
+	if rec := send(h, "GET", "/api/projects", got.Session, ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("the projects with a session of the portal: %d", rec.Code)
+	}
+	if csp := do(t, h, "GET", "/widget?project=webshop", "").Header().Get("Content-Security-Policy"); !strings.Contains(csp, "frame-ancestors https://my.example.com") {
+		t.Errorf("the page of the widget: %q", csp)
+	}
+
+	// A new key ends the sessions of the old one, and the old key.
+	rec = as(h, anna, "", "PUT", "/api/settings/portal", `{"origins":["https://my.example.com"],"renew":true}`)
+	if json.Unmarshal(rec.Body.Bytes(), &made); rec.Code != 200 || made.Key == "" || made.Key == key {
+		t.Fatalf("a new key: %d %s", rec.Code, rec.Body)
+	}
+	if rec := send(h, "GET", "/api/widget/project", got.Session, ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("a session of the old key: %d", rec.Code)
+	}
+	if rec := send(h, "POST", "/api/portal/sessions", key, who); rec.Code != http.StatusUnauthorized {
+		t.Errorf("the old key: %d", rec.Code)
+	}
+	rec = send(h, "POST", "/api/portal/sessions", made.Key, who)
+	if json.Unmarshal(rec.Body.Bytes(), &got); rec.Code != 200 {
+		t.Fatalf("a session with the new key: %d %s", rec.Code, rec.Body)
+	}
+
+	// Taken away, nothing of it holds.
+	if rec := as(h, anna, "", "DELETE", "/api/settings/portal", ""); rec.Code != 200 || strings.Contains(rec.Body.String(), `"on":true`) {
+		t.Errorf("taking the key away: %d %s", rec.Code, rec.Body)
+	}
+	if rec := send(h, "GET", "/api/widget/project", got.Session, ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("a session after the key was taken away: %d", rec.Code)
+	}
+	if rec := send(h, "GET", "/api/portal/project?repo=acme/webshop", made.Key, ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("the key after it was taken away: %d", rec.Code)
+	}
+}

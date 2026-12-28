@@ -944,6 +944,8 @@ type Store struct {
 	// Only templates made for Sprintless can be started from, when an
 	// administrator has said so.
 	sprintlessOnly bool
+	// The key one website works with every project by: see Portal.
+	portal *Portal
 	// Hosting is Netlify, when the projects are real repositories.
 	Hosting Hosting
 	// The accounts on Netlify an administrator has added, with their tokens.

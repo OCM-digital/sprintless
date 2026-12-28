@@ -2667,6 +2667,8 @@ async function openIntake() {
 // The key of a project's widget, right after it was made: it is shown this
 // once, until the page is left.
 let widgetKey = null;
+// The portal's key, right after it was made, in the same way.
+let portalKey = null;
 
 // widgetEl is how another website takes requirements for the project from
 // its own users: which websites, whether it is on, and its key.
@@ -4347,6 +4349,20 @@ async function renderAdministration() {
   };
   const key = settings.anthropicKey;
   const input = h("input", { type: "password", name: "key", placeholder: "sk-ant-…", autocomplete: "off", required: true });
+  // The portal: one website that works with every project.
+  const portal = settings.portal ?? { on: false, origins: [] };
+  const portalOrigins = h("textarea", { rows: 2, placeholder: "https://my.example.com", spellcheck: false, "aria-label": "The websites the key is for" }, portal.origins.join("\n"));
+  const setPortal = async (method, change, done) => {
+    try {
+      const got = await api(method, "/api/settings/portal", method === "PUT" ? { renew: false, ...change, origins: portalOrigins.value.split(/[\s,]+/).filter(Boolean) } : undefined);
+      portalKey = got.key || null;
+      settings = { ...settings, portal: got.portal };
+      render();
+      good(done);
+    } catch (err) {
+      toast(err.message);
+    }
+  };
   const saveKey = async (value) => {
     try {
       settings = await api("PUT", "/api/settings/anthropic-key", { key: value });
@@ -4523,6 +4539,71 @@ async function renderAdministration() {
       input,
       h("button", { type: "submit", class: "primary" }, key.set ? "Replace" : "Save"),
       key.set && h("button", { type: "button", onclick: () => saveKey("") }, "Remove")
+    ),
+    h("h2", {}, "Portal", h("span", { class: `widget-state ${portal.on ? "open" : "closed"}` }, portal.on ? "On" : "Off")),
+    h(
+      "p",
+      { class: "hint" },
+      "One website, such as a customer portal, that works with every project here and names a project by its repository on GitHub. With its key the website's server asks whether a repository is a project, where the project is, and for a session of the project's widget for one of its own users. A project needs no widget key of its own for it."
+    ),
+    h(
+      "section",
+      { class: "widget-settings" },
+      h("label", {}, h("span", {}, "Websites the key is for, one on each line"), portalOrigins),
+      h(
+        "div",
+        { class: "form-buttons" },
+        h("button", { type: "button", class: "primary", onclick: () => setPortal("PUT", {}, portal.on ? "The portal's websites are saved." : "The portal is on, and its key is made.") }, portal.on ? "Save" : "Create the portal key"),
+        portal.on &&
+          h(
+            "button",
+            {
+              type: "button",
+              title: "The key there is stops working, and so does every session made with it",
+              onclick: () => confirm("Make a new key? The one there is stops working at once, and the website needs the new one.") && setPortal("PUT", { renew: true }, "A new key is made."),
+            },
+            "New key"
+          ),
+        portal.on &&
+          h(
+            "button",
+            { type: "button", onclick: () => confirm("Take the key away? The website gets nothing more from here until it has a new one.") && setPortal("DELETE", {}, "The portal is off. Nobody gets in through it.") },
+            "Turn the portal off"
+          )
+      ),
+      portalKey
+        ? h(
+            "div",
+            { class: "widget-key" },
+            h("div", {}, h("b", {}, "The key. "), "It is shown this once: put it where the website's server keeps its secrets, and nowhere a browser can read it."),
+            h("code", {}, portalKey),
+            h("button", { type: "button", onclick: () => navigator.clipboard.writeText(portalKey).then(() => good("The key is copied.")) }, "Copy")
+          )
+        : portal.on && h("p", { class: "muted" }, `Its key ends in …${portal.keyEnd}. It cannot be read again; make a new one if it is lost.`),
+      portal.on &&
+        h(
+          "details",
+          {},
+          h("summary", {}, "How a website uses it"),
+          h(
+            "pre",
+            { class: "widget-how" },
+            `GET ${location.origin}/api/portal/project?repo=owner/name
+Authorization: Bearer <the key>
+
+→ {"id": "…", "name": "…", "repo": "owner/name", "url": "${location.origin}/…"}   (404 when it is no project)
+
+POST ${location.origin}/api/portal/sessions
+Authorization: Bearer <the key>
+Content-Type: application/json
+
+{"repo": "owner/name", "user": {"id": "42", "name": "Ada Lovelace", "email": "ada@example.com"}, "lang": "en"}
+
+→ {"url": "${location.origin}/widget?project=…#…", "expires": "…"}
+
+<iframe src="<the url>" title="Tell us what you found"></iframe>`
+          )
+        )
     ),
     h("h2", {}, "Netlify"),
     h(

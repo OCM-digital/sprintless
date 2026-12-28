@@ -117,7 +117,7 @@ func (l *Login) guard(store *model.Store, next http.Handler) http.Handler {
 		// The website, the sign-in and the tool itself are for everyone; so
 		// is asking who you are and what kind of server this is.
 		// The widget another website shows has sessions of its own.
-		if !strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api/me" || r.URL.Path == "/api/info" || strings.HasPrefix(r.URL.Path, "/api/widget/") {
+		if !strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api/me" || r.URL.Path == "/api/info" || strings.HasPrefix(r.URL.Path, "/api/widget/") || strings.HasPrefix(r.URL.Path, "/api/portal/") {
 			next.ServeHTTP(w, r)
 			return
 		}

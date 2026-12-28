@@ -179,6 +179,7 @@ func NewWith(store *model.Store, login *Login, backups *backup.Keeper, opts Opti
 			"anthropicKey":            map[string]any{"set": key != "", "ending": ending},
 			"netlify":                 store.NetlifyAccounts(),
 			"changeTerm":              store.ChangeTerm(),
+			"portal":                  store.PortalView(),
 			"sprintlessTemplatesOnly": store.SprintlessTemplatesOnly(),
 			"previews":                map[string]any{"max": previewMax(), "can": opts.Previews != nil && opts.Previews.Boxes.Available()},
 		})

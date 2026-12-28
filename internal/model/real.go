@@ -34,6 +34,8 @@ type stored struct {
 	// The token for Hetzner, and the expansion machines made with it.
 	Hetzner    string      `json:",omitempty"`
 	Expansions []Expansion `json:",omitempty"`
+	// The key one website works with every project by, when there is one.
+	Portal *Portal `json:",omitempty"`
 }
 
 // OpenStore returns a store for real repositories, with what the file at
@@ -55,6 +57,7 @@ func OpenStore(path string, forge Forge) (*Store, error) {
 	s.backupDays, s.changeTerm = v.BackupDays, v.ChangeTerm
 	s.sprintlessOnly, s.previewMax, s.setupBackup = v.SprintlessTemplatesOnly, v.PreviewMax, v.SetupBackup
 	s.hetzner, s.expansions = v.Hetzner, v.Expansions
+	s.portal = v.Portal
 	for _, p := range s.projects {
 		p.withPreview()
 		p.withFromZero()
@@ -77,7 +80,7 @@ func (s *Store) save() {
 	if s.Path == "" {
 		return
 	}
-	data, err := json.MarshalIndent(stored{s.projects, s.people, s.nextID, s.anthropicKey, s.netlify, s.backupDays, s.changeTerm, s.sprintlessOnly, s.previewMax, s.setupBackup, s.hetzner, s.expansions}, "", "  ")
+	data, err := json.MarshalIndent(stored{s.projects, s.people, s.nextID, s.anthropicKey, s.netlify, s.backupDays, s.changeTerm, s.sprintlessOnly, s.previewMax, s.setupBackup, s.hetzner, s.expansions, s.portal}, "", "  ")
 	if err == nil {
 		if err = os.MkdirAll(filepath.Dir(s.Path), 0o755); err == nil {
 			// Written beside the file and moved over it, so a crash leaves the old one.
